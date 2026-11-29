@@ -466,3 +466,23 @@ def test_executor_capabilities_and_offline_selection(client):
     assert executors[0]["id"] == "" and "capabilities" in executors[0]
     assert executors[1]["status"] == "offline"
     assert client.post("/api/tournaments", json=request(capable_worker["id"])).status_code == 409
+
+
+def test_malformed_tournament_report_does_not_echo_nonfinite_values_or_tokens(client):
+    enrolled, headers = capable(client)
+    assert client.post("/api/tournaments", json=request(enrolled["id"])).status_code == 201
+    lease = claim(client, headers)
+    endpoint = f"/api/worker/tournaments/{lease['id']}/report"
+    body = json.dumps(
+        {"lease_token": lease["lease_token"], "sequence": 0, "elapsed_seconds": 123.456}
+    )
+    result = client.post(
+        endpoint,
+        headers={**headers, "Content-Type": "application/json"},
+        content=body.replace("123.456", "1e999"),
+    )
+    assert result.status_code == 422
+    assert lease["lease_token"] not in result.text
+    oversized = client.post(endpoint, headers=headers, content=b" " * 512_001)
+    assert oversized.status_code == 413
+    assert report(client, headers, lease, 0).status_code == 200

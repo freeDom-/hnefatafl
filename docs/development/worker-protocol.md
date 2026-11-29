@@ -69,7 +69,8 @@ A conflicting payload or a stale sequence returns a conflict.
 
 The server validates moves and derives turn counts and outcomes from legal replays. It checks
 worker-reported search and inference diagnostics against typed limits, replay
-counters and requested configuration. Replay validation establishes legality and
+counters and requested configuration. Malformed requests return a validation error
+with a redacted response. Replay validation establishes legality and
 the outcome. Search work and hardware use remain worker-reported measurements.
 Completion requires every scheduled index. A graceful worker shutdown drains retained
 results before sending the terminal status. Revoked or expired leases lose write

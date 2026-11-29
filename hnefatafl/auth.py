@@ -835,6 +835,10 @@ def attach_auth(app, store):
             return JSONResponse(
                 {"detail": "Invalid league request.", "code": "league_invalid_request"}, 422
             )
+        if request.url.path.startswith("/api/worker/tournaments/"):
+            # Validation errors may contain the raw lease credential or an
+            # input that cannot be serialized as JSON, such as infinity.
+            return JSONResponse({"detail": "Invalid AI Testing worker request."}, 422)
         if request.url.path.startswith(
             ("/api/auth/", "/api/online/", "/api/profile", "/api/player-tournaments")
         ):
