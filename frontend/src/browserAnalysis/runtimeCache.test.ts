@@ -53,7 +53,7 @@ describe('persistent runtime Cache Storage', () => {
     let verifiedBytes = 0;
     const cache = new RuntimeAssetCache(caches, undefined, async (value) => {
       verifiedBytes = value.byteLength;
-      return sha256Hex(value);
+      return nodeDigest(value);
     });
     const digest = await nodeDigest(payloadBytes.buffer as ArrayBuffer);
     const url = '/browser-analysis/runtime/0123456789abcdef/runtime/pyodide.js';
