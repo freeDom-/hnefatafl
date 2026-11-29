@@ -43,22 +43,18 @@ affects another.
 
 ## Queue and games
 
-League play is entered through the **Leagues** queue. Eligible accounts may have
-one active league game across all rulesets. Games use a fixed 10-minute total clock
-per player with a 5-second increment. Queue entries expire after ten minutes or at
-the season boundary, whichever comes first.
+League play is entered through the **Leagues** queue. Games use a fixed 10-minute
+total clock per player with a 5-second increment. Queue entries expire after ten
+minutes or at the season boundary, whichever comes first.
 
 - Only active, verified human accounts with normal play permission may queue.
 - Administrator accounts are treated as human accounts; admin permission is not an
   eligibility bypass.
-- One active league game per account across all rulesets.
+- Only one active league game per account is permitted across all rulesets.
 - AI opponents and player-tournament games never enter league standings.
-- Pairing is limited to **three league matches per unordered opponent pair and
-  ruleset per UTC day**. The quota is independent for each supported ruleset, so
-  reaching it in one does not prevent pairing in another. A later void or
-  correction does not reopen the limit.
-- The separate **one active league game per account** restriction applies across
-  all rulesets and is not relaxed by the per-ruleset opponent quota.
+- Pairing is limited to **three league matches per unordered opponent pair, ruleset
+  and UTC day**. Reaching the quota in one ruleset does not prevent pairing in
+  another. Voids and corrections do not reopen the quota.
 - The acceptable rating difference starts at **200 Elo** and widens by **100 every
   full minute**, to a maximum of **600**.
 - Side assignment balances each account's committed attacker-minus-defender count for
