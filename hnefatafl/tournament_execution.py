@@ -764,6 +764,7 @@ def run_tournament(
     )
     started = last_report = time.monotonic()
     setup_seconds = 0.0
+    setup_complete = False
     last_count = 0
     inference = None
     pool = None
@@ -796,7 +797,8 @@ def run_tournament(
                     statistics["mean_inference_queue_seconds"] = (
                         counters["search_inference_queue_seconds"] / positions
                     )
-            result["execution"] = effective
+            if setup_complete:
+                result["execution"] = effective
             result["performance"] = {
                 "total_games": schedule.total,
                 "completed_games": count,
@@ -840,8 +842,9 @@ def run_tournament(
         publish(1)
 
     def ready() -> None:
-        nonlocal setup_seconds, started, last_report
+        nonlocal setup_seconds, setup_complete, started, last_report
         setup_seconds = time.monotonic() - started
+        setup_complete = not cancelled()
         started = last_report = time.monotonic()
         if report_interval > 0 and report is not None:
             report(snapshot(0))

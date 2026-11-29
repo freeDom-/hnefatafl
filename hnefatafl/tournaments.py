@@ -541,7 +541,7 @@ def run_remote_worker(configuration: Path) -> int:
             stream.flush()
             progress = result["performance"]
             _write_private(
-                directory / "progress.json", {**progress, "execution": result["execution"]}
+                directory / "progress.json", {**progress, "execution": result.get("execution")}
             )
 
         try:
