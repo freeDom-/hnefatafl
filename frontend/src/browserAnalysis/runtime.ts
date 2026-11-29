@@ -49,6 +49,8 @@ import {
   verifyRuntimeIdentity,
 } from './manifests';
 import { ArtifactCache, openArtifactStore, sha256Hex, type DigestFn } from './storage';
+import { AnalysisPersistence } from './persistence';
+import { RuntimeAssetCache, missingOfflineAsset } from './runtimeCache';
 
 type AnyRecord = Record<string, any>;
 
@@ -117,6 +119,8 @@ interface Operation {
 export interface RuntimeOptions {
   fetchImpl?: typeof fetch;
   cache?: ArtifactCache;
+  persistence?: AnalysisPersistence;
+  runtimeCache?: RuntimeAssetCache;
   loadModule?: (url: string) => Promise<AnyRecord>;
   onStateChange?: (status: RuntimeStatus) => void;
   digestFn?: DigestFn;
@@ -388,6 +392,10 @@ export class BrowserAnalysisRuntime {
   private activeSearch: { op: Operation; promise: Promise<SearchResult> } | null = null;
   private offlineLease: { accountId: string; until: number; runtimeId: string } | null = null;
   private modelAuthorizations = new Map<string, number>();
+  private persistence: AnalysisPersistence;
+  private runtimeCache: RuntimeAssetCache;
+  private offlineRuntime = false;
+  private verifiedGroups = new Set<string>();
 
   private modelAuthKey(model: ModelManifest): string {
     return `${model.publicationId}:${model.onnxSha256}`;
@@ -408,6 +416,9 @@ export class BrowserAnalysisRuntime {
   constructor(private readonly options: RuntimeOptions = {}) {
     this.cache = options.cache ?? null;
     this.digestFn = options.digestFn ?? sha256Hex;
+    this.persistence = options.persistence ?? new AnalysisPersistence();
+    this.runtimeCache =
+      options.runtimeCache ?? new RuntimeAssetCache(undefined, undefined, this.digestFn);
     this.downloads = new DownloadManager({
       fetchImpl: options.fetchImpl,
       digestFn: this.digestFn,
@@ -663,6 +674,7 @@ export class BrowserAnalysisRuntime {
       this.applyAvailability(availability);
       this.availabilityApplied = sequence;
     }
+    void this.persistence.saveAvailability(availability).catch(() => undefined);
     return availability;
   }
 
@@ -703,6 +715,7 @@ export class BrowserAnalysisRuntime {
       // Runtime identity changed: no worker, module or model from the previous
       // identity may be reused or allowed to publish results.
       this.disposeRuntime('Runtime identity changed');
+      this.verifiedGroups.clear();
       this.manifest = next;
       this.runtimeId = next.runtimeId;
       this.setState('idle', {
@@ -727,8 +740,31 @@ export class BrowserAnalysisRuntime {
     }
   }
 
-  async listModels(options: { signal?: AbortSignal } = {}): Promise<ModelManifest[]> {
+  async listModels(
+    options: { signal?: AbortSignal; offline?: boolean; account?: string | null } = {},
+  ): Promise<ModelManifest[]> {
     if (this.disposed) throw new BrowserAnalysisError('unsupported', 'Runtime is disposed');
+    if (options.offline || this.offlineRuntime) {
+      const account = options.account ?? null;
+      const persisted = account ? await this.persistence.loadModelCatalog(account) : null;
+      const models = (persisted ?? []).map((entry) => validateModelManifest(entry));
+      const cursor = this.manifest;
+      if (!cursor) {
+        throw new BrowserAnalysisError(
+          'runtime-missing',
+          'The browser analysis runtime manifest is unavailable offline',
+          false,
+        );
+      }
+      for (const model of models) assertModelRuntimeCompatible(model, cursor);
+      if (!models.length) {
+        throw new BrowserAnalysisError(
+          'model-not-published',
+          'No offline model catalogue is available for this account',
+        );
+      }
+      return models;
+    }
     const op = this.begin(this.runtimeId, options.signal);
     try {
       const payload = await this.fetchJson(op, '/api/browser-analysis/models', (raw) => {
@@ -743,6 +779,12 @@ export class BrowserAnalysisRuntime {
         for (const model of models) assertModelRuntimeCompatible(model, cursor);
       }
       this.assertOwned(op);
+      if (options.account) {
+        // Persist the validated server wire records so offline loading can run
+        // the same fail-closed manifest validation instead of trusting a
+        // client-shaped object.
+        void this.persistence.saveModelCatalog(options.account, payload.models as unknown[]);
+      }
       return models;
     } finally {
       this.finish(op);
@@ -751,7 +793,7 @@ export class BrowserAnalysisRuntime {
 
   // ------------------------------------------------------------------ initialization
   async initialize(
-    options: { signal?: AbortSignal; skipProbe?: boolean } = {},
+    options: { signal?: AbortSignal; skipProbe?: boolean; offline?: boolean } = {},
   ): Promise<RuntimeStatus> {
     if (this.disposed) throw new BrowserAnalysisError('unsupported', 'Runtime is disposed');
     // A ready/searching compatible runtime is already initialized; return the
@@ -782,6 +824,7 @@ export class BrowserAnalysisRuntime {
   private async initializeInternal(options: {
     signal?: AbortSignal;
     skipProbe?: boolean;
+    offline?: boolean;
   }): Promise<RuntimeStatus> {
     // An active compatible runtime is already initialized. In particular, do not
     // interrupt an active search or create a duplicate worker just because another
@@ -795,7 +838,23 @@ export class BrowserAnalysisRuntime {
     }
     const op = this.begin(null, options.signal);
     try {
-      const availability = await this.loadAvailability(op);
+      let availability: Availability;
+      if (options.offline) {
+        // Cold offline initialization must not depend on any network response,
+        // not even a failed probe. Use only the last verified persisted manifest.
+        availability = await this.loadPersistedAvailability();
+      } else {
+        try {
+          availability = await this.loadAvailability(op);
+        } catch (error) {
+          if (!(error instanceof BrowserAnalysisError) || error.code !== 'network-unavailable') {
+            throw error;
+          }
+          // A lost connection after the caller already decided to continue
+          // offline may still use a verified persisted runtime.
+          availability = await this.loadPersistedAvailability();
+        }
+      }
       if (!availability.enabled || !this.manifest) {
         return this.getStatus();
       }
@@ -883,22 +942,76 @@ export class BrowserAnalysisRuntime {
     }
   }
 
-  private async verifyRuntimeAssets(op: Operation): Promise<void> {
+  private async loadPersistedAvailability(): Promise<Availability> {
+    const stored = await this.persistence.loadAvailability();
+    if (!stored) {
+      throw new BrowserAnalysisError(
+        'runtime-missing',
+        'No persisted browser analysis runtime is available offline',
+        false,
+      );
+    }
+    const availability = stored.availability;
+    if (
+      !availability ||
+      availability.schema !== 1 ||
+      typeof availability.enabled !== 'boolean' ||
+      typeof availability.runtimeAvailable !== 'boolean' ||
+      (availability.runtimeAvailable === true && !availability.runtime) ||
+      (availability.runtime !== null &&
+        (typeof availability.runtime !== 'object' || !Array.isArray(availability.runtime.files)))
+    ) {
+      throw new BrowserAnalysisError(
+        'runtime-integrity',
+        'The persisted offline analysis manifest is invalid',
+        false,
+      );
+    }
+    if (availability.runtime) {
+      await verifyRuntimeIdentity(availability.runtime, this.digestFn);
+    }
+    this.applyAvailability(availability);
+    this.offlineRuntime = true;
+    return availability;
+  }
+
+  private needsNeuralAsset(path: string): boolean {
+    return path.startsWith('ort/') || path.startsWith('neural-');
+  }
+
+  private async verifyRuntimeAssets(
+    op: Operation,
+    group: 'base' | 'neural' = 'base',
+  ): Promise<void> {
     const manifest = this.manifest;
     if (!manifest) throw new BrowserAnalysisError('runtime-missing', 'Runtime manifest is missing');
-    for (const file of manifest.files) {
+    const groupKey = `${manifest.runtimeId}:${group}`;
+    if (this.verifiedGroups.has(groupKey)) return;
+    const files = manifest.files.filter((file) =>
+      group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+    );
+    for (const file of files) {
       this.assertOwned(op, 'Runtime download was superseded');
+      const url = runtimeAssetUrl(manifest, file.path);
+      const cached = await this.runtimeCache.getVerified(url, file);
+      this.assertOwned(op, 'Runtime cache verification was superseded');
+      if (cached) continue;
+      if (this.offlineRuntime) throw missingOfflineAsset(file);
       const spec: DownloadSpec = {
         key: `runtime:${manifest.runtimeId}:${file.path}`,
-        url: runtimeAssetUrl(manifest, file.path),
+        url,
         expectedBytes: file.bytes,
         sha256: file.sha256,
         cacheable: false,
         immutable: true,
       };
-      await this.downloads.download(spec, { signal: op.controller.signal });
+      const result = await this.downloads.download(spec, { signal: op.controller.signal });
+      this.assertOwned(op, 'Runtime download was superseded');
+      // Retain only bytes that the download manager already size/digest-verified.
+      await this.runtimeCache.putVerified(url, result.bytes, file);
     }
     this.assertOwned(op, 'Runtime download was superseded');
+    this.verifiedGroups.add(groupKey);
   }
 
   private async loadRuntimeModule(op: Operation, name: string): Promise<AnyRecord> {
@@ -1228,6 +1341,8 @@ export class BrowserAnalysisRuntime {
       await this.revalidateModel(model, op);
       this.assertOwned(op);
     }
+    await this.verifyRuntimeAssets(op, 'neural');
+    this.assertOwned(op);
     if (!this.neural) {
       const neuralModule = await this.loadRuntimeModule(op, RUNTIME_JS.neuralClient);
       this.assertOwned(op);
@@ -1264,66 +1379,16 @@ export class BrowserAnalysisRuntime {
       current.ruleset === model.ruleset &&
       current.size === model.boardSize &&
       current.provider === provider;
-    if (offline && !this.modelAuthorizations.has(this.modelAuthKey(model))) {
-      throw new BrowserAnalysisError(
-        'unauthorized',
-        'The requested model has no offline authorization',
-        false,
-      );
-    }
-    if (!healthy && offline) {
-      // Warm offline execution may use only resources that are already
-      // initialized. Reconstructing a model session from storage (or worse, the
-      // network) is outside the Phase 5 warm-offline contract.
-      throw new BrowserAnalysisError(
-        'not-initialized',
-        'The requested model session is not initialized for offline analysis',
-        false,
-      );
-    }
-    if (!healthy) {
+    if (offline && !healthy) {
+      // Cold offline recovery may reconstruct the exact previously authorized
+      // session from the verified persistent artifact cache. A network transfer
+      // is never attempted while genuinely offline.
+      const bytes = await this.cachedModelBytes(model);
+      await this.loadNeuralSession(op, neural, coordinator, model, provider, bytes);
+    } else if (!healthy) {
       const bytes = await this.ensureModelBytes(model, op);
       this.assertOwned(op);
-      const loadAbort = () => {
-        try {
-          coordinator.abort?.(new Error('Model load cancelled'));
-        } catch {
-          // Bounded cleanup is owned by the validated clients.
-        }
-        void neural.cancelWork?.({ reason: 'Model load cancelled' }).catch(() => undefined);
-      };
-      op.controller.signal.addEventListener('abort', loadAbort, { once: true });
-      try {
-        const loaded = (await neural.loadModelBytes(bytes, {
-          provider,
-          size: model.boardSize,
-          ruleset: model.ruleset,
-          expectedSha256: model.onnxSha256,
-        })) as AnyRecord;
-        this.assertOwned(op, 'Model initialization was superseded');
-        const identity = neural.modelIdentity();
-        if (
-          loaded?.model_sha256 !== model.onnxSha256 ||
-          loaded?.model_ruleset !== model.ruleset ||
-          loaded?.model_bytes !== model.artifactBytes ||
-          identity.sha256 !== model.onnxSha256 ||
-          identity.ruleset !== model.ruleset ||
-          identity.size !== model.boardSize
-        ) {
-          throw new BrowserAnalysisError(
-            'model-integrity',
-            'Loaded model identity does not match the published artifact',
-          );
-        }
-        if (loaded?.provider_requested !== provider) {
-          throw new BrowserAnalysisError(
-            'model-integrity',
-            'Model session provider does not match the request',
-          );
-        }
-      } finally {
-        op.controller.signal.removeEventListener('abort', loadAbort);
-      }
+      await this.loadNeuralSession(op, neural, coordinator, model, provider, bytes);
     }
     const live = neural.sessionIdentity?.() ?? null;
     if (
@@ -1574,9 +1639,10 @@ export class BrowserAnalysisRuntime {
     }
   }
 
-  clearOfflineAuthorization(): void {
+  async clearOfflineAuthorization(accountId?: string): Promise<void> {
     this.offlineLease = null;
     this.modelAuthorizations.clear();
+    if (accountId) await this.persistence.clearAccount(accountId);
   }
 
   // ------------------------------------------------------------ cancellation & lifecycle
@@ -1950,9 +2016,117 @@ export class BrowserAnalysisRuntime {
     );
   }
 
-  async storageUsage(): Promise<{ persistent: boolean; bytes: number }> {
-    if (!this.cache) return { persistent: false, bytes: 0 };
-    return { persistent: this.cache.persistent, bytes: await this.cache.totalBytes() };
+  private async cachedModelBytes(model: ModelManifest): Promise<ArrayBuffer> {
+    if (!this.cache) {
+      throw new BrowserAnalysisError(
+        'model-integrity',
+        'No persistent model store is available offline',
+        false,
+      );
+    }
+    const bytes = await this.cache.getVerified(
+      `model:${model.onnxSha256}`,
+      model.onnxSha256,
+      this.digestFn,
+      model.artifactBytes,
+    );
+    if (!bytes) {
+      throw new BrowserAnalysisError(
+        'model-integrity',
+        'The requested model artifact is not available offline',
+        false,
+      );
+    }
+    return bytes;
+  }
+
+  private async loadNeuralSession(
+    op: Operation,
+    neural: NeuralClientLike,
+    coordinator: CoordinatorLike,
+    model: ModelManifest,
+    provider: ProviderRequest,
+    bytes: ArrayBuffer,
+  ): Promise<void> {
+    const loadAbort = () => {
+      try {
+        coordinator.abort?.(new Error('Model load cancelled'));
+      } catch {
+        // Bounded cleanup is owned by the validated clients.
+      }
+      void neural.cancelWork?.({ reason: 'Model load cancelled' }).catch(() => undefined);
+    };
+    op.controller.signal.addEventListener('abort', loadAbort, { once: true });
+    try {
+      const loaded = (await neural.loadModelBytes(bytes, {
+        provider,
+        size: model.boardSize,
+        ruleset: model.ruleset,
+        expectedSha256: model.onnxSha256,
+      })) as AnyRecord;
+      this.assertOwned(op, 'Model initialization was superseded');
+      const identity = neural.modelIdentity();
+      if (
+        loaded?.model_sha256 !== model.onnxSha256 ||
+        loaded?.model_ruleset !== model.ruleset ||
+        loaded?.model_bytes !== model.artifactBytes ||
+        identity.sha256 !== model.onnxSha256 ||
+        identity.ruleset !== model.ruleset ||
+        identity.size !== model.boardSize
+      ) {
+        throw new BrowserAnalysisError(
+          'model-integrity',
+          'Loaded model identity does not match the published artifact',
+        );
+      }
+      if (loaded?.provider_requested !== provider) {
+        throw new BrowserAnalysisError(
+          'model-integrity',
+          'Model session provider does not match the request',
+        );
+      }
+    } finally {
+      op.controller.signal.removeEventListener('abort', loadAbort);
+    }
+  }
+
+  /** Restore an already validated persistent grant as the offline lease. */
+  restoreOfflineAuthorization(accountId: string, until: number, runtimeId: string): void {
+    if (!this.runtimeId || runtimeId !== this.runtimeId) {
+      throw new BrowserAnalysisError(
+        'runtime-incompatible',
+        'Offline authorization belongs to another runtime',
+        false,
+      );
+    }
+    this.offlineLease = { accountId, until, runtimeId };
+  }
+
+  clearPersistedAuthorization(): Promise<void> {
+    return this.persistence.clearAll();
+  }
+
+  async storageUsage(): Promise<{
+    persistent: boolean;
+    bytes: number;
+    runtimeBytes: number;
+    contexts: number;
+    grants: number;
+  }> {
+    const modelBytes = this.cache ? await this.cache.totalBytes() : 0;
+    const runtime = await this.runtimeCache.list();
+    const persisted = await this.persistence.storageUsage();
+    return {
+      persistent: this.cache?.persistent ?? false,
+      bytes:
+        modelBytes +
+        runtime.reduce((sum, entry) => sum + entry.bytes, 0) +
+        persisted.contexts +
+        persisted.grants,
+      runtimeBytes: runtime.reduce((sum, entry) => sum + entry.bytes, 0),
+      contexts: persisted.contexts,
+      grants: persisted.grants,
+    };
   }
 }
 

@@ -250,6 +250,7 @@ reconnect resumes from uploaded state. See [worker protocol](../worker-protocol.
 | GET | `/api/browser-analysis/models` | Published model catalog |
 | GET | `/api/browser-analysis/models/{publication_id}` | Manifest |
 | GET | `/api/browser-analysis/models/{publication_id}/artifact` | Verified model bytes |
+| POST | `/api/browser-analysis/offline-grant` | Issue a signed, bounded offline authorization grant (read-only context reconstruction; no analysis computation) |
 
 Delivery is disabled unless enabled by deployment. Publication is explicit,
 immutable and digest-verified. The browser uses the shared Python engine/search.

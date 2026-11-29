@@ -52,6 +52,39 @@ strict policy byte-for-byte. Published models are explicit administrator actions
 invalid or unvalidated artifacts are rejected. See
 [browser analysis](browser-analysis.md).
 
+## Offline authorization
+
+Offline execution requires a server-issued grant in addition to verified cached
+bytes. The grant is HMAC-SHA256 signed with a persistent installation key in the
+data root (`secrets/analysis-grant.key`, mode 0600) and binds the account,
+game/replay, game version, ruleset, advisor revision, canonical context identity,
+execution policy, runtime identity and, for neural search, the publication and
+artifact digest. The issuance endpoint is an authenticated read-only context
+reconstruction; it schedules no analysis computation.
+
+Guarantees against ordinary application misuse:
+
+- Cached runtime, model, context or grant data never authorizes use by itself.
+- Browser restart, cache verification, reading a context/model, completing a
+  search or repeated offline use never renews the authorization window.
+- Logout, account changes and known server denials clear that account's persisted
+grants and contexts; cached grants are never treated as proof of an online
+  session.
+- Expired, tampered-structure, wrong-account, wrong-context, wrong-runtime or
+  wrong-model grants fail closed. A detected backward clock jump requires online
+  revalidation.
+- The service worker never caches `/api/` responses, credentials, CSRF tokens or
+  gameplay mutations, and it cannot weaken the same-origin/CSP boundary.
+
+Limitations against a determined user controlling the browser, extensions, storage
+and system clock: offline expiry cannot be made tamper-proof; a disconnected
+browser cannot discover a new remote revocation, and cached engine/model bytes
+cannot be un-distributed. Local grant verification is structural and
+binding-based because the signing key never leaves the server; cryptographic
+authenticity and current permissions are re-established on the next successful
+online revalidation. These limitations are not a claim that client-side analysis
+is authoritative gameplay evidence.
+
 ## Explicit exceptions and tests
 
 The security matrix covers every registered API route. Intentional exceptions are

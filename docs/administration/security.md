@@ -73,9 +73,13 @@ See [online operations](online-operations.md) and
 Optional browser analysis is deployment-controlled and disabled unless configured.
 It adds narrowly scoped CSP sources only when delivery is enabled; disabled
 deployments keep the strict policy. Published models are explicit administrator
-actions and are digest-validated. See
-[browser analysis](../development/browser-analysis.md) and
-[the active roadmap](../development/roadmap/browser-analysis.md).
+actions and are digest-validated. Offline execution additionally requires a
+server-issued grant signed with `secrets/analysis-grant.key` in the data root
+(mode 0600). Protect and back up that key like other deployment secrets; rotating
+or losing it invalidates outstanding offline grants, not accounts or gameplay.
+See [browser analysis](../development/browser-analysis.md),
+[offline authorization guarantees](../development/security.md#offline-authorization)
+and [the active roadmap](../development/roadmap/browser-analysis.md).
 
 ## Dependency audit
 

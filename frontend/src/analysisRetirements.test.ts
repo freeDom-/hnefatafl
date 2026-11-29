@@ -5,6 +5,7 @@ import {
   __resetRetirements,
   addRetirement,
   reconcileRetirements,
+  restorePersistedRetirements,
   retirementCount,
   retirementFor,
   retirementKey,
@@ -53,7 +54,101 @@ describe('analysis retirement records', () => {
     expect(retirementFor(retirementKey('a', '/games', 'g0', 0, 0, 1))?.receipt).toBe('r0');
   });
 
-  it('are removed only by the exact receipt with explicit evidence', () => {
+  it('persists bounded metadata across a simulated browser restart', () => {
+    const key = retirementKey('account-1', '/games', 'g1', 2, 3, 4);
+    const stored = { ...record('restart-receipt'), cursor: 3, ply: 3, version: 2, revision: 4 };
+    expect(addRetirement(key, stored)).toBe(true);
+    const encoded = localStorage.getItem('hnefatafl-analysis-retirements-v1');
+    expect(encoded).toBeTruthy();
+    expect(encoded).not.toContain('evaluations');
+    __resetRetirements();
+    expect(retirementCount()).toBe(0);
+    localStorage.setItem('hnefatafl-analysis-retirements-v1', encoded!);
+    expect(restorePersistedRetirements()).toBe(1);
+    expect(retirementFor(key)?.receipt).toBe('restart-receipt');
+    // Reading a persisted record is not evidence that the server work retired.
+    expect(settleRetirement(key, 'other')).toBe(false);
+    expect(settleRetirement(key, 'restart-receipt')).toBe(true);
+    expect(localStorage.getItem('hnefatafl-analysis-retirements-v1')).toBeNull();
+  });
+
+  it('reconciles a restored retirement only on authoritative receipt evidence', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    expect(addRetirement(key, record('restored'))).toBe(true);
+    const encoded = localStorage.getItem('hnefatafl-analysis-retirements-v1')!;
+    __resetRetirements();
+    localStorage.setItem('hnefatafl-analysis-retirements-v1', encoded);
+    expect(restorePersistedRetirements()).toBe(1);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('origin unreachable');
+      }),
+    );
+    expect(await reconcileRetirements('account-1')).toBe(0);
+    expect(retirementFor(key)?.receipt).toBe('restored');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async (url: string) =>
+          ({
+            ok: true,
+            json: async () => ({
+              schema: 1,
+              receipt: decodeURIComponent(url.split('/').pop() ?? ''),
+              epoch: 'epoch',
+              reconciled_before: 0,
+              reconciled_before_sequence: 0,
+              state: 'completed',
+              terminal: true,
+            }),
+          }) as Response,
+      ),
+    );
+    expect(await reconcileRetirements('account-1')).toBe(1);
+    expect(retirementFor(key)).toBeUndefined();
+    expect(localStorage.getItem('hnefatafl-analysis-retirements-v1')).toBeNull();
+  });
+
+  it('drops malformed persisted retirement data without failing analysis', () => {
+    localStorage.setItem(
+      'hnefatafl-analysis-retirements-v1',
+      JSON.stringify({
+        schema: 1,
+        records: [
+          { ...record('valid'), cursor: 0, ply: 0, version: 0, revision: 1 },
+          { receipt: 'bad', epoch: '', sequence: 0 },
+          { ...record('bad-path'), basePath: '/api/private', cursor: 0, ply: 0 },
+          { ...record('bad-ply'), cursor: 2, ply: 1, version: 0, revision: 1 },
+        ],
+      }),
+    );
+    expect(restorePersistedRetirements()).toBe(1);
+    expect(retirementFor(retirementKey('account-1', '/games', 'g1', 0, 0, 1))?.receipt).toBe(
+      'valid',
+    );
+  });
+
+  it('keeps persisted records account-scoped', () => {
+    const storageKey = 'hnefatafl-analysis-retirements-v1';
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        schema: 1,
+        records: [
+          { ...record('a'), account: 'account-a', cursor: 0, ply: 0, version: 0, revision: 1 },
+          { ...record('b'), account: 'account-b', cursor: 0, ply: 0, version: 0, revision: 1 },
+        ],
+      }),
+    );
+    expect(restorePersistedRetirements()).toBe(2);
+    expect(retirementFor(retirementKey('account-a', '/games', 'g1', 0, 0, 1))?.receipt).toBe('a');
+    expect(retirementFor(retirementKey('account-b', '/games', 'g1', 0, 0, 1))?.receipt).toBe('b');
+  });
+
+  it('removes only the exact receipt with explicit evidence', () => {
     const key = retirementKey('a', '/games', 'g1', 0, 0, 1);
     addRetirement(key, record('receipt'));
     expect(settleRetirement(key, 'other')).toBe(false);

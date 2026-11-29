@@ -26,12 +26,89 @@ immutable and digest-addressed; model/reference/runtime identities are pinned.
 The CSP changes only when delivery is enabled (`script-src 'self' 'wasm-unsafe-eval'`,
 `worker-src 'self'`). Disabled deployments keep the strict policy unchanged.
 
+## Persistent offline resources (Phase 6)
+
+Browser-restart recovery uses four separate stores, each with an explicit budget:
+
+| Store | Contents | Budget / rule |
+| --- | --- | --- |
+| Cache Storage `hnefatafl-analysis-runtime-v1` | Verified runtime bytes keyed by immutable runtime URL | Entire pinned runtime; entries re-verified by size and SHA-256 before use |
+| IndexedDB `artifacts` | Published ONNX bytes | 96 MiB / 4 entries (`ArtifactCache`) |
+| IndexedDB `contexts` | Canonical serialized positions for authorized games | 64 entries / 8 MiB, account scoped |
+| IndexedDB `grants` | Server-issued offline grants and their bindings | 64 entries / 256 KiB, account scoped |
+| IndexedDB `metadata` | Last verified runtime availability/manifest and per-account published-model catalogue | Replaced atomically; bounded catalogues |
+
+Runtime assets are never duplicated into IndexedDB: Pyodide resolves its internal
+assets by URL and executing stored bytes would require blob workers and a broader
+CSP. The service worker answers only allowlisted `/browser-analysis/runtime/`
+requests from the verified bucket, a cached application shell for navigations and
+same-origin build assets network-first with a fallback. It never intercepts
+`/api/`, session cookies, CSRF tokens, private HTML or gameplay mutations, and it
+is registered only when browser execution is actually used. A disabled deployment
+never registers or populates it.
+
+### Runtime preparation lifecycle
+
+`missing` → `preparing` → `downloading` / `verifying` → `complete` (verified
+inventory for one immutable runtime identity) → `active`. A previous complete
+runtime remains usable until its replacement is safely available; assets from
+different runtime identities are never mixed. An interrupted transfer, cache
+admission or verification never publishes readiness. Online initialization reuses
+already verified entries instead of downloading them again; offline
+initialization reuses only them and reports a precise missing/corrupt-resource
+error instead of touching the network.
+
+Jarl needs the classical Pyodide/search subset only; neural search additionally
+needs the verified ONNX artifact and ORT inference assets. Model bytes may remain
+cached after authorization expires but never authorize use by themselves.
+
+## Offline authorization and context identity
+
+`POST /api/browser-analysis/offline-grant` is an authenticated, read-only context
+reconstruction. It schedules no search and is therefore not server analysis
+computation. Its signed payload binds:
+
+- account, game/replay and base path;
+- game version, ruleset and move advisor revision;
+- a SHA-256 over the ordered canonical position keys (not boards/histories);
+- the execution-policy projection and runtime identity;
+- the publication and artifact digest for neural search;
+- genuine server issuance time and immutable expiry.
+
+The token is HMAC-SHA256 signed with a persistent installation key created once in
+the data root (`secrets/analysis-grant.key`, mode 0600). A fully disconnected
+browser can only verify structure, bindings and expiry, not the signature or the
+current server permission set; authenticity and revocation are re-established by
+the next successful online request. Logout, account changes and known revocation
+clear that account's persisted grants and contexts. Reading a cached grant, model,
+context or runtime never renews authorization. Expiry uses
+`HNEFATAFL_ANALYSIS_OFFLINE_SECONDS` (default 900, minimum 60, maximum 3,600) and
+conservative persisted clock evidence; a backward clock jump makes expiry
+unreliable and requires online revalidation.
+
+The exact guarantees against ordinary application misuse, and the limitations
+against a determined user controlling storage and the system clock, are recorded
+in [security](security.md#offline-authorization).
+
+## Admission error classification (S01)
+
+`AnalysisUnavailable` is reserved for confirmed pre-admission rejection
+(`analysis_admission_unavailable`, HTTP 503, `admitted: false`). Admitted work that
+does not finish inside the bounded synchronous wait returns HTTP 504 with
+`analysis_wait_timeout` and `admitted: true`; the computation may still be running.
+Service shutdown after admission uses `analysis_interrupted`. Clients keep bounded
+observation but never treat either post-admission code as permission to start a
+replacement search or restore an explicit retry intent.
+
 ## Status
 
 Phases 0–5 are implemented and software/browser validated within their scope.
-Competitive checkpoints, physical devices, verified GPU execution, sustained memory,
-distribution licensing and production acceptance remain open. Offline readiness,
-single-tree batching, subtree reuse and server-analysis decommissioning are deferred.
-The [roadmap](roadmap/browser-analysis.md) is the canonical phase/evidence record;
+Phase 6 persistence, grant, retirement and S01 work is implemented and covered by
+software tests; production-browser cold-offline/browser-restart evidence and a
+restarted-browser recovery surface remain open. Competitive checkpoints, physical
+devices, verified GPU execution, sustained memory, distribution licensing and
+production acceptance remain open. Offline application startup, single-tree
+batching, subtree reuse and server-analysis decommissioning are deferred. The
+[roadmap](roadmap/browser-analysis.md) is the canonical phase/evidence record;
 phase reports and raw evidence are under
 [Evaluation](../evaluation/browser-analysis/README.md).

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BrowserAnalysisError, type RuntimeManifest, type SearchRequest } from './contracts';
-import { computeRuntimeId, validateModelManifest } from './manifests';
+import { computeRuntimeId, validateAvailability, validateModelManifest } from './manifests';
 import { BrowserAnalysisRuntime, JARL_SETTINGS, normalizeJarlSettings } from './runtime';
 import { ArtifactCache, MemoryArtifactStore } from './storage';
 import {
@@ -131,6 +131,8 @@ function harness(
     enabled?: boolean;
     runtime?: boolean;
     tamperAsset?: string;
+    persistence?: unknown;
+    runtimeCache?: unknown;
   } = {},
 ) {
   let current = options.runtime === false ? null : manifest;
@@ -415,6 +417,8 @@ function harness(
     },
     loadModule,
     cache,
+    persistence: options.persistence as never,
+    runtimeCache: options.runtimeCache as never,
   });
 
   return {
@@ -535,16 +539,26 @@ describe('browser analysis runtime — availability and initialization', () => {
     expect(env.workers.jarlCreated).toBe(0);
   });
 
-  it('verifies every asset, imports lazily and probes the engine once', async () => {
+  it('verifies the classical asset set before ready and defers neural assets', async () => {
     const env = await ready();
     expect(env.workers.jarlCreated).toBe(1);
-    expect(env.requests.filter((url) => url.startsWith(manifest.basePath))).toHaveLength(
-      RUNTIME_FILES.length,
-    );
+    const baseRequests = () =>
+      env.requests.filter((url) => url.startsWith(manifest.basePath)).length;
+    expect(baseRequests()).toBeLessThan(RUNTIME_FILES.length);
+    expect(baseRequests()).toBeGreaterThan(0);
+    expect(env.requests.some((url) => url.includes('/ort/'))).toBe(false);
     expect(env.requests).not.toContain(
       `/api/browser-analysis/models/${model.publicationId}/artifact`,
     );
     expect(env.runtime.getStatus().engine).not.toBeNull();
+    await env.runtime.runSearch({
+      state: STATE,
+      algorithm: 'neural_mcts',
+      model,
+      provider: 'wasm',
+      settings: { iterations: 8 },
+    });
+    expect(baseRequests()).toBe(RUNTIME_FILES.length);
   });
 
   it('is idempotent and never accumulates workers on repeated initialization', async () => {
@@ -1851,8 +1865,12 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
     await env.cache.admit(`model:${model.onnxSha256}`, fixture.bytes, {
       publicationId: model.publicationId,
     });
-    const digestGate = deferred();
-    env.setDigestGate(digestGate);
+    const modelGate = deferred();
+    const original = env.cache.getVerified.bind(env.cache);
+    env.cache.getVerified = async (key, ...args) => {
+      if (String(key).startsWith('model:')) await modelGate.promise;
+      return original(key, ...args);
+    };
     const pending = managed
       .runSearch({
         state: STATE,
@@ -1868,7 +1886,7 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
     expect(outcome.drained).toBe(false);
     expect(outcome.cacheVerifications).toBe(1);
     expect(await pending).toBeInstanceOf(BrowserAnalysisError);
-    digestGate.resolve(undefined);
+    modelGate.resolve(undefined);
     const replacement = await waitForManagedCreate(env);
     await replacement.dispose();
   }, 20000);
@@ -1883,9 +1901,11 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
       provider: 'wasm',
       settings: { iterations: 8 },
     });
-    expect(spy).toHaveBeenCalledTimes(1);
+    const modelLookups = () =>
+      spy.mock.calls.filter(([key]) => String(key).startsWith('model:')).length;
+    expect(modelLookups()).toBe(1);
     expect(env.modelRequests).toBe(1);
-    const afterCold = spy.mock.calls.length;
+    const afterCold = modelLookups();
     await env.runtime.runSearch({
       state: STATE,
       algorithm: 'neural_mcts',
@@ -1893,7 +1913,7 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
       provider: 'wasm',
       settings: { iterations: 8 },
     });
-    expect(spy).toHaveBeenCalledTimes(afterCold);
+    expect(modelLookups()).toBe(afterCold);
     expect(env.modelRequests).toBe(1);
   });
 
@@ -1912,7 +1932,7 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
       settings: { iterations: 8 },
     });
     expect(result.model?.sha256).toBe(model.onnxSha256);
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls.filter(([key]) => String(key).startsWith('model:')).length).toBe(1);
     expect(env.modelRequests).toBe(0);
   });
 
@@ -2121,7 +2141,7 @@ describe('browser analysis runtime — warm offline authorization (Phase 5)', ()
     expect(offlineRequests.some((url) => url.includes('/api/browser-analysis/models'))).toBe(false);
   });
 
-  it('does not reconstruct a missing model session offline', async () => {
+  it('reports a missing cached model offline without attempting a network transfer', async () => {
     const env = await ready();
     env.runtime.noteOnlineAuthorization('account-1', 900);
     await expect(
@@ -2135,7 +2155,7 @@ describe('browser analysis runtime — warm offline authorization (Phase 5)', ()
         },
         { offline: { accountId: 'account-1' } },
       ),
-    ).rejects.toMatchObject({ code: 'unauthorized' });
+    ).rejects.toMatchObject({ code: 'model-integrity' });
     expect(env.modelRequests).toBe(0);
   });
 
@@ -2157,5 +2177,92 @@ describe('browser analysis runtime — warm offline authorization (Phase 5)', ()
         { offline: { accountId: 'account-1' } },
       ),
     ).rejects.toBeInstanceOf(BrowserAnalysisError);
+  });
+});
+
+describe('browser analysis runtime — persistent offline restoration', () => {
+  function offlineEnv(missing?: string, catalog: unknown[] | null = null) {
+    const availability = validateAvailability(availabilityWire(manifest));
+    const contents = new Map(RUNTIME_FILES);
+    const persistence = {
+      loadAvailability: async () => ({ availability, savedAt: 1 }),
+      saveAvailability: async () => undefined,
+      loadModelCatalog: async () => catalog,
+      saveModelCatalog: async () => undefined,
+      storageUsage: async () => ({ contexts: 0, grants: 0 }),
+      clearAll: async () => undefined,
+      clearAccount: async () => undefined,
+      available: async () => true,
+    };
+    let fetches = 0;
+    const runtimeCache = {
+      getVerified: async (url: string, file: { sha256: string }) => {
+        const path = url.split(`/${manifest.runtimeId}/`)[1];
+        if (!path || path === missing) return null;
+        const value = contents.get(path);
+        if (!value) return null;
+        const bytes = bytesFor(value);
+        return bytes.sha256 === file.sha256 ? bytes.bytes : null;
+      },
+      putVerified: async () => true,
+      list: async () => [],
+      clear: async () => undefined,
+    };
+    const runtime = new BrowserAnalysisRuntime({
+      fetchImpl: (async () => {
+        fetches += 1;
+        throw new TypeError('offline');
+      }) as unknown as typeof fetch,
+      digestFn: nodeDigest,
+      persistence: persistence as never,
+      runtimeCache: runtimeCache as never,
+      loadModule: async (url: string) => {
+        if (url.endsWith('analysis-client.js')) {
+          return {
+            LocalAnalysisClient: class {
+              async request() {
+                return { ok: true, info: { engine: 'offline' } };
+              }
+              cancel() {}
+              dispose() {}
+            },
+          };
+        }
+        throw new Error(`unexpected module ${url}`);
+      },
+    });
+    return {
+      runtime,
+      get fetches() {
+        return fetches;
+      },
+    };
+  }
+
+  it('initializes a fresh runtime from persisted verified assets without a network request', async () => {
+    const env = offlineEnv();
+    const status = await env.runtime.initialize({ offline: true, skipProbe: true });
+    expect(status.state).toBe('ready');
+    expect(status.runtimeId).toBe(manifest.runtimeId);
+    expect(env.fetches).toBe(0);
+    await env.runtime.dispose();
+  });
+
+  it('loads only the persisted validated model wire catalogue offline', async () => {
+    const env = offlineEnv(undefined, [modelWire()]);
+    await env.runtime.initialize({ offline: true, skipProbe: true });
+    const models = await env.runtime.listModels({ offline: true, account: 'account-1' });
+    expect(models.map((entry) => entry.publicationId)).toEqual([model.publicationId]);
+    await env.runtime.dispose();
+  });
+
+  it('fails closed with an accurate missing-resource error offline', async () => {
+    const env = offlineEnv('runtime/pyodide.asm.wasm');
+    await expect(env.runtime.initialize({ offline: true, skipProbe: true })).rejects.toMatchObject({
+      code: 'runtime-missing',
+    });
+    expect(env.fetches).toBe(0);
+    expect(env.runtime.getStatus().state).toBe('error');
+    await env.runtime.dispose();
   });
 });

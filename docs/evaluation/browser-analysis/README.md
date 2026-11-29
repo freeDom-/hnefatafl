@@ -43,8 +43,13 @@ Files retain their original names and revisions; superseded runs are not deleted
   desktop/mobile/Safari/Firefox validation, verified WebGPU execution, sustained
   memory acceptance, meaningful playing-strength tournaments, distribution
   licensing and a controlled rollout decision.
-- Deferred: offline service-worker/runtime execution, single-tree batching,
-  subtree reuse, server analysis decommissioning.
+- Deferred: single-tree batching, subtree reuse, server analysis decommissioning.
+- Phase 6 (in progress): persistent verified runtime Cache Storage, narrow service
+  worker, persistent canonical contexts/model catalogue, server-issued offline
+  grants and restart-safe fallback retirement metadata are implemented and covered
+  by software tests. No production-browser cold-offline or complete
+  browser-process-restart evidence has been recorded yet, so this section does not
+  claim Phase 6 acceptance or new offline latency/storage measurements.
 
 Do not convert a software validation into a competitive or production claim. Read
 the roadmap's status table before assigning further work, and check current pull

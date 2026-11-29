@@ -55,8 +55,16 @@ export const BROWSER_ANALYSIS_DEFAULT_ENABLED = false;
 
 export interface BrowserAnalysisApi {
   availability(options?: { signal?: AbortSignal }): Promise<Availability>;
-  initialize(options?: { signal?: AbortSignal; skipProbe?: boolean }): Promise<RuntimeStatus>;
-  listModels(options?: { signal?: AbortSignal }): Promise<ModelManifest[]>;
+  initialize(options?: {
+    signal?: AbortSignal;
+    skipProbe?: boolean;
+    offline?: boolean;
+  }): Promise<RuntimeStatus>;
+  listModels(options?: {
+    signal?: AbortSignal;
+    offline?: boolean;
+    account?: string | null;
+  }): Promise<ModelManifest[]>;
   downloadModel(
     model: ModelManifest,
     hooks?: { onProgress?: (progress: DownloadProgress) => void; signal?: AbortSignal },
@@ -69,13 +77,21 @@ export interface BrowserAnalysisApi {
   invalidateAccountContext(): Promise<void>;
   /** Record a successful online authorization for bounded warm-offline work. */
   noteOnlineAuthorization(accountId: string, seconds: number): void;
-  clearOfflineAuthorization(): void;
+  /** Adopt an already validated persistent grant as the offline lease. */
+  restoreOfflineAuthorization(accountId: string, until: number, runtimeId: string): void;
+  clearOfflineAuthorization(accountId?: string): Promise<void>;
   dispose(): Promise<RuntimeDisposalOutcome>;
   status(): RuntimeStatus;
   lastResult(): SearchResult | null;
   modelReady(model: ModelManifest, provider: 'wasm' | 'webgpu'): boolean;
   modelAuthorization(model: ModelManifest): ModelAuthorizationEvidence | null;
-  storageUsage(): Promise<{ persistent: boolean; bytes: number }>;
+  storageUsage(): Promise<{
+    persistent: boolean;
+    bytes: number;
+    runtimeBytes: number;
+    contexts: number;
+    grants: number;
+  }>;
 }
 
 export async function createBrowserAnalysis(
@@ -92,7 +108,9 @@ export async function createBrowserAnalysis(
     invalidateAccountContext: () => runtime.invalidateAccountContext(),
     noteOnlineAuthorization: (accountId, seconds) =>
       runtime.noteOnlineAuthorization(accountId, seconds),
-    clearOfflineAuthorization: () => runtime.clearOfflineAuthorization(),
+    restoreOfflineAuthorization: (accountId, until, runtimeId) =>
+      runtime.restoreOfflineAuthorization(accountId, until, runtimeId),
+    clearOfflineAuthorization: (accountId) => runtime.clearOfflineAuthorization(accountId),
     dispose: () => runtime.dispose(),
     status: () => runtime.getStatus(),
     lastResult: () => runtime.getLastResult(),

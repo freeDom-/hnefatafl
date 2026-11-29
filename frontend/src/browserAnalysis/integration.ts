@@ -14,6 +14,15 @@ import type { AgentEvaluation, AnalyticsSettings, PositionAnalysis } from '../an
 import type { Game, Move, Side } from '../types';
 import { normalizeExecutionPolicy, type ExecutionPolicy } from '../analysisPolicy';
 import { canonicalDigest, searchIdentity } from './canonical';
+import { AnalysisPersistence } from './persistence';
+import {
+  OfflineClock,
+  contextIdentityHash,
+  grantKey,
+  requestOfflineGrant,
+  validateGrantRecord,
+} from './offlineAuthorization';
+import { ensureAnalysisServiceWorker, retireAnalysisServiceWorker } from './serviceWorker';
 import {
   BrowserAnalysisError,
   createBrowserAnalysis,
@@ -125,6 +134,9 @@ interface CachedContext {
   scope: string;
   bytes: number;
   verifiedPositions: Set<number>;
+  payload: ContextPayload;
+  account: string | null;
+  basePath: string;
 }
 
 interface ContextLease {
@@ -168,6 +180,8 @@ let modelCache: {
 } | null = null;
 const contexts = new Map<string, CachedContext>();
 let contextBytes = 0;
+const persistence = new AnalysisPersistence();
+const offlineClock = new OfflineClock();
 const contextRequests = new Map<string, SharedContextRequest>();
 const lastProviders = new Map<string, 'wasm' | 'webgpu'>();
 const contextLeases = new Map<string, ContextLease>();
@@ -229,6 +243,7 @@ function chainRetirement(task: () => Promise<void>): Promise<void> {
 
 function retireRuntime(reason: string): Promise<void> {
   const previous = runtimePromise;
+  const previousAccount = account;
   runtimePromise = null;
   runtimeGeneration = -1;
   generation += 1;
@@ -239,7 +254,7 @@ function retireRuntime(reason: string): Promise<void> {
     if (!previous) return;
     try {
       const api = await previous;
-      await api.clearOfflineAuthorization();
+      await api.clearOfflineAuthorization(previousAccount ?? undefined);
       await api.dispose();
     } catch {
       // A failed creation has nothing left to retire.
@@ -283,11 +298,14 @@ export function setAnalysisPolicy(
   onlineValidationRequired = true;
   lastOnlineValidationAt = 0;
   if (!policy.browserExecution) {
+    void retireAnalysisServiceWorker();
     return retireRuntime('Execution policy no longer permits browser analysis');
   }
   const current = runtimePromise;
   if (current) {
-    void current.then((api) => api.clearOfflineAuthorization()).catch(() => undefined);
+    void current
+      .then((api) => api.clearOfflineAuthorization(account ?? undefined))
+      .catch(() => undefined);
   }
   return binding;
 }
@@ -299,6 +317,13 @@ export function invalidateAnalysisAuthorization(accountId: string | null): void 
   modelLeases.clear();
   lastProviders.clear();
   onlineValidationRequired = true;
+  if (accountId) void persistence.clearAccount(accountId).catch(() => undefined);
+  const current = runtimePromise;
+  if (current) {
+    void current
+      .then((api) => api.clearOfflineAuthorization(accountId ?? undefined))
+      .catch(() => undefined);
+  }
 }
 
 /**
@@ -314,6 +339,7 @@ export function setAnalysisAccount(next: string | null): Promise<void> {
   searchQueue = Promise.resolve();
   const targetGeneration = generation;
   const previous = runtimePromise;
+  const previousAccount = account;
   account = next;
   clearAccountState();
   binding = (async () => {
@@ -327,7 +353,7 @@ export function setAnalysisAccount(next: string | null): Promise<void> {
     }
     if (next === null) {
       await chainRetirement(async () => {
-        await api.clearOfflineAuthorization();
+        await api.clearOfflineAuthorization(previousAccount ?? undefined);
         await api.dispose();
       });
       return;
@@ -347,6 +373,7 @@ export function disposeLocalAnalysis(): Promise<void> {
   generation += 1;
   policyRevision += 1;
   searchQueue = Promise.resolve();
+  const previousAccount = account;
   account = null;
   clearAccountState();
   const previous = runtimePromise;
@@ -356,7 +383,7 @@ export function disposeLocalAnalysis(): Promise<void> {
     if (!previous) return;
     try {
       const api = await previous;
-      await api.clearOfflineAuthorization();
+      await api.clearOfflineAuthorization(previousAccount ?? undefined);
       await api.dispose();
     } catch {
       // A failed creation has nothing to retire.
@@ -386,7 +413,7 @@ async function getRuntime(accountId: string | null, expected: number): Promise<B
       (api) => {
         if (generation !== creationGeneration || account !== accountId) {
           void chainRetirement(async () => {
-            await api.clearOfflineAuthorization();
+            await api.clearOfflineAuthorization(accountId ?? undefined);
             await api.dispose();
           });
           if (runtimePromise === creation) {
@@ -736,7 +763,12 @@ async function validateContext(raw: unknown, input: LocalAnalysisInput): Promise
   return payload;
 }
 
-function contextFromPayload(payload: ContextPayload, scope: string): CachedContext {
+function contextFromPayload(
+  payload: ContextPayload,
+  scope: string,
+  account: string | null,
+  basePath: string,
+): CachedContext {
   const bytes = new TextEncoder().encode(JSON.stringify(payload)).length;
   return {
     states: payload.states,
@@ -748,6 +780,9 @@ function contextFromPayload(payload: ContextPayload, scope: string): CachedConte
     scope,
     bytes,
     verifiedPositions: new Set<number>(),
+    payload,
+    account,
+    basePath,
   };
 }
 
@@ -790,6 +825,23 @@ function cacheContext(key: string, context: CachedContext): void {
     if (removed) contextBytes -= removed.bytes;
     contexts.delete(oldest);
     contextLeases.delete(oldest);
+  }
+  if (context.account) {
+    // Persist the canonical context for restart recovery. A failure is optional
+    // storage degradation, never a reason to fail the online request.
+    void persistence
+      .saveContext({
+        key,
+        account: context.account,
+        gameId: String(context.payload.game_id),
+        basePath: context.basePath,
+        version: context.version,
+        revision: Number(context.advisor?.revision ?? 0),
+        cursor: context.payload.cursor,
+        positionKey: context.positionKey,
+        payload: context.payload,
+      })
+      .catch(() => undefined);
   }
 }
 
@@ -835,12 +887,27 @@ async function ensureContext(
   const cached = contexts.get(key);
   if (cached && !force) return { context: cached, fromNetwork: false };
   if (offline) {
-    throw failure(
-      'offline',
-      'This position was not prepared for offline analysis',
-      false,
-      'offline-context-missing',
+    const stored = await persistence.loadContext(
+      key,
+      input.accountId,
+      input.basePath,
+      input.game.id,
+      input.game.version,
+      input.settings.revision,
     );
+    if (!stored) {
+      throw failure(
+        'offline',
+        'This position was not prepared for offline analysis',
+        false,
+        'offline-context-missing',
+      );
+    }
+    const payload = await validateContext(stored.payload, input);
+    assertGeneration(expectedGeneration);
+    const context = contextFromPayload(payload, key, input.accountId, input.basePath);
+    cacheContext(key, context);
+    return { context, fromNetwork: false };
   }
   const requestKey = `${key}:${force ? 'revalidated' : 'initial'}`;
   let shared = contextRequests.get(requestKey);
@@ -857,7 +924,7 @@ async function ensureContext(
       }
       const payload = await validateContext(raw, input);
       assertGeneration(expectedGeneration);
-      const context = contextFromPayload(payload, key);
+      const context = contextFromPayload(payload, key, input.accountId, input.basePath);
       cacheContext(key, context);
       return context;
     })();
@@ -940,14 +1007,21 @@ async function ensureModels(
     if (offline || now() - modelCache.at < MODEL_CACHE_MS) return modelCache.models;
   }
   if (offline) {
-    throw failure(
-      'offline',
-      'The analysis model catalogue is not available offline',
-      false,
-      'offline-models-missing',
-    );
+    const models = await api.listModels({
+      signal: input.signal,
+      offline: true,
+      account: input.accountId,
+    });
+    assertGeneration(expectedGeneration);
+    modelCache = {
+      account: input.accountId,
+      generation: expectedGeneration,
+      at: now(),
+      models,
+    };
+    return models;
   }
-  const models = await api.listModels({ signal: input.signal });
+  const models = await api.listModels({ signal: input.signal, account: input.accountId });
   assertGeneration(expectedGeneration);
   modelCache = {
     account: input.accountId,
@@ -1398,6 +1472,115 @@ async function validateResultIdentity(
   }
 }
 
+async function grantContextSha(
+  input: LocalAnalysisInput,
+  context: CachedContext,
+  revision: number,
+): Promise<string> {
+  return contextIdentityHash({
+    gameId: input.game.id,
+    version: input.game.version,
+    ruleset: input.game.ruleset,
+    revision,
+    positionKeys: context.positionKeys,
+  });
+}
+
+async function issueOfflineGrant(
+  input: LocalAnalysisInput,
+  context: CachedContext,
+  runtimeId: string,
+  revision: number,
+  model: ModelManifest | null,
+): Promise<{ expiresAt: number } | null> {
+  if (!input.accountId) return null;
+  if (!(await persistence.available())) return null;
+  let stored;
+  try {
+    stored = await requestOfflineGrant(
+      {
+        account: input.accountId,
+        gameId: input.game.id,
+        basePath: input.basePath,
+        version: input.game.version,
+        cursor: input.cursor,
+        revision,
+        runtimeId,
+        model,
+      },
+      input.signal,
+      persistence,
+      offlineClock,
+    );
+  } catch {
+    // Persistent authorization is an offline-readiness optimisation for a
+    // request that already succeeded. A failed grant must not turn a valid
+    // local analysis into a fallback-eligible failure.
+    return null;
+  }
+  if (!stored) return null;
+  const sha = await grantContextSha(input, context, revision);
+  const payload = validateGrantRecord(
+    stored,
+    {
+      account: input.accountId,
+      gameId: input.game.id,
+      basePath: input.basePath,
+      version: input.game.version,
+      revision,
+      runtimeId,
+      ruleset: input.game.ruleset,
+      contextSha256: sha,
+      policy: input.policy,
+      model,
+    },
+    offlineClock,
+  );
+  return payload ? { expiresAt: payload.expires_at } : null;
+}
+
+async function restoreOfflineGrant(
+  input: LocalAnalysisInput,
+  context: CachedContext,
+  runtimeId: string,
+  revision: number,
+  model: ModelManifest | null,
+): Promise<{ expiresAt: number } | null> {
+  if (!input.accountId) return null;
+  if (!(await persistence.available())) return null;
+  const stored = await persistence.loadGrant(
+    grantKey(
+      input.accountId,
+      input.basePath,
+      input.game.id,
+      input.game.version,
+      revision,
+      runtimeId,
+      model,
+    ),
+    input.accountId,
+  );
+  if (!stored) return null;
+  const sha = await grantContextSha(input, context, revision);
+  const payload = validateGrantRecord(
+    stored,
+    {
+      account: input.accountId,
+      gameId: input.game.id,
+      basePath: input.basePath,
+      version: input.game.version,
+      revision,
+      runtimeId,
+      ruleset: input.game.ruleset,
+      contextSha256: sha,
+      policy: input.policy,
+      model,
+    },
+    offlineClock,
+  );
+  return payload ? { expiresAt: payload.expires_at } : null;
+}
+
 async function localAttempt(
   input: LocalAnalysisInput,
   offline: boolean,
@@ -1417,6 +1600,11 @@ async function localAttempt(
     }
   };
   const api = await getRuntime(input.accountId, expectedGeneration);
+  assertCurrent();
+  // The worker only serves verified runtime assets and a cached shell after a
+  // browser restart. Online analysis is unaffected when registration is
+  // unavailable; offline readiness degrades explicitly instead.
+  await ensureAnalysisServiceWorker();
   assertCurrent();
   const stage = (value: LocalAnalysisStage) => input.onStage?.(value);
   stage('preparing');
@@ -1457,7 +1645,7 @@ async function localAttempt(
     }
     return status.runtimeId ?? api.status().runtimeId ?? '';
   };
-  let runtimeId = requireReady(await api.initialize({ signal: input.signal }));
+  let runtimeId = requireReady(await api.initialize({ signal: input.signal, offline }));
   assertCurrent();
 
   let context: CachedContext;
@@ -1504,14 +1692,6 @@ async function localAttempt(
   } else {
     ({ context } = await ensureContext(input, true, expectedGeneration));
     assertCurrent();
-    if (!contextLeaseValid(input, runtimeId)) {
-      throw failure(
-        'unauthorized',
-        'Offline analysis authorization has expired for this position',
-        false,
-        'offline-authorization-expired',
-      );
-    }
   }
 
   const advisor = input.settings.advisor;
@@ -1572,23 +1752,7 @@ async function localAttempt(
       );
     }
     provider = providerFor(input, model, runtimeId);
-    if (offline && !modelLeaseValid(input, model, runtimeId)) {
-      throw failure(
-        'unauthorized',
-        'The selected model is not authorized for offline analysis',
-        false,
-        'offline-model-unauthorized',
-      );
-    }
-    if (!api.modelReady(model, provider)) {
-      if (offline) {
-        throw failure(
-          'offline',
-          'The selected model session was not initialized before going offline',
-          false,
-          'offline-model-missing',
-        );
-      }
+    if (!api.modelReady(model, provider) && !offline) {
       stage('downloading');
       const downloaded = await api.downloadModel(model, {
         signal: input.signal,
@@ -1601,6 +1765,88 @@ async function localAttempt(
     if (freshAuthorization) {
       assertCurrent();
     }
+  }
+
+  // Persistent authorization is verified only after the exact algorithm/model
+  // is known. Offline execution never renews it; online issuance replaces the
+  // previous grant only after a genuine successful context read.
+  if (input.accountId) {
+    const revision = Number(context.advisor?.revision ?? input.settings.revision);
+    if (offline) {
+      const restored = await restoreOfflineGrant(input, context, runtimeId, revision, model);
+      if (!restored) {
+        // Warm Phase 5 leases remain valid when persistent storage is
+        // unavailable or the grant could not be retained; they never outlive
+        // their original online authorization.
+        const warm =
+          contextLeaseValid(input, runtimeId) &&
+          (!model || modelLeaseValid(input, model, runtimeId));
+        if (!warm) {
+          throw failure(
+            'unauthorized',
+            'Offline analysis authorization has expired for this position',
+            false,
+            'offline-authorization-expired',
+          );
+        }
+      } else {
+        api.restoreOfflineAuthorization(input.accountId, restored.expiresAt * 1000, runtimeId);
+        contextLeases.set(scopeKey(input), {
+          account: input.accountId,
+          gameId: input.game.id,
+          version: input.game.version,
+          revision: input.settings.revision,
+          policyMode: input.policy.mode,
+          offlineSeconds: input.policy.offlineAuthorizationSeconds,
+          runtimeId,
+          expiresAt: restored.expiresAt * 1000,
+        });
+        if (model) {
+          modelLeases.set(`${input.accountId}:${model.publicationId}:${model.onnxSha256}`, {
+            account: input.accountId,
+            sha256: model.onnxSha256,
+            publicationId: model.publicationId,
+            runtimeId,
+            expiresAt: restored.expiresAt * 1000,
+          });
+        }
+        trimLeases();
+      }
+    } else if (freshAuthorization || (model && !modelLeaseValid(input, model, runtimeId))) {
+      const issued = await issueOfflineGrant(input, context, runtimeId, revision, model);
+      if (issued) {
+        api.noteOnlineAuthorization(input.accountId, input.policy.offlineAuthorizationSeconds);
+        contextLeases.set(scopeKey(input), {
+          account: input.accountId,
+          gameId: input.game.id,
+          version: input.game.version,
+          revision: input.settings.revision,
+          policyMode: input.policy.mode,
+          offlineSeconds: input.policy.offlineAuthorizationSeconds,
+          runtimeId,
+          expiresAt: issued.expiresAt * 1000,
+        });
+        if (model) {
+          modelLeases.set(`${input.accountId}:${model.publicationId}:${model.onnxSha256}`, {
+            account: input.accountId,
+            sha256: model.onnxSha256,
+            publicationId: model.publicationId,
+            runtimeId,
+            expiresAt: issued.expiresAt * 1000,
+          });
+        }
+        trimLeases();
+      }
+    }
+  }
+
+  if (offline && !contextLeaseValid(input, runtimeId)) {
+    throw failure(
+      'unauthorized',
+      'Offline analysis authorization has expired for this position',
+      false,
+      'offline-authorization-expired',
+    );
   }
 
   stage('searching');

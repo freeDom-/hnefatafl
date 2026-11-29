@@ -29,7 +29,119 @@ export interface RetirementRecord {
 
 export const MAX_RETIREMENTS = 64;
 export const MAX_GLOBAL_RETIREMENTS = 256;
+const STORAGE_KEY = 'hnefatafl-analysis-retirements-v1';
+const STORAGE_SCHEMA = 1;
 const records = new Map<string, RetirementRecord>();
+
+/**
+ * Outstanding fallback retirement metadata survives a browser restart.
+ *
+ * Only the bounded receipt/identity metadata below is persisted: no report,
+ * evaluation, board snapshot or other analysis content. Records stay
+ * account-scoped and are never removed because time elapsed, a tab closed or
+ * the browser restarted; only authoritative receipt status, an explicit server
+ * epoch change or the existing explicit retry/reconciliation evidence settles
+ * them. Persistence is optional: unavailable or restricted storage degrades to
+ * the in-memory registry.
+ */
+function retirementStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function validPersistedRecord(value: unknown): RetirementRecord | null {
+  const item = value as Partial<RetirementRecord> | null;
+  if (
+    !item ||
+    typeof item.receipt !== 'string' ||
+    !item.receipt ||
+    typeof item.epoch !== 'string' ||
+    !item.epoch ||
+    typeof item.createdAt !== 'number' ||
+    !Number.isFinite(item.createdAt) ||
+    typeof item.sequence !== 'number' ||
+    !Number.isSafeInteger(item.sequence) ||
+    item.sequence <= 0 ||
+    (item.account !== null && typeof item.account !== 'string') ||
+    typeof item.gameId !== 'string' ||
+    !item.gameId ||
+    typeof item.basePath !== 'string' ||
+    (item.basePath !== '/games' && item.basePath !== '/history/online') ||
+    typeof item.version !== 'number' ||
+    !Number.isSafeInteger(item.version) ||
+    item.version < 0 ||
+    typeof item.cursor !== 'number' ||
+    !Number.isSafeInteger(item.cursor) ||
+    item.cursor < 0 ||
+    typeof item.revision !== 'number' ||
+    !Number.isSafeInteger(item.revision) ||
+    item.revision < 0 ||
+    typeof item.positionKey !== 'string' ||
+    !item.positionKey ||
+    item.ply !== item.cursor ||
+    (item.turn !== 'attackers' && item.turn !== 'defenders')
+  ) {
+    return null;
+  }
+  return item as RetirementRecord;
+}
+
+/** Restore bounded records written by an earlier browser process. */
+export function restorePersistedRetirements(): number {
+  const target = retirementStorage();
+  if (!target) return 0;
+  let raw: unknown;
+  try {
+    const encoded = target.getItem(STORAGE_KEY);
+    if (!encoded) return 0;
+    raw = JSON.parse(encoded);
+  } catch {
+    return 0;
+  }
+  const envelope = raw as { schema?: unknown; records?: unknown } | null;
+  if (!envelope || envelope.schema !== STORAGE_SCHEMA || !Array.isArray(envelope.records)) {
+    return 0;
+  }
+  let restored = 0;
+  for (const value of envelope.records.slice(0, MAX_GLOBAL_RETIREMENTS)) {
+    const record = validPersistedRecord(value);
+    if (!record || records.size >= MAX_GLOBAL_RETIREMENTS) continue;
+    const key = retirementKey(
+      record.account,
+      record.basePath,
+      record.gameId,
+      record.version,
+      record.cursor,
+      record.revision,
+    );
+    if (records.has(key)) continue;
+    records.set(key, record);
+    restored += 1;
+  }
+  return restored;
+}
+
+function persistRetirements(): void {
+  const target = retirementStorage();
+  if (!target) return;
+  try {
+    if (records.size === 0) {
+      target.removeItem(STORAGE_KEY);
+      return;
+    }
+    target.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ schema: STORAGE_SCHEMA, records: [...records.values()] }),
+    );
+  } catch {
+    // Quota, private-mode or disabled storage never affects correctness.
+  }
+}
+
+restorePersistedRetirements();
 
 export interface AnalysisReceipt {
   schema: number;
@@ -111,6 +223,7 @@ export function addRetirement(key: string, record: RetirementRecord): boolean {
   }
   if (owned >= MAX_RETIREMENTS) return false;
   records.set(key, record);
+  persistRetirements();
   return true;
 }
 
@@ -119,6 +232,7 @@ export function settleRetirement(key: string, receipt: string): boolean {
   const existing = records.get(key);
   if (!existing || existing.receipt !== receipt) return false;
   records.delete(key);
+  persistRetirements();
   return true;
 }
 
@@ -129,6 +243,7 @@ export function retirementCount(): number {
 /** Test-only/reset hook; production callers never clear potentially active work. */
 export function __resetRetirements(): void {
   records.clear();
+  persistRetirements();
 }
 
 export interface ReceiptStatus {

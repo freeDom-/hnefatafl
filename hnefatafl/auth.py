@@ -528,6 +528,10 @@ grant(
     "/api/games/{game_id}/analysis-status",
     "/api/history/online/{game_id}/analysis-status",
 )
+# Offline authorization issuance is a read-only reconstruction of the already
+# authorized canonical context. It schedules no search and is bound to the
+# authenticated account; it is not server analysis computation.
+grant("play", "POST", "/api/browser-analysis/offline-grant")
 grant("accounts", "GET", "/api/analysis/metrics")
 grant(
     "training",

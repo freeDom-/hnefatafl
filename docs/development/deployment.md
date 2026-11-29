@@ -49,6 +49,37 @@ commands, warnings and incident procedures use [Updating](../installation/updati
   sibling `retained-<id>` directory. It never silently merges arbitrary game/model
   data or downgrades the database.
 
+## Browser analysis offline resources and rollback
+
+Browser analysis remains opt-in and server-policy controlled. Runtime snapshots and
+published model artifacts live in the persistent data root outside release
+directories; the offline grant key is `secrets/analysis-grant.key` (mode 0600,
+created once). Browser-side caches are optional client storage and never require a
+new server process, database or external service.
+
+- Disabling browser analysis (`server_only`/`disabled`) leaves gameplay, replay and
+  server analysis unaffected. The application does not register or populate the
+  analysis service worker in those modes; a previously installed worker only serves
+  allowlisted runtime assets and a cached shell, never API responses, so it cannot
+  bypass the policy or intercept gameplay mutations.
+- Runtime identity changes never mix assets. A previous verified snapshot remains
+  available for rollback; activation only publishes readiness after all mandatory
+  bytes are verified.
+- Rolling back to a Phase 5-compatible release keeps browser analysis working from
+  its existing persisted runtime/model caches; Phase 6 client caches are additive.
+  Rolling back to server-only analysis leaves cached bytes inert because the
+  deployment policy rejects browser execution and no new grant is issued.
+- Updating the application or runtime does not extend an offline authorization.
+  Grants expire at their immutable server-issued deadline; reconnection always
+  revalidates against the current account, game, policy, runtime and publication.
+- Clearing site data, browser eviction or quota exhaustion is reported by the
+  analysis surface and recovered online by the normal verified download/authorize
+  path. Offline, the affected position is explicitly unavailable rather than
+  silently executed with missing, weaker or incompatible resources.
+
+Operational commands remain in [Updating](../installation/updating.md); runtime
+staging is in [Installation](../installation/installation.md#browser-local-analysis-distribution-optional).
+
 ## Invariants
 
 Preserve data over code convenience. Never force a schema downgrade, bypass the

@@ -12,21 +12,24 @@ Related: [Phase 2 validation](../../evaluation/browser-analysis/browser-analysis
 [isolated spike](../../../spikes/browser_offline/README.md) ·
 [documentation index](../../../README.md).
 
-**Current integration revision:** Phase 5 transparent browser-first integration
-is implemented on the merged Phase 4 runtime (PR #124 /
-`37684e4362498361530bb8e3a833c2b68ddbf2b7`) and its fifth-review corrections are
-published on PR #129 (`feat/browser-analysis-phase5`, head
-`18bdfdd27d9693ef2e66ab430ea9d98425f5a975`). The server owns a deployment execution
-policy (`browser_only`, `browser_preferred`, `server_only`, `disabled`); the
-existing analysis UI executes locally without a player-facing mode selector and
-falls back to the server only under `browser_preferred` and only for classified
-failures. Warm offline Jarl and neural searches were validated in a production
-browser build. Browser analysis remains opt-in and disabled by default on existing
-installations. Competitive-model, playing-strength, physical-device, verified-GPU,
-sustained-memory and distribution-licensing gates remain open; Phase 5 is not
-production acceptance. Phase 3B direct transport, inference caching and
-independent batching remain opt-in; single-tree batching and subtree reuse remain
-deferred.
+**Current integration revision:** Phase 5 transparent browser-first integration was
+reviewed and merged in PR #129; PR #130 then reorganized the canonical
+documentation. The Phase 5 head reviewed in the ninth review was
+`09e07f7c2edb28121bd34fcc746cfaa486cb4f2e`; its S01 admission-classification
+correction is implemented on the Phase 6 branch. The server owns a deployment
+execution policy (`browser_only`, `browser_preferred`, `server_only`, `disabled`);
+the existing analysis UI executes locally without a player-facing mode selector
+and falls back to the server only under `browser_preferred` and only for
+classified failures. Warm offline Jarl and neural searches were validated in a
+production browser build. Phase 6 adds persistent verified runtime assets, a
+narrow service worker, persistent canonical contexts and server-issued offline
+grants; cold offline/restart acceptance evidence is still open. Browser analysis
+remains opt-in and disabled by default on existing installations.
+Competitive-model, playing-strength, physical-device, verified-GPU,
+sustained-memory, cold-offline and distribution-licensing gates remain open;
+neither Phase 5 nor Phase 6 is production acceptance. Phase 3B direct transport,
+inference caching and independent batching remain opt-in; single-tree batching and
+subtree reuse remain deferred.
 
 ## Status definitions
 
@@ -63,8 +66,8 @@ Phase 3 is not complete.
 | 3C | Competitive strength and stability | Not started | **In progress: 3C-A validation platform; external gates blocked** | [Phase 3C-A validation](../../evaluation/browser-analysis/browser-analysis-phase3c.md), [device matrix](../../evaluation/browser-analysis/device-matrix-phase3c.md) | Competitive checkpoints, tournaments, verified WebGPU, physical desktop/mobile, sustained memory, playing strength |
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
-| 5 | Transparent browser-first integration | Not started | **Implemented; K/L/M/N/O corrections complete at software level; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | Not started | Not started | — | Persistent verified runtime caching, cold offline initialization, storage/version lifecycle |
+| 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
+| 6 | Offline readiness and resilience | Not started | **In progress: persistence/runtime/authorization foundation implemented; cold-offline and restart acceptance evidence open** | Software tests for the grant contract, persistent asset storage, context/grant persistence, retirement restart recovery and S01; no production-browser cold-offline run yet | Narrow recovery surface for a restarted browser, real cold-offline/restart probes, storage-pressure/version lifecycle evidence, sustained memory |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -786,21 +789,69 @@ Phase 3 is not complete.
   high-water, not proven unbounded growth), and complete distribution licensing.
 - **Non-claims:** no browser-only production default, no public rollout, no
   competitive strength claim, no physical-device or verified-GPU acceptance, no
-  cold offline startup (Phase 6), and no claim that client-side restrictions can
+  cold offline startup (deferred to the in-progress Phase 6), and no claim that client-side restrictions can
   prevent a determined player from extracting or independently using a
   distributed engine.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** Not started.
-- **Scope:** persistent verified runtime caching sufficient for cold offline
-  initialization, service-worker architecture if required, browser-restart and
-  offline recovery, storage eviction handling, runtime/model version lifecycle,
-  comprehensive offline authorization and revocation semantics, and additional
-  offline lifecycle validation.
+- **Status:** In progress. The persistence, runtime-recovery, authorization and
+  retirement foundations are implemented and covered by software tests. A
+  production-browser cold-offline/browser-restart probe and a minimal restarted-
+  browser recovery surface are still open; Phase 6 is not accepted.
+- **Delivered:**
+  - Verified runtime assets are retained in a dedicated Cache Storage bucket and
+    re-verified by size and SHA-256 before reuse. Only bytes that already passed
+    the existing download/verification path are admitted; corrupted or wrongly
+    sized entries are deleted. The last verified availability manifest is
+    persisted so initialization can avoid the availability request when the
+    origin is unreachable.
+  - A narrowly scoped service worker (`frontend/public/analysis-sw.js`) serves
+    only `/browser-analysis/runtime/` cache-first, a cached application shell for
+    offline navigations, and same-origin build assets network-first with a
+    fallback. It never intercepts `/api/`, credentials, CSRF tokens, private HTML
+    or gameplay mutations, and it is registered only when browser execution is
+    used.
+  - Canonical contexts are persisted account-scoped (64 entries / 8 MiB, reused
+    Phase 5 contract and validation) rather than duplicated as per-cursor board
+    snapshots. Published model catalogues are retained per account.
+  - Server-issued offline grants (`POST /api/browser-analysis/offline-grant`) bind
+    account, game/replay, version, ruleset, advisor revision, canonical context
+    identity, execution-policy projection, runtime identity and (for neural
+    search) publication/artifact identity. Issuance is a read-only context
+    reconstruction, not server analysis computation, and only a genuine online
+    request can start a new authorization period. The token is HMAC-signed with a
+    persistent installation key stored in the data root; expiry is immutable.
+  - The client validates the grant's bindings, policy projection and expiry with
+    conservative persisted clock evidence before offline execution. Offline
+    neural execution may reconstruct the exact authorized session from verified
+    persistent artifact bytes; it never fetches while genuinely offline and never
+    substitutes another model.
+  - Model bytes remain cache-resident after authorization expiry but never
+    authorize further use by themselves. Logout/account changes/known revocation
+    clear that account's persisted grants and contexts.
+  - P06: outstanding fallback retirement metadata now survives browser restart
+    (bounded, account-scoped metadata only). It is reconciled through the existing
+    receipt status/epoch/sequence contract; elapsed time or a missing local record
+    is still never treated as proof that server work retired.
+  - S01: synchronous waiting timeouts are classified as
+    `analysis_wait_timeout` (HTTP 504, `admitted: true`) instead of the confirmed
+    pre-admission `analysis_admission_unavailable` code. Interrupted admitted work
+    uses `analysis_interrupted`. The client keeps bounded observation but never
+    restores an explicit replacement-retry intent from those failures.
+- **Open:** cold offline Jarl/neural execution from a clean browser profile,
+  complete browser-process-restart recovery through an existing authorized
+  replay/analysis surface, real storage-eviction/quota/version-lifecycle probes,
+  service-worker update/rollback validation, sustained-memory profiling of the
+  new lifecycle transitions, and the production performance/storage
+  measurements. The current implementation does not add a separate recovery
+  page; full offline application startup remains out of scope.
 - **Boundary:** Phase 5 deliberately implements only warm offline execution after
-  successful online initialization. It does not implement offline application
-  startup, offline login, offline online-game submission or a full PWA.
+  successful online initialization. Phase 6 targets states 3 and 4 (cold runtime
+  initialization and recovery after complete browser restart) when every required
+  resource was previously downloaded, verified, persisted and authorized. It does
+  not implement offline login, offline online-game submission, queued gameplay
+  mutations or a full PWA.
 
 ## Phase 7 — Production acceptance
 
@@ -857,7 +908,16 @@ not part of Phases 5–8.
 | Artifact integrity/lifecycle validation | Validated (structural negative tests) |
 | Runtime tensor validation | Validated (worker rejects malformed outputs) |
 | Playing-strength validation | Not started |
-| Production integration | Implemented (Phase 4 foundation; disabled by default; no UI) |
+| Production integration | Implemented and merged (Phase 5 transparent UI; disabled by default) |
+| Phase 6 / persistent verified runtime Cache Storage | Implemented and unit tested; browser restart probe open |
+| Phase 6 / offline initialization from persisted manifest | Implemented; production-browser validation open |
+| Phase 6 / server-issued offline grants | Implemented and backend/frontend contract tested |
+| Phase 6 / persistent canonical contexts and model catalogue | Implemented with bounded account-scoped storage |
+| Phase 6 / cold offline neural session reconstruction | Implemented from verified artifact cache; browser validation open |
+| Phase 6 / service-worker runtime/shell serving | Implemented narrowly; update/rollback/offline browser validation open |
+| Phase 6 / restarted-browser recovery surface | Not implemented (application auth still requires the origin) |
+| Phase 6 / P06 retirement across browser restart | Implemented with bounded persisted metadata and authoritative reconciliation |
+| S01 / post-admission timeout classification | Resolved: `analysis_wait_timeout` / `analysis_interrupted` distinct from pre-admission rejection |
 | Phase 2 / Phase 1 follow-up corrections | Completed (retryable assets, lifecycle ownership, independent boundaries, mandatory identity) |
 | Phase 2 / shared PyTorch-free position encoding | Completed and exact-parity validated |
 | Phase 2 / cooperative browser search driver | Completed (software-validated) |
@@ -926,7 +986,7 @@ not part of Phases 5–8.
 | Phase 2 / abandoned inference error handling | Validated (success, cleanup/session failure, generic error, obsolete generation, drain timeout) |
 | Phase 2 / UI replacement admission after cancellation | Validated (23 browser checks; bounded cleanup awaited; immediate restart without sleeps) |
 | Phase 2 / experimental UI | Validated in the isolated spike (23 checks; position/settings ownership) |
-| Phase 2 / production integration | Phase 4 foundation implemented; Phase 5 UI not started |
+| Phase 2 / production integration | Phase 4 foundation and Phase 5 transparent UI merged; Phase 6 offline work in progress |
 
 ## Open findings and technical debt
 
@@ -1089,6 +1149,7 @@ documented in `spikes/browser_offline/README.md`.
 
 | Date | Change |
 | --- | --- |
+| 2026-11-29 | Phase 6 foundation on `feat/browser-analysis-phase6` (base `c04cf0b`): persistent verified Cache Storage runtime assets and manifest, narrow analysis service worker, bounded persistent canonical contexts/model catalogue, server-issued HMAC offline grants, offline session reconstruction from verified model bytes, P06 retirement persistence across restart, and the S01 post-admission timeout classification. Software tests pass; real cold-offline/browser-restart probes and a restarted-browser recovery surface remain open. |
 | 2026-11-19 | Roadmap created; Phase 1A/1B implemented and partially validated (revision 1). |
 | 2026-11-19 | Revision 2: corrected fixed-work gate, custom positions, bounded per-case watchdogs, browser WASM parity, provider reporting, lifecycle, artifact integrity and distinct-position batching. |
 | 2026-11-19 | Revision 3: integrated `main` `07d7438`; validate every repetition and derive coverage independently; separate execution/parity/acceptance; validate the actual returned browser policy and all corruption kinds; coherent artifact lifecycle; graph/runtime tensor validation; awaited resource release; closed load/cancellation races; refined provider evidence and harness failure handling. |

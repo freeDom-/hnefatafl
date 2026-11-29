@@ -382,6 +382,50 @@ describe('useGameAnalysis execution-policy integration', () => {
     }
   });
 
+  it('keeps observing a post-admission wait timeout without a replacement retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{ retry_revision?: number }> = [];
+      let attempt = 0;
+      apiHandler.mockImplementation(async (path: string, body: { retry_revision?: number }) => {
+        if (path.endsWith('/analytics')) return settings('server_only');
+        if (path.endsWith('/analysis')) {
+          calls.push(body);
+          attempt += 1;
+          if (attempt === 1) return { ...localReport(), status: 'partial' };
+          if (attempt === 2)
+            throw Object.assign(new Error('Analysis is still running.'), {
+              status: 504,
+              code: 'analysis_wait_timeout',
+              retryAfterMs: 1000,
+            });
+          return { ...localReport(), status: 'complete' };
+        }
+        throw new Error(`unexpected ${path}`);
+      });
+      const hook = renderHook(() =>
+        useGameAnalysis(game(), true, false, '/games', false, 'account-1'),
+      );
+      await flushMicrotasks();
+      act(() => hook.result.current.retry());
+      await flushMicrotasks();
+      expect(calls).toHaveLength(2);
+      expect(calls[1].retry_revision).toBe(1);
+      expect(hook.result.current.waiting).toBe(true);
+
+      // The admitted work may still be running. Polling continues, but the
+      // replacement-retry intent is gone; no second computation is requested.
+      await advanceTime(1000);
+      expect(calls).toHaveLength(3);
+      expect(calls[2].retry_revision).toBeUndefined();
+      expect(hook.result.current.report?.status).toBe('complete');
+      await advanceTime(5000);
+      expect(calls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('cancels an explicit retry during backoff without sending another request', async () => {
     vi.useFakeTimers();
     try {

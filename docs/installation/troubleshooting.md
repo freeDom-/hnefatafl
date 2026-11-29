@@ -115,3 +115,25 @@ precede upgrade. Automatic restore requires matching account columns/schema 15
 and keeps current live dates and publication state. Older schema-14 snapshots
 need manual reconciliation or migration of a disposable copy before use; the
 automatic restore path safely refuses the mismatch. See [profile migration](../development/accounts.md).
+
+## Browser analysis and offline analysis
+
+- **Analysis does not appear.** Check `HNEFATAFL_ANALYSIS_MODE` and the legacy
+  delivery flag, then the availability response and runtime staging. `disabled`
+  removes optional analysis only; gameplay and replay stay usable.
+- **Offline analysis is unavailable.** The grant window
+  (`HNEFATAFL_ANALYSIS_OFFLINE_SECONDS`) may have expired, the position may never
+  have been prepared, or the browser may have evicted/cleared its caches. Reconnect,
+  open the position and analyze once to refresh resources and authorization. A
+  missing/corrupt resource is reported instead of silently using another model.
+- **Runtime preparation keeps restarting.** Confirm the browser allows Cache
+  Storage and IndexedDB for the site and has free quota. Clearing site data removes
+  optional offline readiness; online analysis still recovers through verified
+  downloads.
+- **A previously installed offline worker after disabling browser analysis.** It
+  only serves allowlisted runtime assets and a cached shell, never API responses or
+  gameplay mutations, and the application does not register or populate it in
+  disabled/server-only modes. Clearing site data also removes it.
+- **Grant key or authorization across a restore.** The signing key is
+  `secrets/analysis-grant.key` in the data root. Restoring data without that key
+  invalidates outstanding offline grants; users reconnect and reauthorize.

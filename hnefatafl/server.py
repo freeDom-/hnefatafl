@@ -293,6 +293,18 @@ class AnalysisReceiptRequest(SeekRequest):
     revision: StrictInt = Field(default=0, ge=0)
 
 
+class OfflineGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    game_id: str = Field(min_length=1, max_length=100)
+    version: StrictInt = Field(ge=0)
+    cursor: StrictInt = Field(default=0, ge=0)
+    revision: StrictInt = Field(default=0, ge=0)
+    base_path: Literal["/games", "/history/online"] = "/games"
+    runtime_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    model_publication_id: str | None = Field(default=None, min_length=24, max_length=24)
+    model_artifact_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
+
 class AdvisorRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="Move advisor", min_length=1, max_length=80)
@@ -1288,13 +1300,15 @@ def create_app(
 
     @app.exception_handler(AnalysisUnavailable)
     async def _analysis_unavailable(_request, error: AnalysisUnavailable):
-        # The background/retry path raises this before submitting work. The
-        # structured code lets clients distinguish that confirmed pre-admission
-        # rejection from an ambiguous transport failure.
+        # A confirmed pre-admission rejection keeps the historical admission code.
+        # Work that was already admitted and then timed out or was interrupted uses
+        # a distinct machine-readable classification: clients must not treat it as
+        # permission to start replacement computation, because the search may still
+        # be running.
         return JSONResponse(
-            {"detail": str(error), "code": "analysis_admission_unavailable"},
-            status_code=503,
-            headers={"Retry-After": "1"},
+            {"detail": str(error), "code": error.code, "admitted": error.admitted},
+            status_code=error.status,
+            headers={"Retry-After": str(error.retry_after)},
         )
 
     @app.get("/api/games/{game_id}/analytics")
@@ -4307,6 +4321,149 @@ def create_app(
             "analysis_mode": analysis_policy.mode,
             "execution": analysis_policy.public(),
         }
+
+    from .analysis_grants import GrantAuthority, GrantError, context_identity
+
+    def analysis_grant_authority() -> GrantAuthority:
+        authority = getattr(app.state, "analysis_grant_authority", None)
+        if authority is None:
+            try:
+                authority = GrantAuthority.open(root, analysis_policy.offline_seconds)
+            except GrantError as error:
+                raise AnalysisPolicyError(
+                    "Offline analysis authorization is unavailable.",
+                    code=error.code,
+                    status=503,
+                ) from error
+            app.state.analysis_grant_authority = authority
+        return authority
+
+    @app.post("/api/browser-analysis/offline-grant")
+    def browser_analysis_offline_grant(request: OfflineGrantRequest):
+        """Issue a bounded, account-bound grant for offline execution.
+
+        This is an authorization read, not analysis computation: it reconstructs
+        the already-authorized canonical context but schedules no search. It is the
+        only operation that can start a new offline authorization period, and it
+        requires a genuine successful online request.
+        """
+        from .security_context import principal
+
+        require_browser_analysis()
+        if analysis_policy.mode not in {"browser_only", "browser_preferred"}:
+            raise AnalysisPolicyError(
+                "Browser analysis is not permitted by the deployment policy.",
+                code="analysis_browser_disabled",
+                status=409,
+            )
+        snapshot = browser_runtime_snapshot()
+        if snapshot is None:
+            raise AnalysisPolicyError(
+                "The browser analysis runtime is unavailable.",
+                code="analysis_runtime_unavailable",
+                status=503,
+                retry_after=1,
+            )
+        if request.runtime_id != snapshot["runtime_id"]:
+            raise AnalysisPolicyError(
+                "The browser analysis runtime changed. Reload it.",
+                code="analysis_runtime_stale",
+                status=409,
+            )
+        identity = principal.get()
+        account_id = str(identity["id"]) if identity else None
+        if not account_id:
+            raise AnalysisPolicyError(
+                "Sign in to authorize offline analysis.",
+                code="analysis_unauthorized",
+                status=401,
+            )
+        if request.base_path == "/games":
+            game = game_or_404(request.game_id)
+        else:
+            game = online_analysis_game(request.game_id)
+        if int(game.get("version", 0)) != request.version:
+            raise AnalysisPolicyError(
+                "This game changed. Reload it before preparing offline analysis.",
+                code="analysis_context_stale",
+                status=409,
+            )
+        context = analysis_context_payload(
+            game,
+            request.cursor,
+            request.version,
+            request.revision,
+            account_id,
+        )
+        model_payload = None
+        if request.model_publication_id is not None or request.model_artifact_sha256 is not None:
+            if request.model_publication_id is None or request.model_artifact_sha256 is None:
+                raise AnalysisPolicyError(
+                    "Offline model authorization is incomplete.",
+                    code="analysis_model_invalid",
+                    status=422,
+                )
+            try:
+                record, _path = browser_models.resolve_artifact(
+                    request.model_publication_id, request.model_artifact_sha256
+                )
+            except PublicationError:
+                raise AnalysisPolicyError(
+                    "The published model is no longer available.",
+                    code="analysis_model_not_published",
+                    status=404,
+                ) from None
+            public = browser_models.public_record(record)
+            if (
+                public.get("onnx_sha256") != request.model_artifact_sha256
+                or public.get("ruleset") != context["ruleset"]
+                or public.get("status") != "published"
+            ):
+                raise AnalysisPolicyError(
+                    "The published model does not match the authorized position.",
+                    code="analysis_model_invalid",
+                    status=409,
+                )
+            model_payload = {
+                "publication_id": public["publication_id"],
+                "artifact_sha256": public["onnx_sha256"],
+                "ruleset": public["ruleset"],
+                "board_size": public["board_size"],
+            }
+        advisor = context.get("advisor")
+        advisor_revision = int(advisor["revision"]) if advisor else request.revision
+        payload = {
+            "account_id": account_id,
+            "game_id": context["game_id"],
+            "game_version": context["version"],
+            "base_path": request.base_path,
+            "ruleset": context["ruleset"],
+            "advisor_revision": advisor_revision,
+            "context_sha256": context_identity(
+                {
+                    "game_id": context["game_id"],
+                    "game_version": context["version"],
+                    "ruleset": context["ruleset"],
+                    "advisor_revision": advisor_revision,
+                    "position_keys": context["position_keys"],
+                }
+            ),
+            "execution": analysis_policy.public(),
+            "runtime_id": snapshot["runtime_id"],
+            "model": model_payload,
+        }
+        try:
+            return {
+                "schema": 1,
+                "grant": analysis_grant_authority().issue(payload),
+                "offline_seconds": analysis_policy.offline_seconds,
+            }
+        except GrantError as error:
+            raise AnalysisPolicyError(
+                "Offline analysis authorization could not be issued.",
+                code=error.code,
+                status=503,
+            ) from error
 
     @app.get("/api/browser-analysis/models")
     def browser_analysis_models():

@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest';
+import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
+import { sha256Hex } from './storage';
+
+class FakeCache implements CacheLike {
+  entries = new Map<string, Response>();
+  private key(value: string) {
+    return new URL(value, 'http://localhost').href;
+  }
+  async match(request: string) {
+    return this.entries.get(this.key(request))?.clone();
+  }
+  async put(request: string, response: Response) {
+    this.entries.set(this.key(request), response.clone());
+  }
+  async delete(request: string) {
+    return this.entries.delete(this.key(request));
+  }
+  async keys() {
+    return [...this.entries.keys()].map((url) => new Request(url));
+  }
+}
+
+class FakeCaches implements CacheStorageLike {
+  buckets = new Map<string, FakeCache>();
+  async open(name: string) {
+    if (!this.buckets.has(name)) this.buckets.set(name, new FakeCache());
+    return this.buckets.get(name)!;
+  }
+  async delete(name: string) {
+    return this.buckets.delete(name);
+  }
+  async keys() {
+    return [...this.buckets.keys()];
+  }
+}
+
+const bytes = new TextEncoder().encode('verified-runtime-bytes').buffer;
+
+describe('persistent runtime Cache Storage', () => {
+  it('stores only bytes that match the declared size and digest', async () => {
+    const caches = new FakeCaches();
+    const cache = new RuntimeAssetCache(caches);
+    const digest = await sha256Hex(bytes);
+    const url = '/browser-analysis/runtime/0123456789abcdef/runtime/pyodide.js';
+    await expect(
+      cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: '0'.repeat(64) }),
+    ).resolves.toBe(false);
+    await expect(
+      cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: digest }),
+    ).resolves.toBe(true);
+    const restored = await cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest });
+    expect(new Uint8Array(restored!)).toEqual(new Uint8Array(bytes));
+  });
+
+  it('deletes a corrupted or wrongly sized persistent entry instead of executing it', async () => {
+    const caches = new FakeCaches();
+    const cache = new RuntimeAssetCache(caches);
+    const digest = await sha256Hex(bytes);
+    const url = '/browser-analysis/runtime/0123456789abcdef/worker.js';
+    await cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: digest });
+    const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+    await bucket.put(url, new Response(new Uint8Array([1, 2, 3])));
+    await expect(
+      cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest }),
+    ).resolves.toBeNull();
+    expect((await bucket.keys()).length).toBe(0);
+  });
+
+  it('degrades without Cache Storage and never throws', async () => {
+    const cache = new RuntimeAssetCache(null);
+    expect(cache.available).toBe(false);
+    await expect(
+      cache.getVerified('/x', { bytes: bytes.byteLength, sha256: '0'.repeat(64) }),
+    ).resolves.toBeNull();
+    await expect(
+      cache.putVerified('/x', bytes, { bytes: bytes.byteLength, sha256: '0'.repeat(64) }),
+    ).resolves.toBe(false);
+    await expect(cache.list()).resolves.toEqual([]);
+    await expect(cache.clear()).resolves.toBeUndefined();
+  });
+
+  it('lists verified runtime storage usage without counting unrelated caches', async () => {
+    const caches = new FakeCaches();
+    await (await caches.open('unrelated')).put('/api/private', new Response('no'));
+    const cache = new RuntimeAssetCache(caches);
+    const digest = await sha256Hex(bytes);
+    const url = '/browser-analysis/runtime/0123456789abcdef/runtime/pyodide.asm.wasm';
+    await cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: digest });
+    await expect(cache.list()).resolves.toEqual([
+      { url: new URL(url, 'http://localhost').href, bytes: bytes.byteLength },
+    ]);
+  });
+});

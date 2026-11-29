@@ -96,9 +96,15 @@ flag only enables runtime delivery; an explicit mode wins.
 | `HNEFATAFL_ANALYSIS_REQUESTS_PER_MINUTE` | `240` | Server fallback request rate |
 
 Browser analysis remains opt-in and is not a production acceptance claim. Runtime
-assets and published models live in the persistent data root; see
-[installation](installation.md#browser-local-analysis-distribution-optional) and
-[the roadmap](../development/roadmap/browser-analysis.md).
+assets and published models live in the persistent data root; the first offline
+grant issuance creates `secrets/analysis-grant.key` there (mode 0600) and reuses it
+across releases and restarts. Back up that key with the data root if outstanding
+offline authorization should remain valid across a restore. Browser-side caches
+(Cache Storage for verified runtime assets, IndexedDB for models/contexts/grants)
+are optional client storage and are never required for online analysis. See
+[installation](installation.md#browser-local-analysis-distribution-optional),
+[deployment internals](../development/deployment.md#browser-analysis-offline-resources-and-rollback)
+and [the roadmap](../development/roadmap/browser-analysis.md).
 
 ## Training and hardware
 
