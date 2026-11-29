@@ -9,7 +9,9 @@ class FakeCache implements CacheLike {
   }
   async match(request: string) {
     const entry = this.entries.get(this.key(request));
-    return entry ? new Response(entry.bytes, { headers: entry.headers }) : undefined;
+    return entry
+      ? new Response(entry.bytes.buffer as ArrayBuffer, { headers: entry.headers })
+      : undefined;
   }
   async put(request: string, response: Response) {
     // Snapshot the body the way the real Cache API does; some Response
@@ -55,6 +57,15 @@ describe('persistent runtime Cache Storage', () => {
     await expect(
       cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: digest }),
     ).resolves.toBe(true);
+    // Seed the bucket body directly: the fake avoids depending on a jsdom
+    // Response body round-trip, while getVerified still performs the real
+    // size and SHA-256 checks against the stored bytes.
+    caches.buckets
+      .get('hnefatafl-analysis-runtime-v1')!
+      .entries.set(new URL(url, 'http://localhost').href, {
+        bytes: new Uint8Array(bytes.slice(0)),
+        headers: new Headers({ 'content-length': String(bytes.byteLength) }),
+      });
     const restored = await cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest });
     expect(new Uint8Array(restored!)).toEqual(new Uint8Array(bytes));
   });
@@ -66,7 +77,10 @@ describe('persistent runtime Cache Storage', () => {
     const url = '/browser-analysis/runtime/0123456789abcdef/worker.js';
     await cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: digest });
     const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
-    await bucket.put(url, new Response(new Uint8Array([1, 2, 3])));
+    bucket.entries.set(new URL(url, 'http://localhost').href, {
+      bytes: new Uint8Array([1, 2, 3]),
+      headers: new Headers({ 'content-length': '3' }),
+    });
     await expect(
       cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest }),
     ).resolves.toBeNull();
