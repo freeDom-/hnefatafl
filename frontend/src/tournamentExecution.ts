@@ -34,7 +34,7 @@ export const executionNumbers = {
     'CPU search process limit',
     0,
     32,
-    'Caps the processes used for classical agents. Set 0 to disable processes. Each process uses CPU time and memory.',
+    'Caps the processes used for classical and compatible neural searches. Set 0 for in-process search. CPU inference may keep a model copy per process.',
   ],
 } as const;
 
@@ -42,6 +42,14 @@ export const executionModes = {
   auto: 'Automatic',
   sequential: 'Sequential',
   batched: 'Batched',
+} as const;
+
+export const executionStrategies = {
+  sequential: 'Sequential',
+  cooperative: 'In-process batching',
+  parallel_games: 'Parallel game searches',
+  cpu_actors: 'Search processes with local CPU inference',
+  shared_inference_actors: 'Search processes with shared inference',
 } as const;
 
 export const fixedTimeNote =

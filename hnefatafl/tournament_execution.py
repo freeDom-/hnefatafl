@@ -12,6 +12,7 @@ import time
 from collections import deque
 from concurrent.futures import (
     FIRST_COMPLETED,
+    CancelledError,
     Future,
     ProcessPoolExecutor,
     ThreadPoolExecutor,
@@ -210,12 +211,25 @@ def _accelerator(backend: str, device: str) -> bool:
     return device.startswith("cuda") or (backend == "openvino" and device.startswith("GPU"))
 
 
+def selected_device(settings: TournamentExecution) -> str:
+    if settings.inference_backend == "openvino":
+        from .inference_backends import selected_openvino_device
+
+        return selected_openvino_device(settings.inference_device)
+    from .models import resolve_device
+
+    device = resolve_device(settings.inference_device)
+    return "cuda:0" if str(device) == "cuda" else str(device)
+
+
 def effective_execution(
     settings: TournamentExecution,
     total: int,
     neural: list[bool],
     device: str | None,
     available_threads: int,
+    *,
+    suspendable: bool = False,
 ) -> dict:
     use_models = any(neural)
     cpu_agents = not all(neural)
@@ -228,9 +242,13 @@ def effective_execution(
         )
     )
     concurrency = min(total, settings.concurrent_games) if parallel else 1
+    # Explicit Batched opts in to neural actors. Automatic retains the measured
+    # in-process accelerator strategy until the target hardware is validated.
+    neural_actors = suspendable and concurrency > 1 and settings.mode == "batched"
+    actor_local = neural_actors and settings.inference_backend == "pytorch" and device == "cpu"
     workers = (
-        min(settings.search_workers, threads - int(use_models), concurrency)
-        if cpu_agents and concurrency > 1
+        min(settings.search_workers, threads - int(use_models and not actor_local), concurrency)
+        if (cpu_agents and concurrency > 1) or neural_actors
         else 0
     )
     if not use_models:
@@ -238,12 +256,25 @@ def effective_execution(
     if concurrency == 1:
         workers = 0
     batch = min(concurrency, settings.inference_batch_size) if use_models else 1
+    actor_local = actor_local and workers > 0
+    strategy = (
+        "sequential"
+        if concurrency == 1
+        else "cpu_actors"
+        if actor_local
+        else "shared_inference_actors"
+        if neural_actors and workers
+        else "cooperative"
+        if suspendable
+        else "parallel_games"
+    )
     return {
         "mode": "batched" if concurrency > 1 else "sequential",
+        "strategy": strategy,
         "concurrent_games": concurrency,
         "inference_batch_size": batch,
         "cpu_threads": threads,
-        "inference_threads": max(1, threads - workers) if use_models else 0,
+        "inference_threads": 1 if actor_local else threads - workers if use_models else 0,
         "search_workers": workers,
         "inference_backend": settings.inference_backend if use_models else None,
         "inference_device": device,
@@ -271,7 +302,7 @@ class _Inference:
         from .inference_backends import create_inference
         from .models import ARCHITECTURE, load_checkpoint
 
-        self.metrics = InferenceMetrics()
+        self.metrics: list[InferenceMetrics] = []
         self.lock = threading.Lock()
         self.models: list[Any] = []
         self.backends: list[Any] = []
@@ -352,10 +383,12 @@ class _Inference:
                 identities[identity] = len(self.models)
                 self.models.append(model)
                 self.backends.append(backend)
+                self.metrics.append(InferenceMetrics())
                 # The total cache allocation stays bounded with multiple models.
                 self.caches.append(
                     ExactInferenceCache(4096 // len(players))
                     if settings.inference_cache_mode == "exact"
+                    and effective["strategy"] != "cpu_actors"
                     else None
                 )
                 model_details.append(
@@ -399,6 +432,7 @@ class _Inference:
         from .inference import policy_value_batch
 
         model = self.models[index]
+        metrics = self.metrics[index]
         with self.lock:
             if (
                 self.queue is None
@@ -406,21 +440,38 @@ class _Inference:
                 and self.backends[index] is None
                 and self.caches[index] is None
             ):
-                with self.metrics.measure(1):
-                    self.metrics.requests += 1
-                    self.metrics.cache_misses += 1
+                with metrics.measure(1):
+                    metrics.requests += 1
+                    metrics.cache_misses += 1
                     return [ai.policy_value(states[0], model=model)]
             return policy_value_batch(
                 states,
                 model,
-                metrics=self.metrics,
+                metrics=metrics,
                 backend=self.backends[index],
                 cache=self.caches[index],
             )
 
-    def snapshot(self) -> dict:
+    def snapshot(self, actor_metrics: list | None = None) -> dict:
+        from .inference import InferenceMetrics
+
         with self.lock:
-            metrics = self.metrics.snapshot()
+            per_model = actor_metrics if actor_metrics is not None else self.metrics
+            combined = InferenceMetrics()
+            for item in per_model:
+                combined.add(item)
+            metrics = combined.snapshot()
+            metrics["inference_by_model"] = [
+                {
+                    "inference_batches": item.batches,
+                    "neural_evaluations": item.evaluations,
+                    "inference_batch_size_max": item.batch_maximum,
+                    "inference_batch_size_average": item.evaluations / item.batches
+                    if item.batches
+                    else 0.0,
+                }
+                for item in per_model
+            ]
         if self.queue is not None:
             with self.queue.condition:
                 metrics["mean_inference_queue_seconds"] = self.queue.queue_seconds / max(
@@ -477,51 +528,51 @@ def _play(
     )
 
 
-def _run_cooperative(
-    entries, schedule, players, effective, should_stop, update, results, inference
-):
-    """Use the training scheduler when every agent can suspend at neural leaves."""
+def tournament_game_context(game, opening, *, players, identities, max_plies, cancelled):
+    """Run one tournament game on the shared inference-leaf protocol."""
+    experiment = ai._experiment_game(
+        game.ruleset,
+        players[game.attacker],
+        players[game.defender],
+        game.seed,
+        max_plies,
+        cancelled,
+        opening,
+    )
+    try:
+        state, provided, details = next(experiment)
+        while True:
+            settings = ai._profile_configuration(provided)
+            seat = game.attacker if state.turn == "attackers" else game.defender
+            identity = identities[seat]
+            policy_only = (
+                settings.get("algorithm") == "neural" and settings.get("search_wrapper") == "none"
+            )
+            if policy_only:
+                seconds = float(settings.get("time_limit", 2.0))
+                if not math.isfinite(seconds) or not 0 < seconds <= 300:
+                    raise ValueError("Time limit must be positive and at most 300 seconds")
+                policy, value = yield identity, state
+                details["value"] = value
+            else:
+                context = ai.mcts_context(
+                    state, settings, diagnostics=details, should_stop=cancelled, neural=True
+                )
+                policy = yield from single_identity(context, identity=identity)
+            move = ai._select_policy_move(
+                policy, settings, random.Random(settings["seed"]), policy_only=policy_only
+            )
+            details["best_move"] = move.to_dict()
+            state, provided, details = experiment.send(move)
+    except StopIteration as finished:
+        return finished.value
+    finally:
+        experiment.close()
 
-    def play(game, opening):
-        experiment = ai._experiment_game(
-            game.ruleset,
-            players[game.attacker],
-            players[game.defender],
-            game.seed,
-            schedule.max_plies,
-            should_stop,
-            opening,
-        )
-        try:
-            state, provided, details = next(experiment)
-            while True:
-                settings = ai._profile_configuration(provided)
-                seat = game.attacker if state.turn == "attackers" else game.defender
-                identity = inference.identities[seat]
-                policy_only = (
-                    settings.get("algorithm") == "neural"
-                    and settings.get("search_wrapper") == "none"
-                )
-                if policy_only:
-                    seconds = float(settings.get("time_limit", 2.0))
-                    if not math.isfinite(seconds) or not 0 < seconds <= 300:
-                        raise ValueError("Time limit must be positive and at most 300 seconds")
-                    policy, value = yield identity, state
-                    details["value"] = value
-                else:
-                    context = ai.mcts_context(
-                        state, settings, diagnostics=details, should_stop=should_stop, neural=True
-                    )
-                    policy = yield from single_identity(context, identity=identity)
-                move = ai._select_policy_move(
-                    policy, settings, random.Random(settings["seed"]), policy_only=policy_only
-                )
-                details["best_move"] = move.to_dict()
-                state, provided, details = experiment.send(move)
-        except StopIteration as finished:
-            return finished.value
-        finally:
-            experiment.close()
+
+def _run_cooperative(
+    entries, schedule, players, effective, should_stop, update, results, inference, statistics
+):
 
     search = CooperativeSearch(
         inference.evaluate,
@@ -537,12 +588,23 @@ def _run_cooperative(
             if entry is None:
                 break
             game, opening = entry
-            search.start(game.index, play(game, opening))
+            search.start(
+                game.index,
+                tournament_game_context(
+                    game,
+                    opening,
+                    players=players,
+                    identities=inference.identities,
+                    max_plies=schedule.max_plies,
+                    cancelled=should_stop,
+                ),
+            )
         update(len(search))
 
     try:
         search.run(refill)
     finally:
+        statistics["search_cpu_seconds"] = search.traversal_cpu_seconds
         search.close()
 
 
@@ -562,8 +624,29 @@ def _run_concurrent(
     cpu_stop = context.Event() if processes else None
     waiting: dict[Future, ScheduledGame] = {}
     exhausted = False
+    classical = threading.Lock()
+
+    def collect(ready) -> Exception | None:
+        failure = None
+        for future in sorted(ready, key=lambda f: waiting[f].index):
+            game = waiting.pop(future)
+            try:
+                results.add(game, future.result())
+            except (CancelledError, InterruptedError):
+                if not should_stop() and not shutting_down:
+                    raise
+            except Exception as error:
+                if not should_stop():
+                    results.failures += 1
+                failure = failure or error
+        return failure
+
+    shutting_down = False
 
     with ExitStack() as pools:
+        # This callback runs after the executors have reaped their workers.
+        # Futures that finished before or during shutdown are still valid.
+        pools.callback(lambda: collect(waiting.copy()))
         cpu = (
             pools.enter_context(
                 ProcessPoolExecutor(
@@ -585,10 +668,15 @@ def _run_concurrent(
         )
 
         def decide(state, config, *, diagnostics, should_stop):
-            if cpu is None or "_policy_value" in config:
+            if "_policy_value" in config:
                 return ai.choose_move(
                     state, config, diagnostics=diagnostics, should_stop=should_stop
                 )
+            if cpu is None:
+                with classical:
+                    return ai.choose_move(
+                        state, config, diagnostics=diagnostics, should_stop=should_stop
+                    )
             move, details = cpu.submit(_cpu_move, state, config).result()
             diagnostics.update(details)
             return move
@@ -629,19 +717,12 @@ def _run_concurrent(
             while waiting and not should_stop():
                 update(len(waiting))
                 ready, _ = wait(waiting, timeout=0.1, return_when=FIRST_COMPLETED)
-                failure = None
-                for future in sorted(ready, key=lambda f: waiting[f].index):
-                    game = waiting.pop(future)
-                    try:
-                        results.add(game, future.result())
-                    except Exception as error:
-                        if not should_stop():
-                            results.failures += 1
-                        failure = failure or error
+                failure = collect(ready)
                 if failure is not None and not should_stop():
                     raise failure
                 fill()
         finally:
+            shutting_down = True
             if cpu_stop is not None:
                 cpu_stop.set()
             if inference is not None and inference.queue is not None:
@@ -668,41 +749,53 @@ def run_tournament(
         return stop.is_set() or (should_stop is not None and should_stop())
 
     neural = [_neural(player) for player in players]
-    device = None
-    if modern and any(neural):
-        if settings.inference_backend == "openvino":
-            from .inference_backends import selected_openvino_device
-
-            device = selected_openvino_device(settings.inference_device)
-        else:
-            from .models import resolve_device
-
-            resolved = resolve_device(settings.inference_device)
-            if resolved.type == "cuda" and resolved.index is None:
-                resolved = resolve_device("cuda:0")
-            device = str(resolved)
-    effective = effective_execution(settings, schedule.total, neural, device, _available_threads())
-    started = last_report = time.monotonic()
-    setup_seconds = 0.0
-    last_count = 0
-    inference = None
-    cooperative = (
+    device = selected_device(settings) if modern and any(neural) else None
+    suspendable = (
         modern
-        and effective["concurrent_games"] > 1
         and all(neural)
         and all(
-            player.get("algorithm") in ("mcts", "neural")
+            ai._profile_configuration(player).get("algorithm") in ("mcts", "neural")
             and player.get("search_wrapper", "mcts") in ("mcts", "none")
             for player in players
         )
     )
+    effective = effective_execution(
+        settings, schedule.total, neural, device, _available_threads(), suspendable=suspendable
+    )
+    started = last_report = time.monotonic()
+    setup_seconds = 0.0
+    last_count = 0
+    inference = None
+    pool = None
+    statistics: dict = {}
+    cooperative = suspendable and effective["concurrent_games"] > 1
+    actor_local = effective["strategy"] == "cpu_actors"
+    actor_search = effective["strategy"] in ("cpu_actors", "shared_inference_actors")
 
     def snapshot(active: int) -> dict:
         result = results.snapshot()
         if modern:
             count = len(results.games)
             elapsed = time.monotonic() - started
-            inference_stats: dict = inference.snapshot() if inference is not None else {}
+            inference_stats: dict = (
+                inference.snapshot(pool.inference_metrics if pool and actor_local else None)
+                if inference is not None
+                else {}
+            )
+            if pool is not None:
+                counters = pool.tournament_metrics
+                positions = counters.get("search_inference_queue_positions", 0)
+                statistics.update(
+                    search_processes=len(pool.processes),
+                    search_ipc_seconds=counters.get("search_ipc_seconds", 0),
+                    search_cpu_seconds=sum(
+                        game.get("search_cpu_seconds", 0) for game in results.games.values()
+                    ),
+                )
+                if positions:
+                    statistics["mean_inference_queue_seconds"] = (
+                        counters["search_inference_queue_seconds"] / positions
+                    )
             result["execution"] = effective
             result["performance"] = {
                 "total_games": schedule.total,
@@ -718,6 +811,7 @@ def run_tournament(
                 if count and active
                 else None,
                 **inference_stats,
+                **statistics,
                 "neural_evaluations_per_second": inference_stats.get("neural_evaluations", 0)
                 / elapsed
                 if elapsed
@@ -745,6 +839,13 @@ def run_tournament(
     def sequential_progress() -> None:
         publish(1)
 
+    def ready() -> None:
+        nonlocal setup_seconds, started, last_report
+        setup_seconds = time.monotonic() - started
+        started = last_report = time.monotonic()
+        if report_interval > 0 and report is not None:
+            report(snapshot(0))
+
     with ExitStack() as owned:
         try:
             if modern and any(neural) and not cancelled():
@@ -757,14 +858,61 @@ def run_tournament(
                     cooperative=cooperative,
                     revisions=config.get("_checkpoint_revisions", {}),
                 )
-            setup_seconds = time.monotonic() - started
-            started = last_report = time.monotonic()
             entries = iter(schedule.openings(cancelled))
-            if report_interval > 0 and report is not None:
-                report(snapshot(0))
-            if cooperative:
+            if not actor_search:
+                ready()
+            if actor_search and not cancelled():
+                from .parallel_search import SearchPool, TournamentPhase
+
+                assert inference is not None
+                workers = effective["search_workers"]
+                with SearchPool(workers, inference="actors" if actor_local else "parent") as pool:
+                    phase = TournamentPhase(
+                        models=inference.models,
+                        entries=entries,
+                        context={
+                            "players": players,
+                            "identities": inference.identities,
+                            "max_plies": schedule.max_plies,
+                        },
+                        count=schedule.total,
+                        concurrency=effective["concurrent_games"],
+                        batch_size=effective["inference_batch_size"],
+                        complete=lambda index, game: results.add(schedule.game(index), game),
+                        progress=publish,
+                        ready=ready,
+                        evaluate=None if actor_local else inference.evaluate,
+                    )
+                    for _ in pool.games(
+                        "tournament",
+                        None,
+                        {
+                            "inference_cache_mode": settings.inference_cache_mode
+                            if actor_local
+                            else "off",
+                            "inference_cache_capacity": max(
+                                1, 4096 // (len(inference.models) * workers)
+                            ),
+                        },
+                        seed=schedule.seed,
+                        should_stop=cancelled,
+                        tournament=phase,
+                    ):
+                        pass  # Tournament results are committed as soon as the parent receives them.
+                    statistics["search_worker_peak_active"] = pool.performance[
+                        "search_worker_peak_active"
+                    ]
+            elif cooperative and not cancelled():
                 _run_cooperative(
-                    entries, schedule, players, effective, cancelled, publish, results, inference
+                    entries,
+                    schedule,
+                    players,
+                    effective,
+                    cancelled,
+                    publish,
+                    results,
+                    inference,
+                    statistics,
                 )
             elif effective["concurrent_games"] > 1:
                 _run_concurrent(

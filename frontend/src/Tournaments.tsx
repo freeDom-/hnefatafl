@@ -1838,6 +1838,7 @@ function FixedRoleSetup({
           onChange={setExecution}
           workerId={workerId}
           onWorker={setWorkerId}
+          players={players}
           disabled={busy}
         />
         <div className="modal-actions">
@@ -2248,6 +2249,7 @@ function TournamentSetup({
           onChange={(execution) => setConfig((previous) => ({ ...previous, execution }))}
           workerId={workerId}
           onWorker={setWorkerId}
+          players={config.players}
           disabled={busy}
         />
         <div className="modal-actions">

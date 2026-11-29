@@ -98,6 +98,78 @@ def test_replacement_starts_before_a_slow_game_finishes(monkeypatch):
         results.add(schedule.game(0), results.games[0])
 
 
+@pytest.mark.parametrize("processes", [0, 2])
+def test_concurrent_shutdown_keeps_completed_future(monkeypatch, processes):
+    schedule = TournamentSchedule(
+        {"rulesets": ["brandubh"], "players": [{}, {}], "games": 6, "max_plies": 1}
+    )
+    results = TournamentResults(schedule)
+    stop = threading.Event()
+    expected = []
+
+    def stop_after_future(waiting, **kwargs):
+        completed = next(iter(waiting))
+        completed.result(timeout=10)
+        expected.append(waiting[completed].index)
+        stop.set()
+        # Cancellation wins the wait race. The acknowledged future remains in
+        # the executor and must still reach the result publisher.
+        return set(), set(waiting)
+
+    monkeypatch.setattr("hnefatafl.tournament_execution.wait", stop_after_future)
+    _run_concurrent(
+        iter(schedule.openings(None)),
+        schedule,
+        schedule.players,
+        {"concurrent_games": 2, "search_workers": processes},
+        stop.is_set,
+        lambda active: None,
+        results,
+        None,
+    )
+    assert expected[0] in results.games
+    assert 0 < len(results.games) <= 2
+
+
+def test_concurrent_failure_drains_another_successful_game(monkeypatch):
+    schedule = TournamentSchedule(
+        {"rulesets": ["brandubh"], "players": [{}, {}], "games": 6, "max_plies": 1}
+    )
+    results = TournamentResults(schedule)
+    failed = threading.Event()
+    good = {"winner": None, "plies": 1, "total_decision_time": 0.1}
+
+    def play(game, *args):
+        if game.index == 0:
+            failed.set()
+            raise ValueError("Injected game failure")
+        assert failed.wait(2)
+        return good
+
+    def singleton(waiting, **kwargs):
+        first = next(iter(waiting))
+        assert first.exception(timeout=5)
+        for future in set(waiting) - {first}:
+            assert future.result(timeout=5) == good
+        return {first}, set(waiting) - {first}
+
+    monkeypatch.setattr("hnefatafl.tournament_execution._play", play)
+    monkeypatch.setattr("hnefatafl.tournament_execution.wait", singleton)
+    with pytest.raises(ValueError, match="Injected game failure"):
+        _run_concurrent(
+            iter(schedule.openings(None)),
+            schedule,
+            schedule.players,
+            {"concurrent_games": 2, "search_workers": 0},
+            lambda: False,
+            lambda active: None,
+            results,
+            None,
+        )
+    assert list(results.games) == [1]
+    assert results.failures == 1
+
+
 def test_bounded_queue_dispatches_partial_batches_and_routes_by_identity():
     state = new_game("brandubh")
     following = apply_move(state, legal_moves(state)[0])
@@ -203,6 +275,7 @@ def test_policy_value_and_neural_mcts_use_one_session_per_revision(tmp_path, dif
             "concurrent_games": 4,
             "inference_batch_size": 3,
             "cpu_threads": 1,
+            "search_workers": 0,
         },
     }
     outcome = ai.tournament(config)
@@ -257,3 +330,149 @@ def test_auto_keeps_cpu_neural_sequential_and_partitions_mixed_cpu_capacity():
     one = TournamentExecution(mode="batched", concurrent_games=1, inference_batch_size=16)
     effective = effective_execution(one, 40, [True, True], "cpu", 2)
     assert effective["concurrent_games"] == effective["inference_batch_size"] == 1
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_neural_actors_preserve_work_and_use_more_game_slots_than_workers(
+    tmp_path, monkeypatch, same
+):
+    import torch
+    from hnefatafl.models import PolicyValueNet, save_checkpoint
+
+    monkeypatch.setattr("hnefatafl.tournament_execution._available_threads", lambda: 2)
+    torch.manual_seed(3)
+    first = save_checkpoint(tmp_path / "first.pt", PolicyValueNet("brandubh", 4, 0), {})
+    second = (
+        first
+        if same
+        else save_checkpoint(tmp_path / "second.pt", PolicyValueNet("brandubh", 4, 1), {})
+    )
+    players = [
+        {"algorithm": "neural", "model_path": str(path), "iterations": visits, "time_limit": 10}
+        for path, visits in ((first, 4), (second, 8))
+    ]
+    config = {
+        "players": players,
+        "games": 12,
+        "rulesets": ["brandubh"],
+        "max_plies": 6,
+        "randomize_start_positions": True,
+        "seed": 8,
+    }
+    execution = {
+        "mode": "batched",
+        "concurrent_games": 8,
+        "inference_batch_size": 3,
+        "cpu_threads": 2,
+        "search_workers": 2,
+        "inference_cache_mode": "exact",
+    }
+    batched = ai.tournament({**config, "execution": execution})
+    reference = ai.tournament({**config, "execution": {**execution, "search_workers": 0}})
+    assert batched["execution"]["strategy"] == "cpu_actors"
+    assert batched["execution"]["inference_threads"] == 1
+    assert batched["performance"]["search_processes"] == 2
+    assert batched["performance"]["search_worker_peak_active"] == [4, 4]
+    assert len(batched["performance"]["inference_by_model"]) == (1 if same else 2)
+    assert all(
+        1 < model["inference_batch_size_max"] <= 3
+        for model in batched["performance"]["inference_by_model"]
+    )
+    assert batched["performance"]["inference_cache_entries"] <= 4096
+    assert [signature(game) for game in batched["games"]] == [
+        signature(game) for game in reference["games"]
+    ]
+    assert [
+        standing["diagnostics"]["configured_simulations"] for standing in batched["standings"]
+    ] == [4, 8]
+    assert all(
+        standing["diagnostics"]["budget_reached_fraction"] == 1 for standing in batched["standings"]
+    )
+    for game in batched["games"]:
+        replay(game)
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_cancelling_neural_tournament_retains_completed_games(tmp_path, monkeypatch, workers):
+    from hnefatafl.models import PolicyValueNet, save_checkpoint
+
+    monkeypatch.setattr("hnefatafl.tournament_execution._available_threads", lambda: 2)
+    model = save_checkpoint(tmp_path / "model.pt", PolicyValueNet("brandubh", 4, 0), {})
+    stop = threading.Event()
+    received = set()
+
+    def report(result):
+        received.update(game["game_index"] for game in result["games"])
+        if received:
+            stop.set()
+
+    result = ai.tournament(
+        {
+            "rulesets": ["brandubh"],
+            "games": 20,
+            "max_plies": 3,
+            "players": [{"algorithm": "neural", "model_path": str(model), "iterations": 2}] * 2,
+            "execution": {"mode": "batched", "concurrent_games": 6, "search_workers": workers},
+        },
+        report,
+        stop.is_set,
+    )
+    assert 0 < len(received) <= len(result["games"]) < 20
+    assert received <= {game["game_index"] for game in result["games"]}
+    assert result["performance"]["active_games"] == 0
+
+
+def test_actor_pool_routes_two_models_to_shared_inference_owner_and_cleans_up(tmp_path):
+    import os
+    from hnefatafl.models import PolicyValueNet
+    from hnefatafl.parallel_search import SearchPool, TournamentPhase
+
+    schedule = TournamentSchedule(
+        {
+            "rulesets": ["brandubh"],
+            "games": 12,
+            "max_plies": 2,
+            "players": [{"algorithm": "neural", "search_wrapper": "none"}] * 2,
+        }
+    )
+    results = TournamentResults(schedule)
+    owner = os.getpid()
+    evaluated = {0: [], 1: []}
+
+    def evaluate(identity, states):
+        assert os.getpid() == owner
+        evaluated[identity].append(len(states))
+        if len(results.games) >= 1:
+            raise MemoryError("Simulated shared inference failure")
+        return [
+            (
+                {
+                    (legal_moves(state) if identity == 0 else list(reversed(legal_moves(state))))[
+                        0
+                    ]: 1.0
+                },
+                0.0,
+            )
+            for state in states
+        ]
+
+    phase = TournamentPhase(
+        models=[PolicyValueNet("brandubh", 4, 0), PolicyValueNet("brandubh", 4, 1)],
+        entries=iter(schedule.openings(None)),
+        context={"players": schedule.players, "identities": {0: 0, 1: 1}, "max_plies": 2},
+        count=schedule.total,
+        concurrency=8,
+        batch_size=8,
+        complete=lambda index, game: results.add(schedule.game(index), game),
+        progress=lambda active: None,
+        ready=lambda: None,
+        evaluate=evaluate,
+    )
+    with SearchPool(2, inference="parent") as pool:
+        with pytest.raises(MemoryError, match="shared inference"):
+            list(pool.games("tournament", None, {}, seed=0, tournament=phase))
+    assert pool.closed and all(not process.is_alive() for process in pool.processes)
+    assert all(max(sizes) >= 4 for sizes in evaluated.values())
+    assert results.games
+    for game in results.games.values():
+        replay(game)

@@ -96,6 +96,8 @@ class CooperativeSearch:
                 continue
             requests = [queue.popleft() for _ in range(min(self.batch_size, len(queue)))]
             values = self._evaluate(identity, [state for _, state in requests])
+            if len(values) != len(requests):
+                raise RuntimeError("Inference returned the wrong number of evaluations")
             for (index, _), value in zip(requests, values):
                 self._advance(index, value)
             if refill is not None:

@@ -1209,6 +1209,14 @@
   },
   {
     "method": "POST",
+    "route": "/api/worker/tournaments/{job_id}/renew",
+    "authentication": "worker bearer + lease",
+    "permission": "worker",
+    "persistent_state": true,
+    "user_specific": false
+  },
+  {
+    "method": "POST",
     "route": "/api/worker/tournaments/{job_id}/report",
     "authentication": "worker bearer + lease",
     "permission": "worker",

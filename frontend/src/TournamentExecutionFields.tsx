@@ -1,26 +1,49 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { api, errorMessage } from './api';
 import { FieldLabel } from './FieldTooltip';
 import { useI18n } from './i18n';
 import { formatDuration } from './trainingLiveProgress';
-import { executionModes, executionNumbers, fixedTimeNote } from './tournamentExecution';
+import {
+  executionModes,
+  executionNumbers,
+  executionStrategies,
+  fixedTimeNote,
+} from './tournamentExecution';
 import type {
   TournamentExecution,
   TournamentExecutor,
+  TournamentPlayer,
   TournamentRunPerformance,
 } from './tournamentTypes';
+import type { DeviceInfo } from './types';
+
+function devicesFor(backend: TournamentExecution['inference_backend'], capabilities?: DeviceInfo) {
+  if (backend === 'openvino') {
+    return (capabilities?.openvino_devices ?? []).filter((device) => device.available);
+  }
+  if (capabilities?.inference_backends && !capabilities.inference_backends.includes('pytorch')) {
+    return [];
+  }
+  return [
+    ...(capabilities?.cpu_available === false ? [] : [{ id: 'cpu', name: 'CPU' }]),
+    ...(capabilities?.devices ?? []),
+    ...(capabilities?.mps_available ? [{ id: 'mps', name: 'Apple MPS' }] : []),
+  ];
+}
 
 export default function TournamentExecutionFields({
   value,
   onChange,
   workerId,
   onWorker,
+  players,
   disabled,
 }: {
   value: TournamentExecution;
   onChange: (value: TournamentExecution) => void;
   workerId: string;
   onWorker: (id: string) => void;
+  players: TournamentPlayer[];
   disabled: boolean;
 }) {
   const { t } = useI18n();
@@ -28,22 +51,90 @@ export default function TournamentExecutionFields({
   const [expanded, setExpanded] = useState(false);
   const [workers, setWorkers] = useState<TournamentExecutor[] | null>(null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const toggle = () => {
-    setExpanded(!expanded);
-    if (expanded || workers || loading) return;
-    setLoading(true);
+  const [invalidField, setInvalidField] = useState('');
+  const invalidTarget = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
+  const deviceInput = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    let current = true;
     setError('');
-    void api<TournamentExecutor[]>('/tournaments/executors')
-      .then(setWorkers)
-      .catch((failure) => setError(errorMessage(failure)))
-      .finally(() => setLoading(false));
-  };
-  const devices =
+    void api<TournamentExecutor[]>('/tournaments/executors?include_devices=true')
+      .then((result) => {
+        if (current) setWorkers(result);
+      })
+      .catch((failure) => {
+        if (current) setError(errorMessage(failure));
+      });
+    return () => {
+      current = false;
+    };
+  }, [expanded]);
+  useLayoutEffect(() => {
+    if (expanded && invalidTarget.current) {
+      invalidTarget.current.focus();
+      invalidTarget.current = null;
+    }
+  }, [expanded]);
+
+  const executor = workers?.find((worker) => worker.id === workerId);
+  const capabilities = executor?.capabilities;
+  const devices = devicesFor(value.inference_backend, capabilities);
+  const device = value.inference_device;
+  const neural = players.some(({ config }) => !!config.model_id);
+  const supported = devices.some((item) => item.id === device);
+  const alias =
+    (device === 'auto' && devices.length > 0) ||
+    (device === 'cuda' && devices.some((item) => item.id.startsWith('cuda:'))) ||
+    (device === 'GPU' && devices.some((item) => item.id.startsWith('GPU')));
+  const deviceError =
+    workers &&
+    ((workerId && (!executor || executor.status === 'offline')) || (neural && !supported && !alias))
+      ? 'Choose an available inference device or executor.'
+      : '';
+  useLayoutEffect(() => {
+    deviceInput.current?.setCustomValidity(deviceError ? t(deviceError) : '');
+  }, [deviceError, t]);
+  const automatic =
     value.inference_backend === 'openvino'
-      ? ['CPU', 'GPU', 'auto']
-      : ['cpu', 'cuda', 'mps', 'auto'];
-  if (!devices.includes(value.inference_device)) devices.push(value.inference_device);
+      ? (devices.find((item) => item.id.startsWith('GPU'))?.id ?? 'CPU')
+      : (capabilities?.default_device ?? 'cpu');
+  const resolved = device === 'auto' ? automatic : device;
+  const accelerator = /^(cuda|GPU)/.test(resolved);
+  const suspendable =
+    neural &&
+    players.every(
+      ({ config }) =>
+        config.model_id &&
+        ['mcts', 'neural'].includes(String(config.algorithm)) &&
+        ['mcts', 'none'].includes(String(config.search_wrapper ?? 'mcts')),
+    );
+  const serial =
+    value.mode === 'sequential' ||
+    value.concurrent_games === 1 ||
+    (neural && value.mode === 'auto' && !accelerator) ||
+    (!neural && Math.min(value.cpu_threads, value.search_workers) < 2);
+  const actorSearch = suspendable && value.mode === 'batched' && value.search_workers > 0;
+  const strategy = serial
+    ? 'sequential'
+    : !suspendable
+      ? 'parallel_games'
+      : actorSearch && resolved === 'cpu'
+        ? 'cpu_actors'
+        : actorSearch && value.cpu_threads > 1
+          ? 'shared_inference_actors'
+          : 'cooperative';
+
+  const fieldError = (field: string) =>
+    invalidField === field
+      ? {
+          'aria-invalid': true as const,
+          'aria-describedby': `${id}-validation`,
+          className: 'field-invalid',
+        }
+      : {};
+  const numericError = Object.entries(executionNumbers).find(
+    ([key]) => `${id}-${key}` === invalidField,
+  );
   return (
     <>
       <button
@@ -51,7 +142,7 @@ export default function TournamentExecutionFields({
         className="text-button advanced-toggle"
         aria-expanded={expanded}
         aria-controls={`${id}-panel`}
-        onClick={toggle}
+        onClick={() => setExpanded(!expanded)}
       >
         {t('Advanced execution settings')}
       </button>
@@ -60,6 +151,17 @@ export default function TournamentExecutionFields({
         className="tournament-fields"
         hidden={!expanded}
         disabled={disabled}
+        onInvalidCapture={(event) => {
+          const field = event.target;
+          if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement)) return;
+          if (!expanded) {
+            event.preventDefault();
+            if (invalidTarget.current) return;
+            invalidTarget.current = field;
+            setExpanded(true);
+          }
+          setInvalidField(field.id);
+        }}
       >
         <legend>{t('Tournament execution')}</legend>
         <div className="form-grid">
@@ -91,11 +193,14 @@ export default function TournamentExecutionFields({
               onChange={(event) => onWorker(event.target.value)}
             >
               <option value="">{t('Local server')}</option>
-              {workers?.map((worker) => (
-                <option key={worker.id} value={worker.id}>
-                  {worker.name}
-                </option>
-              ))}
+              {workers
+                ?.filter((worker) => worker.id)
+                .map((worker) => (
+                  <option key={worker.id} value={worker.id} disabled={worker.status === 'offline'}>
+                    {worker.name}
+                    {worker.status === 'offline' && ` · ${t('Offline')}`}
+                  </option>
+                ))}
             </select>
           </div>
           {(
@@ -113,8 +218,13 @@ export default function TournamentExecutionFields({
                 max={max}
                 step={1}
                 required
+                {...fieldError(`${id}-${key}`)}
                 value={Number.isNaN(value[key]) ? '' : value[key]}
-                onChange={(event) => onChange({ ...value, [key]: event.target.valueAsNumber })}
+                onChange={(event) => {
+                  if (event.target.validity.valid && invalidField === event.target.id)
+                    setInvalidField('');
+                  onChange({ ...value, [key]: event.target.valueAsNumber });
+                }}
               />
             </div>
           ))}
@@ -132,12 +242,14 @@ export default function TournamentExecutionFields({
                 onChange({
                   ...value,
                   inference_backend: backend,
-                  inference_device: backend === 'openvino' ? 'CPU' : 'cpu',
+                  inference_device: devicesFor(backend, capabilities)[0]?.id ?? 'auto',
                 });
               }}
             >
               <option value="pytorch">PyTorch</option>
-              <option value="openvino">OpenVINO</option>
+              <option value="openvino" disabled={!devicesFor('openvino', capabilities).length}>
+                OpenVINO
+              </option>
             </select>
           </div>
           <div className="training-field">
@@ -148,14 +260,26 @@ export default function TournamentExecutionFields({
             />
             <select
               id={`${id}-device`}
+              ref={deviceInput}
+              {...fieldError(`${id}-device`)}
               value={value.inference_device}
-              onChange={(event) => onChange({ ...value, inference_device: event.target.value })}
+              onChange={(event) => {
+                setInvalidField('');
+                onChange({ ...value, inference_device: event.target.value });
+              }}
             >
-              {devices.map((device) => (
-                <option key={device} value={device}>
-                  {device === 'auto' ? t('Automatic') : device.toUpperCase()}
+              {!!devices.length && <option value="auto">{t('Automatic device')}</option>}
+              {devices.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.id.toUpperCase()}
+                  {item.name !== item.id.toUpperCase() && ` · ${item.name}`}
                 </option>
               ))}
+              {!supported && (device !== 'auto' || !devices.length) && (
+                <option value={device} disabled={!!workers && !alias}>
+                  {device.toUpperCase()}
+                </option>
+              )}
             </select>
           </div>
           <div className="training-field">
@@ -185,6 +309,21 @@ export default function TournamentExecutionFields({
             {t(error)}
           </p>
         )}
+        {(numericError || deviceError) && (
+          <p id={`${id}-validation`} role="alert" className="form-error">
+            {numericError
+              ? t('Enter a whole number from {min} to {max}.', {
+                  min: numericError[1][1],
+                  max: numericError[1][2],
+                })
+              : t(deviceError)}
+          </p>
+        )}
+        {!deviceError && (
+          <p className="subtle">
+            {t('Expected execution · {strategy}', { strategy: t(executionStrategies[strategy]) })}
+          </p>
+        )}
         <p className="subtle">{t(fixedTimeNote)}</p>
       </fieldset>
     </>
@@ -204,7 +343,12 @@ export function TournamentExecutionProgress({ progress }: { progress: Tournament
   return (
     <section aria-label={t('Tournament execution')}>
       <p className="subtle">
-        {t(executionModes[effective.mode])} ·{' '}
+        {t(
+          effective.strategy
+            ? executionStrategies[effective.strategy]
+            : executionModes[effective.mode],
+        )}{' '}
+        ·{' '}
         {t('{games} game slots · CPU thread limit {threads} · search process limit {workers}', {
           games: effective.concurrent_games,
           threads: effective.cpu_threads,

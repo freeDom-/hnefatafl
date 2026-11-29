@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -10,8 +11,170 @@ import platform
 import resource
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
+
+
+def persisted_tournament(config: dict, directory: Path, executor: str) -> tuple[dict, dict]:
+    """Exercise the actual API, executor subprocess and SQLite using fixture data."""
+    from fastapi.testclient import TestClient
+
+    from hnefatafl.remote_worker import Lease, TournamentRunner, WorkerAPIError
+    from hnefatafl.server import create_app
+
+    def checked(response):
+        if response.is_error:
+            raise WorkerAPIError(response.text, response.status_code)
+        return response.json()
+
+    started = time.perf_counter()
+    app = create_app(directory / "server", account_background=False, online_background=False)
+    password = "benchmark-fixture-password-123"
+    app.state.auth.create_account(
+        "Benchmark", "bench@example.test", password, "ADMIN", bootstrap=True
+    )
+    with TestClient(app) as client:
+        client.headers["Origin"] = "http://testserver"
+        login = checked(
+            client.post("/api/auth/login", json={"identity": "Benchmark", "password": password})
+        )
+        client.headers["X-CSRF-Token"] = login["csrf_token"]
+        players, checkpoint_ids = [], {}
+        for provided in config["players"]:
+            player = dict(provided)
+            if path := player.pop("model_path", None):
+                if path not in checkpoint_ids:
+                    with open(path, "rb") as file:
+                        checkpoint = checked(
+                            client.post("/api/models/import", files={"file": ("model.pt", file)})
+                        )
+                    checkpoint_ids[path] = checkpoint["id"]
+                player["model_id"] = checkpoint_ids[path]
+            players.append({"config": player})
+        publication: list[float] = []
+        reads: list[float] = []
+        worker_id = None
+        worker_headers: dict[str, str] = {}
+        if executor == "remote":
+            worker = checked(
+                client.post("/api/training/workers", json={"name": "Benchmark worker"})
+            )
+            worker_id = worker["worker"]["id"]
+            worker_headers = {"Authorization": "Bearer " + worker["token"]}
+            from hnefatafl.models import device_info
+
+            checked(
+                client.post(
+                    "/api/worker/heartbeat",
+                    headers=worker_headers,
+                    json={
+                        "capabilities": {
+                            **device_info(),
+                            "package_version": app.version,
+                            "ai_tournaments": True,
+                            "ai_tournament_protocol": 2,
+                        },
+                    },
+                )
+            )
+
+        class Transport:
+            timeout = 20
+
+            @property
+            def token(self):
+                return worker_headers["Authorization"].removeprefix("Bearer ")
+
+            def request(self, route, payload):
+                before = time.perf_counter()
+                reply = checked(client.post(route, headers=worker_headers, json=payload))
+                if route.endswith("/report"):
+                    publication.append(time.perf_counter() - before)
+                return reply
+
+            def download_checkpoint(
+                self, route, lease_token, path, *, require_digest, should_stop=None
+            ):
+                response = client.get(
+                    route, headers={**worker_headers, "X-Lease-Token": lease_token}
+                )
+                response.raise_for_status()
+                assert (
+                    require_digest
+                    and hashlib.sha256(response.content).hexdigest()
+                    == response.headers["X-Checkpoint-SHA256"]
+                )
+                path.write_bytes(response.content)
+
+            def redact(self, message, lease_token):
+                return message.replace(self.token, "[redacted]").replace(lease_token, "[redacted]")
+
+        prepared = time.perf_counter()
+        created = checked(
+            client.post(
+                "/api/tournaments",
+                json={
+                    **config,
+                    "players": players,
+                    "name": "Tournament throughput fixture",
+                    "worker_id": worker_id,
+                },
+            )
+        )
+        stop = threading.Event()
+        with ThreadPoolExecutor(1) as pool:
+            future = None
+            if worker_id:
+                lease = checked(
+                    client.post(
+                        "/api/worker/claim",
+                        headers=worker_headers,
+                        json={"request_id": "benchmark-claim"},
+                    )
+                )["job"]
+                worker_dir = directory / "worker"
+                worker_dir.mkdir()
+                future = pool.submit(
+                    TournamentRunner(Transport(), Lease(lease, 0.25, 120), worker_dir, stop).run
+                )
+            try:
+                while True:
+                    before = time.perf_counter()
+                    records = checked(client.get("/api/tournaments"))
+                    if len(reads) < 30000:
+                        reads.append(time.perf_counter() - before)
+                    saved = next(item for item in records if item["id"] == created["id"])
+                    if saved["status"] != "running":
+                        break
+                    if future and future.done():
+                        raise RuntimeError(f"Worker stopped before finishing: {future.result()}")
+                    if time.perf_counter() - prepared >= 3600:
+                        raise TimeoutError(
+                            "The persisted tournament exceeded the benchmark deadline"
+                        )
+                    stop.wait(0.05)
+                detail = checked(client.get(f"/api/tournaments/{created['id']}"))
+                if detail["status"] != "completed":
+                    log_dir = (
+                        worker_dir
+                        if worker_id
+                        else directory / "server" / "tournaments" / created["id"]
+                    )
+                    raise RuntimeError(
+                        (detail["status"], (log_dir / "worker.log").read_text()[-4000:])
+                    )
+                finished = time.perf_counter()
+            finally:
+                stop.set()
+        result = detail["result"]
+        result["performance"] = detail.get("performance")
+        return result, {
+            "end_to_end_seconds": finished - prepared,
+            "fixture_setup_seconds": prepared - started,
+            "summary_api_seconds": reads,
+            "remote_report_seconds": publication,
+        }
 
 
 def main() -> None:
@@ -23,7 +186,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--workload",
-        choices=["jarl", "mcts", "same", "different", "mixed", "round-robin"],
+        choices=[
+            "jarl",
+            "mcts",
+            "same",
+            "different",
+            "four-models",
+            "mixed",
+            "round-robin",
+            "classical-round-robin",
+        ],
         required=True,
     )
     parser.add_argument("--ruleset", default="brandubh")
@@ -34,8 +206,18 @@ def main() -> None:
     parser.add_argument("--simulations", type=int, nargs=2, default=[12, 24])
     parser.add_argument("--channels", type=int, default=16)
     parser.add_argument("--blocks", type=int, default=1)
+    parser.add_argument("--second-channels", type=int)
+    parser.add_argument(
+        "--checkpoints",
+        type=Path,
+        nargs="+",
+        help="Optional compatible trained checkpoints in model order",
+    )
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--execution", type=json.loads)
+    parser.add_argument(
+        "--executor", choices=["in-process", "local", "remote"], default="in-process"
+    )
     args = parser.parse_args()
     cpu_threads = (args.execution or {}).get("cpu_threads", 2)
     torch.set_num_threads(cpu_threads)
@@ -45,10 +227,14 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="tafl-tournament-bench-") as directory:
 
         def neural(seed: int, iterations: int) -> dict:
-            path = Path(directory) / f"model-{seed}.pt"
+            if args.checkpoints:
+                path = args.checkpoints[[3, 7, 11, 13].index(seed)].resolve(strict=True)
+            else:
+                path = Path(directory) / f"model-{seed}.pt"
             if not path.exists():
                 torch.manual_seed(seed)
-                model = PolicyValueNet(args.ruleset, channels=args.channels, blocks=args.blocks)
+                channels = (args.second_channels or args.channels) if seed != 3 else args.channels
+                model = PolicyValueNet(args.ruleset, channels=channels, blocks=args.blocks)
                 save_checkpoint(path, model, {"seed": seed})
             return {
                 "algorithm": "neural",
@@ -69,9 +255,18 @@ def main() -> None:
             players = [jarl, jarl]
         elif args.workload == "mcts":
             players = [classical, {**classical, "iterations": args.simulations[1]}]
+        elif args.workload == "classical-round-robin":
+            players = [jarl, jarl, jarl, jarl]
+        elif args.workload == "four-models":
+            players = [
+                neural(seed, args.simulations[index % 2])
+                for index, seed in enumerate((3, 7, 11, 13))
+            ]
         else:
             first = neural(3, args.simulations[0])
-            second = neural(3 if args.workload == "same" else 7, args.simulations[1])
+            second = neural(
+                3 if args.workload == "same" or args.workload == "mixed" else 7, args.simulations[1]
+            )
             players = {
                 "same": [first, second],
                 "different": [first, second],
@@ -104,13 +299,33 @@ def main() -> None:
         warmed = time.perf_counter()
 
         runs = []
-        for _ in range(args.repeats):
+
+        def cpu_seconds() -> float:
+            usage = [
+                resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)
+            ]
+            return sum(item.ru_utime + item.ru_stime for item in usage)
+
+        for sample in range(args.repeats):
+            cpu_started = cpu_seconds()
             started = time.perf_counter()
-            result = tournament(config)
+            if args.executor == "in-process":
+                result = tournament(config)
+                persistence = {}
+            else:
+                path = Path(directory) / f"sample-{sample}"
+                path.mkdir()
+                result, persistence = persisted_tournament(config, path, args.executor)
             wall = time.perf_counter() - started
             performance = result.get("performance") or {}
             seconds = performance.get("elapsed_seconds", wall)
             games = result["games"]
+            plies = sum(game["agent_plies"] for game in games)
+            simulations = sum(
+                round((stats.get("mean_simulations") or 0) * stats.get("simulation_decisions", 0))
+                for game in games
+                for stats in game["diagnostics"].values()
+            )
             replays = [(game["winner"], game["reason"], game["moves"]) for game in games]
             runs.append(
                 {
@@ -120,8 +335,14 @@ def main() -> None:
                     "games_per_hour": 3600 * len(games) / seconds,
                     "rule_finished": len(games) - result["truncated"],
                     "unfinished": result["truncated"],
-                    "agent_plies": sum(game["agent_plies"] for game in games),
-                    "standings_diagnostics": [seat["diagnostics"] for seat in result["standings"]],
+                    "agent_plies": plies,
+                    "simulations": simulations,
+                    "agent_decisions_per_second": plies / seconds,
+                    "simulations_per_second": simulations / seconds,
+                    "cpu_cores_used": (cpu_seconds() - cpu_started) / wall,
+                    "standings_diagnostics": [
+                        seat.get("diagnostics", {}) for seat in result["standings"]
+                    ],
                     "replay_sha256": hashlib.sha256(
                         json.dumps(replays, sort_keys=True).encode()
                     ).hexdigest(),
@@ -132,6 +353,7 @@ def main() -> None:
                     "cuda_allocated_peak_bytes": torch.cuda.max_memory_allocated()
                     if torch.cuda.is_available()
                     else None,
+                    **persistence,
                 }
             )
 
@@ -145,18 +367,27 @@ def main() -> None:
                     ["git", "rev-parse", "HEAD"], text=True
                 ).strip(),
                 "workload": args.workload,
+                "executor": args.executor,
                 "config": config,
                 "platform": platform.platform(),
                 "cpu_count": os.cpu_count(),
                 "python": platform.python_version(),
                 "torch": torch.__version__,
                 "torch_threads": cpu_threads,
+                "cpu_quota": (
+                    Path("/sys/fs/cgroup/cpu.max").read_text().strip()
+                    if Path("/sys/fs/cgroup/cpu.max").is_file()
+                    else None
+                ),
                 "checkpoints": checkpoints,
                 "weights_sha256": weights,
                 "model": {
                     "architecture": ARCHITECTURE,
-                    "channels": args.channels,
-                    "blocks": args.blocks,
+                    "configs": {
+                        player["model_id"]: _loaded_model(player["model_path"]).config
+                        for player in players
+                        if "model_path" in player
+                    },
                 }
                 if checkpoints
                 else None,

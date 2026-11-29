@@ -17,8 +17,17 @@ const german: Record<string, string> = {
     'Begrenzt die Stellungen pro Durchlauf des neuronalen Netzes. Nur kompatible Stellungen werden gebündelt. Größere Batches benötigen mehr Gerätespeicher.',
   'Shares this CPU budget between inference threads and CPU search processes. The executor also respects its available CPUs.':
     'Verteilt das CPU-Budget zwischen Inferenz-Threads und CPU-Suchprozessen. Die verfügbare CPU-Kapazität begrenzt es zusätzlich.',
-  'Caps the processes used for classical agents. Set 0 to disable processes. Each process uses CPU time and memory.':
-    'Begrenzt die Prozesse für klassische Gegner. Mit 0 läuft die Suche ohne eigene Prozesse. Jeder Prozess benötigt CPU-Zeit und Speicher.',
+  'Caps the processes used for classical and compatible neural searches. Set 0 for in-process search. CPU inference may keep a model copy per process.':
+    'Begrenzt die Prozesse für klassische und kompatible neuronale Suchen. Mit 0 bleibt die Suche im Hauptprozess. Bei CPU-Inferenz kann jeder Prozess eine Modellkopie halten.',
+  'Automatic device': 'Automatische Gerätewahl',
+  'Choose an available inference device or executor.':
+    'Wähle ein verfügbares Inferenzgerät oder einen anderen Ausführungsort.',
+  'Expected execution · {strategy}': 'Voraussichtliche Ausführung · {strategy}',
+  'In-process batching': 'Gebündelte Suche im Hauptprozess',
+  'Parallel game searches': 'Parallele Spielsuchen',
+  'Search processes with local CPU inference': 'Suchprozesse mit lokaler CPU-Inferenz',
+  'Search processes with shared inference': 'Suchprozesse mit gemeinsamer Inferenz',
+  'Enter a whole number from {min} to {max}.': 'Gib eine ganze Zahl zwischen {min} und {max} ein.',
   'Automatic uses available CPU search processes for classical games and groups neural evaluations on CUDA and OpenVINO GPU. Sequential runs one game at a time for isolated timing comparisons.':
     'Automatisch nutzt verfügbare CPU-Suchprozesse für klassische Spiele und bündelt neuronale Bewertungen auf CUDA- und OpenVINO-GPUs. Sequenziell läuft für isolierte Zeitvergleiche jeweils ein Spiel.',
   'Concurrent searches share resources. Use sequential execution to compare fixed-time searches under isolated conditions.':

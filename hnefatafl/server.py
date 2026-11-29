@@ -2794,6 +2794,12 @@ def create_app(
                 ).model_dump()
             try:
                 if request.worker_id is None:
+                    if request.execution is not None and any(
+                        player["config"].get("model_id") for player in players
+                    ):
+                        from .tournament_execution import selected_device
+
+                        selected_device(request.execution)
                     return tournaments.launch(request.name.strip(), config)
                 worker = remote_tournaments.select(request.worker_id, config)
                 return tournaments.launch(request.name.strip(), config, worker=worker)

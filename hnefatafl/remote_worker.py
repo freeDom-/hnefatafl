@@ -10,6 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -196,7 +197,10 @@ class WorkerAPI:
 
     @staticmethod
     def _response(response) -> dict:
-        content = response.read(MAX_RESPONSE_BYTES + 1)
+        try:
+            content = response.read(MAX_RESPONSE_BYTES + 1)
+        except (OSError, http.client.HTTPException) as error:
+            raise WorkerAPIError("The worker API response was interrupted") from error
         if len(content) > MAX_RESPONSE_BYTES:
             raise WorkerAPIError("Worker API response exceeds the size limit")
         try:
@@ -255,7 +259,13 @@ class WorkerAPI:
         self.download_checkpoint(f"/api/worker/jobs/{job_id}/resume", lease, path)
 
     def download_checkpoint(
-        self, route: str, lease: str, path: Path, *, require_digest: bool = False
+        self,
+        route: str,
+        lease: str,
+        path: Path,
+        *,
+        require_digest: bool = False,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         request = urllib.request.Request(
             f"{self.server}{route}",
@@ -266,8 +276,22 @@ class WorkerAPI:
         try:
             with self._request(request) as response, temporary.open("wb") as output:
                 expected = response.headers.get("X-Checkpoint-SHA256") if require_digest else None
+                length = response.headers.get("Content-Length")
                 total = 0
-                while chunk := response.read(1024 * 1024):
+                while True:
+                    if should_stop and should_stop():
+                        raise InterruptedError("Tournament checkpoint transfer cancelled")
+                    try:
+                        read = (
+                            getattr(response, "read1", response.read)
+                            if should_stop
+                            else response.read
+                        )
+                        chunk = read(1024 * 1024)
+                    except (OSError, http.client.HTTPException) as error:
+                        raise WorkerAPIError("The checkpoint transfer was interrupted") from error
+                    if not chunk:
+                        break
                     total += len(chunk)
                     if total > MAX_ARTIFACT_BYTES:
                         raise ValueError("Checkpoint exceeds the 128 MiB size limit")
@@ -276,6 +300,8 @@ class WorkerAPI:
                     output.write(chunk)
                 if total == 0:
                     raise ValueError("Checkpoint is empty")
+                if length and length.isdecimal() and total != int(length):
+                    raise WorkerAPIError("The checkpoint transfer ended early")
                 if require_digest and digest.hexdigest() != expected:
                     raise ValueError("Tournament checkpoint failed digest validation")
             os.replace(temporary, path)
@@ -342,8 +368,9 @@ class JobRunner:
 
     def _save(self, **changes) -> None:
         with self.manifest_lock:
-            self.manifest.update(changes)
-            _write_private(self.directory / "lease.json", self.manifest)
+            updated = {**self.manifest, **changes}
+            _write_private(self.directory / "lease.json", updated)
+            self.manifest = updated
 
     def _log(self) -> str:
         """Bounded log tail; empty when the file has not changed since the last read.
@@ -509,13 +536,24 @@ class JobRunner:
             if not more:
                 break
 
-    def _retry(self, operation: Callable[[], Any]) -> Any:
+    def _retry(
+        self,
+        operation: Callable[[], Any],
+        *,
+        timeout: float | None = None,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> Any:
         delay = 0.5
+        started = time.monotonic()
         while not self.lost.is_set():
+            if should_stop and should_stop():
+                raise InterruptedError("Worker operation cancelled")
             try:
                 return operation()
             except WorkerAPIError as error:
                 if not error.retryable:
+                    raise
+                if timeout is not None and time.monotonic() - started >= timeout:
                     raise
                 if time.monotonic() - self.last_ack >= self.lease_seconds:
                     raise WorkerAPIError("The training lease could not be renewed") from None
@@ -611,7 +649,10 @@ class JobRunner:
             # Only a matching owned configuration identifies a child; PID reuse
             # must never terminate another process.
             try:
-                os.killpg(candidate, signal.SIGTERM)
+                if self.job.get("kind") == "tournament":
+                    os.kill(candidate, signal.SIGTERM)
+                else:
+                    os.killpg(candidate, signal.SIGTERM)
             except ProcessLookupError:
                 continue
             deadline = time.monotonic() + 30
@@ -778,6 +819,27 @@ class TournamentRunner(JobRunner):
     def _publish_tournament(self) -> tuple[bool, int]:
         from .remote_tournaments import REPORT_GAMES, TournamentReport
 
+        pending = self.manifest.get("pending_tournament_report")
+        if pending is None:
+            pending = self._prepare_tournament_report(
+                REPORT_GAMES, TournamentReport.model_fields.keys()
+            )
+            self._save(pending_tournament_report=pending)
+        payload = pending["payload"]
+        reply = self.api.request(f"/api/worker/tournaments/{self.job_id}/report", payload)
+        self.last_ack = time.monotonic()
+        sequence = payload["sequence"] + 1
+        self._save(
+            sequence=sequence,
+            tournament_offset=pending["end_offset"],
+            pending_tournament_report=None,
+        )
+        self.sequence = sequence
+        if reply.get("cancel_requested"):
+            self.cancel.set()
+        return self.cancel.is_set(), len(payload["games"])
+
+    def _prepare_tournament_report(self, limit: int, fields) -> dict:
         progress = _read_json(self.directory / "progress.json")
         offset = self.manifest.get("tournament_offset", 0)
         spool = self.directory / "games.jsonl"
@@ -785,27 +847,61 @@ class TournamentRunner(JobRunner):
         if spool.is_file():
             with spool.open("rb") as stream:
                 stream.seek(offset)
-                for _ in range(REPORT_GAMES):
+                for _ in range(limit):
                     line = stream.readline()
                     if not line.endswith(b"\n"):
                         break
                     games.append(json.loads(line))
                     offset = stream.tell()
         payload = {
-            **{
-                key: progress[key] for key in TournamentReport.model_fields.keys() & progress.keys()
-            },
+            **{key: progress[key] for key in fields & progress.keys()},
             "lease_token": self.token,
             "sequence": self.sequence,
             "games": games,
         }
-        reply = self.api.request(f"/api/worker/tournaments/{self.job_id}/report", payload)
-        self.last_ack = time.monotonic()
-        self.sequence += 1
-        self._save(sequence=self.sequence, tournament_offset=offset)
-        if reply.get("cancel_requested"):
-            self.cancel.set()
-        return self.cancel.is_set(), len(games)
+        return {"payload": payload, "end_offset": offset}
+
+    def _renew_tournament(self) -> None:
+        interval = min(self.interval, self.lease_seconds / 3)
+        while not self.report_stop.is_set():
+            delay = interval
+            try:
+                reply = self.api.request(
+                    f"/api/worker/tournaments/{self.job_id}/renew", {"lease_token": self.token}
+                )
+            except WorkerAPIError as error:
+                if not error.retryable or time.monotonic() - self.last_ack >= self.lease_seconds:
+                    self.error = self.api.redact(str(error), self.token)
+                    self.lost.set()
+                    self.cancel.set()
+                    return
+                delay = min(interval, 0.5)
+            else:
+                self.last_ack = time.monotonic()
+                if reply.get("cancel_requested"):
+                    self.cancel.set()
+                if reply.get("terminal"):
+                    return
+            self.report_stop.wait(delay)
+
+    def _exchange(self, operation: Callable[[], Any], *, cancellable: bool = False) -> Any:
+        return self._retry(
+            operation,
+            timeout=self.lease_seconds,
+            should_stop=self._transfer_stopped if cancellable else None,
+        )
+
+    def _transfer_stopped(self) -> bool:
+        return self.stop.is_set() or self.cancel.is_set() or self.lost.is_set()
+
+    def _signal_child(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            # The executor signals its search actors after draining completed
+            # games. The hard-kill escalation still covers the whole group.
+            try:
+                self.process.terminate()
+            except ProcessLookupError:
+                pass
 
     def _start_tournament(self, checkpoints: list[Path]) -> bool:
         from .tournament_execution import execution_settings
@@ -823,18 +919,20 @@ class TournamentRunner(JobRunner):
                 if model_id not in held:
                     path = directory / f"{model_id}.pt"
                     checkpoints.append(path)
-                    self._retry(
+                    self._exchange(
                         lambda: self.api.download_checkpoint(
                             f"/api/worker/tournaments/{self.job_id}/models/{model_id}",
                             self.token,
                             path,
                             require_digest=True,
-                        )
+                            should_stop=self._transfer_stopped,
+                        ),
+                        cancellable=True,
                     )
                     held[model_id] = path
                 player["model_path"] = str(held[model_id])
             players.append(player)
-        if self.stop.is_set() or self._retry(self._publish_tournament)[0]:
+        if self.stop.is_set() or self.cancel.is_set():
             return False
         config["players"] = players
         configuration = directory / "config.json"
@@ -855,19 +953,25 @@ class TournamentRunner(JobRunner):
     def run(self) -> dict:
         status = "failed"
         checkpoints: list[Path] = []
+        renewal = threading.Thread(
+            target=self._renew_tournament, name="tournament-lease", daemon=True
+        )
+        renewal.start()
         try:
             if self.recover:
                 self._recover_process()
             if self.manifest.get("phase") == "finishing":
                 status = self.manifest["status"]
             else:
-                cancelled, _ = self._retry(self._publish_tournament)
-                if (
-                    not self.recover
-                    and not cancelled
-                    and not self.stop.is_set()
-                    and self._start_tournament(checkpoints)
-                ):
+                cancelled, _ = self._exchange(self._publish_tournament)
+                started = False
+                if not self.recover and not cancelled and not self.stop.is_set():
+                    try:
+                        started = self._start_tournament(checkpoints)
+                    except InterruptedError:
+                        if not self._transfer_stopped():
+                            raise
+                if started:
                     next_report = time.monotonic()
                     assert self.process is not None
                     while self.process.poll() is None:
@@ -884,8 +988,8 @@ class TournamentRunner(JobRunner):
                                     raise
                             next_report = now + self.progress_interval
                         self.cancel.wait(0.25)
-                while not self.stop.is_set():
-                    _, count = self._retry(self._publish_tournament)
+                while True:
+                    _, count = self._exchange(self._publish_tournament)
                     if count == 0:
                         break
                 result = _read_json(self.directory / "result.json")
@@ -894,7 +998,7 @@ class TournamentRunner(JobRunner):
                 elif result.get("status") in {"completed", "cancelled"}:
                     status = result["status"]
                 self._save(phase="finishing", status=status)
-            reply = self._retry(
+            reply = self._exchange(
                 lambda: self.api.request(
                     f"/api/worker/tournaments/{self.job_id}/finish",
                     {"lease_token": self.token, "status": status},
@@ -907,9 +1011,13 @@ class TournamentRunner(JobRunner):
             self._reap()
             message = self.api.redact(str(error), self.token)
             permanent = isinstance(error, WorkerAPIError) and error.status in (401, 403, 404, 409)
+            if self.manifest.get("pending_tournament_report") is not None and not permanent:
+                if not isinstance(error, WorkerAPIError) or error.retryable:
+                    self._save(phase="reporting", error=message)
+                    return {"id": self.job_id, "status": "failed", "error": message}
             if self.manifest.get("phase") != "finishing" and not permanent:
                 try:
-                    reply = self._retry(
+                    reply = self._exchange(
                         lambda: self.api.request(
                             f"/api/worker/tournaments/{self.job_id}/finish",
                             {"lease_token": self.token, "status": "failed"},
@@ -925,6 +1033,10 @@ class TournamentRunner(JobRunner):
             )
             return {"id": self.job_id, "status": "failed", "error": message}
         finally:
+            self.report_stop.set()
+            renewal.join(timeout=self.api.timeout + 1)
+            if self.recover:
+                checkpoints.extend(self.directory.glob("*.pt"))
             for checkpoint in checkpoints:
                 checkpoint.unlink(missing_ok=True)
         return {"id": self.job_id, "status": status}
@@ -963,6 +1075,7 @@ def run_worker(
     capabilities = {
         "protocol_version": PROTOCOL_VERSION,
         "ai_tournaments": True,
+        "ai_tournament_protocol": 2,
         **application_metadata(),
         **device_info(),
         "schedule_free_adamw": schedule_free_available(),

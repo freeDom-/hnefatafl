@@ -372,7 +372,7 @@ class TournamentManager:
             process = self.processes.get(identifier)
             pid = process.pid if process is not None else tournament["pid"]
             try:
-                os.killpg(pid, signal.SIGTERM)
+                os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
             deadline = time.monotonic() + 2

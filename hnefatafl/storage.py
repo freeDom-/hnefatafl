@@ -863,12 +863,21 @@ class Store:
                 (tournament["id"], tournament["created_at"], json.dumps(tournament)),
             )
 
-    def get_tournament(self, tournament_id: str) -> dict | None:
+    def get_tournament(self, tournament_id: str, *, summary: bool = False) -> dict | None:
+        column = "json_remove(data, '$.result')" if summary else "data"
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT data FROM tournaments WHERE id=?", (tournament_id,)
+                f"SELECT {column} FROM tournaments WHERE id=?", (tournament_id,)
             ).fetchone()
-        return json.loads(row["data"]) if row else None
+        return json.loads(row[0]) if row else None
+
+    def renew_tournament_lease(self, tournament_id: str, expires: float) -> None:
+        with self.connection() as connection:
+            connection.execute(
+                "UPDATE tournaments SET data=json_set(data, '$.remote.expires', ?) "
+                "WHERE id=? AND json_extract(data, '$.status')='running'",
+                (expires, tournament_id),
+            )
 
     def tournaments(self, *, summary: bool = False) -> list[dict]:
         # Avoid decoding retained match histories merely to render the navigator
@@ -896,22 +905,29 @@ class Store:
             return [json.loads(row[0]) for row in rows]
 
     def update_tournament(
-        self, tournament_id: str, changes: dict, *, running: bool = False
+        self,
+        tournament_id: str,
+        changes: dict,
+        *,
+        running: bool = False,
+        result_fields: dict | None = None,
     ) -> None:
         """Merge fields transactionally; never resurrect a deleted or stopped run."""
+        fields = [(f"$.{key}", value) for key, value in changes.items()]
+        fields.extend((f"$.result.{key}", value) for key, value in (result_fields or {}).items())
+        if not fields:
+            return
+        arguments = ", ".join("?, json(?)" for _ in fields)
+        values = [
+            item
+            for key, value in fields
+            for item in (key, json.dumps(value, separators=(",", ":"), allow_nan=False))
+        ]
+        guard = " AND json_extract(data, '$.status')='running'" if running else ""
         with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT data FROM tournaments WHERE id=?", (tournament_id,)
-            ).fetchone()
-            if row is None:
-                return
-            tournament = json.loads(row["data"])
-            if running and tournament["status"] != "running":
-                return
-            tournament.update(changes)
             connection.execute(
-                "UPDATE tournaments SET data=? WHERE id=?", (json.dumps(tournament), tournament_id)
+                f"UPDATE tournaments SET data=json_set(data, {arguments}) WHERE id=?{guard}",
+                (*values, tournament_id),
             )
 
     def fail_running_tournament(

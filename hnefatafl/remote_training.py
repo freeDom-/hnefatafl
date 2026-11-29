@@ -163,6 +163,11 @@ def validate_inference_capabilities(capabilities: dict) -> None:
         fail("Invalid worker hyper_adaptation_state_versions capability.")
     if "ai_tournaments" in capabilities and type(capabilities["ai_tournaments"]) is not bool:
         fail("Invalid worker ai_tournaments capability.")
+    tournament_protocol = capabilities.get("ai_tournament_protocol")
+    if tournament_protocol is not None and (
+        type(tournament_protocol) is not int or not 1 <= tournament_protocol <= 255
+    ):
+        fail("Invalid worker AI Testing protocol capability.")
     backends = capabilities.get("inference_backends", ["pytorch"])
     if (
         not isinstance(backends, list)

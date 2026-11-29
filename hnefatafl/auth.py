@@ -575,6 +575,7 @@ grant(
     "worker",
     "POST",
     "/api/worker/tournaments/{job_id}/report",
+    "/api/worker/tournaments/{job_id}/renew",
     "/api/worker/tournaments/{job_id}/finish",
 )
 

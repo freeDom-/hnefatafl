@@ -837,3 +837,112 @@ test('execution controls save effective limits and stable replay IDs', async ({ 
     '2 unvollendet',
   );
 });
+
+for (const fixed of [false, true]) {
+  test(`collapsed execution settings reveal the invalid ${fixed ? 'fixed-role' : 'round-robin'} field`, async ({
+    page,
+    request,
+  }) => {
+    const model = fixed ? await (await fixtureModel(request)).json() : null;
+    const viewport = page.viewportSize();
+    if (viewport) await page.setViewportSize({ width: viewport.width, height: 650 });
+    await page.goto('/tournaments');
+    await page
+      .getByRole('button', {
+        name: fixed ? 'Fixed-role comparison' : 'New tournament',
+        exact: true,
+      })
+      .first()
+      .click();
+    const setup = page.getByRole('dialog', {
+      name: fixed ? 'Fixed-role comparison' : 'Set up a tournament',
+      exact: true,
+    });
+    if (model) {
+      await setup.getByLabel('Attackers trained model', { exact: true }).selectOption(model.id);
+      await setup.getByLabel('Defenders trained model', { exact: true }).selectOption(model.id);
+      await setup.getByLabel('Number of games', { exact: true }).fill('1');
+    }
+    const advanced = setup.getByRole('button', { name: 'Advanced execution settings' });
+    await advanced.focus();
+    await page.keyboard.press('Enter');
+    const input = setup.getByLabel(fixed ? 'CPU search process limit' : 'Concurrent games', {
+      exact: true,
+    });
+    const invalid = fixed ? '33' : '0';
+    await input.fill(invalid);
+    await advanced.focus();
+    await page.keyboard.press('Space');
+    await expect(input).toBeHidden();
+    await setup.getByLabel('Move limit per game').fill('1');
+    const start = setup.getByRole('button', { name: 'Start tournament' });
+    await start.focus();
+    await page.keyboard.press('Enter');
+    await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(invalid);
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(setup.getByRole('alert')).toContainText(fixed ? '0 to 32' : '1 to 64');
+    await input.fill('1');
+    const created = page.waitForResponse(
+      (response) =>
+        response.status() === 201 && new URL(response.url()).pathname === '/api/tournaments',
+    );
+    await start.click();
+    const saved = await (await created).json();
+    expect(saved.config.execution[fixed ? 'search_workers' : 'concurrent_games']).toBe(1);
+    await expect
+      .poll(
+        async () => (await (await page.request.get(`/api/tournaments/${saved.id}`)).json()).status,
+      )
+      .toBe('completed');
+    await page.request.delete(`/api/tournaments/${saved.id}`);
+  });
+}
+
+test('execution settings list indexed devices and offline executors', async ({ page }) => {
+  await page.route('**/api/tournaments/executors?include_devices=true', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: '',
+          name: 'Local server',
+          status: 'online',
+          capabilities: { inference_backends: ['pytorch'], default_device: 'cpu' },
+        },
+        {
+          id: 'a'.repeat(32),
+          name: 'Accelerator worker',
+          status: 'online',
+          capabilities: {
+            inference_backends: ['pytorch', 'openvino'],
+            cuda_available: true,
+            default_device: 'cuda:0',
+            devices: [
+              { id: 'cuda:0', name: 'First GPU' },
+              { id: 'cuda:1', name: 'Second GPU' },
+            ],
+            openvino_devices: [
+              { id: 'GPU.0', name: 'Intel GPU', available: true },
+              { id: 'GPU.1', name: 'Unavailable Intel GPU', available: false },
+            ],
+          },
+        },
+        { id: 'b'.repeat(32), name: 'Offline worker', status: 'offline', capabilities: {} },
+      ],
+    }),
+  );
+  await page.goto('/tournaments');
+  await page.getByRole('button', { name: 'New tournament', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set up a tournament' });
+  await dialog.getByRole('button', { name: 'Advanced execution settings' }).click();
+  await expect(dialog.getByRole('option', { name: 'Offline worker · Offline' })).toBeDisabled();
+  await dialog.getByLabel('Tournament executor').selectOption('a'.repeat(32));
+  const device = dialog.getByLabel('Inference device', { exact: true });
+  await expect(device.getByRole('option', { name: 'CUDA:1 · Second GPU' })).toBeEnabled();
+  await device.selectOption('cuda:1');
+  await dialog.getByLabel('Neural inference backend', { exact: true }).selectOption('openvino');
+  await expect(device).toHaveValue('GPU.0');
+  await expect(device.getByRole('option', { name: 'Automatic device' })).toBeEnabled();
+  await expect(device.getByRole('option', { name: /GPU\.1/ })).toHaveCount(0);
+});

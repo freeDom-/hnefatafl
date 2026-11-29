@@ -2054,10 +2054,10 @@ def _experiment_game(
     durations: list[float] = []
     records: dict[str, list[tuple[dict, float, int | None]]] = {"attackers": [], "defenders": []}
     for ply in range(max_plies):
-        if should_stop and should_stop():
-            raise InterruptedError("Tournament stopped during the current game")
         if state.winner:
             break
+        if should_stop and should_stop():
+            raise InterruptedError("Tournament stopped during the current game")
         config = dict((attackers if state.turn == "attackers" else defenders) or {})
         config["seed"] = seed + ply
         details: dict = {}

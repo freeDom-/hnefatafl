@@ -1,4 +1,4 @@
-import type { Config, Model, Move, Side } from './types';
+import type { Config, DeviceInfo, Model, Move, Side } from './types';
 
 export type TournamentMode = 'round_robin' | 'fixed_roles';
 
@@ -16,6 +16,12 @@ export interface TournamentExecution {
 export interface EffectiveTournamentExecution
   extends Omit<TournamentExecution, 'mode' | 'inference_backend' | 'inference_device'> {
   mode: 'sequential' | 'batched';
+  strategy?:
+    | 'sequential'
+    | 'cooperative'
+    | 'parallel_games'
+    | 'cpu_actors'
+    | 'shared_inference_actors';
   inference_backend?: TournamentExecution['inference_backend'] | null;
   inference_device?: string | null;
   inference_threads?: number;
@@ -41,6 +47,8 @@ export interface TournamentRunPerformance {
 export interface TournamentExecutor {
   id: string;
   name: string;
+  status?: 'online' | 'offline';
+  capabilities?: DeviceInfo;
 }
 
 export interface TournamentPlayer {
