@@ -18,15 +18,15 @@ import type {
 import type { DeviceInfo } from './types';
 
 function devicesFor(backend: TournamentExecution['inference_backend'], capabilities?: DeviceInfo) {
+  if (capabilities?.inference_backends && !capabilities.inference_backends.includes(backend)) {
+    return [];
+  }
   if (backend === 'openvino') {
     return (capabilities?.openvino_devices ?? []).filter((device) => device.available);
   }
-  if (capabilities?.inference_backends && !capabilities.inference_backends.includes('pytorch')) {
-    return [];
-  }
   return [
     ...(capabilities?.cpu_available === false ? [] : [{ id: 'cpu', name: 'CPU' }]),
-    ...(capabilities?.devices ?? []),
+    ...(capabilities?.cuda_available ? (capabilities.devices ?? []) : []),
     ...(capabilities?.mps_available ? [{ id: 'mps', name: 'Apple MPS' }] : []),
   ];
 }
