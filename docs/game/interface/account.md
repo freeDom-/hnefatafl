@@ -58,17 +58,24 @@ only with a valid token; invalid/expired links offer a new request.
 optional birth date/public age; email verification and password change; appearance
 settings.
 
+**Field limits:** display names allow 80 Unicode code points and cities 100; birth
+dates are complete ISO dates from 1900-01-01 through the current UTC date. Limits
+count Unicode code points rather than UTF-16 units.
+
 **Profile publication:** all optional fields may be empty. A populated field is
 public; clearing it withdraws its value. There are no permanent sharing checkboxes.
 Previously saved private values remain private until that specific field is edited or
-reconfirmed. A display name is shown with **(@username)** when it differs from the
-username and is non-unique. Country/city appear in the detailed leaderboard. A
-complete birth date produces only an integer public age using UTC; the full date and
-birth year stay private. Unsafe control/bidirectional characters are rejected and
-length limits count Unicode code points.
+reconfirmed; a temporary **Publish saved … on save** action republishes only that
+field. A display name is shown with **(@username)** when it differs from the
+username; equal values omit the duplicate attribution. Country/city appear in the
+detailed leaderboard. A complete birth date produces only an integer public age
+using UTC; the full date and birth year stay private. Unsafe control/bidirectional
+characters are rejected and length limits count Unicode code points.
 
 **Account security:** unverified accounts can resend verification; password changes
-require the current password. Verification/reset links are single-use and only the
+require the current password and a new password of 12–256 characters with at least
+four distinct characters. A successful password change keeps the submitting session
+and signs out other sessions. Verification/reset links are single-use and only the
 newest works. The profile never displays raw tokens.
 
 **Appearance and identity:** choose a UI theme (King's Table, Iron Ash, Saga Hall,

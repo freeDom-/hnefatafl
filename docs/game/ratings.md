@@ -45,10 +45,10 @@ that result is recorded as not rated and is not retried later.
 ## Leaderboard
 
 The **Leaderboard** shows one standings list per ruleset, including provisional and
-qualified players. Columns include rank, player, rating, rated games, wins, losses
-and draws. Ordering is rating, then more rated games in that ruleset, then a stable
-account tie-breaker. Your own row is shown separately when it falls outside the
-visible page.
+qualified players. Columns are rank, player, rating and rated games; the full view
+adds country, city and age. Ordering is rating, then more rated games in that
+ruleset, then a stable account tie-breaker. Your own row is shown separately when it
+falls outside the visible page.
 
 Displayed identity uses **Display Name (@username)** when a profile display name
 differs from the username. Shared display names are not unique identifiers. Private
@@ -56,10 +56,11 @@ account data is never published.
 
 ## Rating history
 
-**My Profile** and the rating history view show your rating changes over time,
-including the result, opponent and new rating for each applied game. Corrections and
-voids can revise a displayed result; the history identifies the effective revision
-rather than hiding an official correction.
+**Statistics → Multiplayer** shows your rating changes over time, including the
+result, opponent and new rating for each applied game, plus the current rating,
+rated-game count and current/best rated win streaks. Corrections and voids can
+revise a displayed result; the history identifies the effective revision rather than
+hiding an official correction.
 
 ## Limitations
 

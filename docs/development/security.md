@@ -13,8 +13,9 @@ and incident handling are in [administration security](../administration/securit
   default 43200). Session state is server-owned and can be revoked.
 - Unsafe browser requests require the session CSRF token and an allowed `Origin`.
   Worker requests use a scoped bearer token instead.
-- Login, registration, verification, reset and public spectator routes are the only
-  public surfaces. Account creation and mail delivery are off by default.
+- Login, registration availability, verification, reset, health and public spectator
+  routes are the only public surfaces. Account creation and mail delivery are off by
+  default.
 
 ## Permissions and ownership
 
