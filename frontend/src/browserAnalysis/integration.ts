@@ -1603,8 +1603,13 @@ async function localAttempt(
   assertCurrent();
   // The worker only serves verified runtime assets and a cached shell after a
   // browser restart. Online analysis is unaffected when registration is
-  // unavailable; offline readiness degrades explicitly instead.
-  await ensureAnalysisServiceWorker();
+  // unavailable; a genuine offline start must wait for it, otherwise preparation
+  // proceeds in the background without blocking the request.
+  if (offline) {
+    await ensureAnalysisServiceWorker();
+  } else {
+    void ensureAnalysisServiceWorker();
+  }
   assertCurrent();
   const stage = (value: LocalAnalysisStage) => input.onStage?.(value);
   stage('preparing');
