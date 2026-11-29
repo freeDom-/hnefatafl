@@ -476,3 +476,68 @@ def test_actor_pool_routes_two_models_to_shared_inference_owner_and_cleans_up(tm
     assert results.games
     for game in results.games.values():
         replay(game)
+
+
+def test_classical_thread_fallback_never_runs_two_searches_at_once(monkeypatch):
+    schedule = TournamentSchedule(
+        {"rulesets": ["brandubh"], "players": [{}, {}], "games": 6, "max_plies": 2}
+    )
+    results = TournamentResults(schedule)
+    active = threading.Lock()
+
+    def choose(state, *args, **kwargs):
+        assert active.acquire(blocking=False)
+        try:
+            time.sleep(0.002)
+            return legal_moves(state)[0]
+        finally:
+            active.release()
+
+    monkeypatch.setattr(ai, "choose_move", choose)
+    _run_concurrent(
+        iter(schedule.openings(None)),
+        schedule,
+        schedule.players,
+        {"concurrent_games": 4, "search_workers": 0},
+        lambda: False,
+        lambda active: None,
+        results,
+        None,
+    )
+    assert len(results.games) == 6
+
+
+def test_actor_mcts_deadline_includes_shared_inference_wait():
+    from hnefatafl.models import PolicyValueNet
+    from hnefatafl.parallel_search import SearchPool, TournamentPhase
+
+    players = [{"algorithm": "neural", "iterations": 8, "time_limit": 0.01}] * 2
+    schedule = TournamentSchedule(
+        {"rulesets": ["brandubh"], "players": players, "games": 4, "max_plies": 1}
+    )
+    results = TournamentResults(schedule)
+
+    def evaluate(identity, states):
+        time.sleep(0.025)
+        return [ai.policy_value(state) for state in states]
+
+    with SearchPool(2, inference="parent") as pool:
+        phase = TournamentPhase(
+            models=[PolicyValueNet("brandubh", 4, 0), PolicyValueNet("brandubh", 4, 1)],
+            entries=iter(schedule.openings(None)),
+            context={"players": players, "identities": {0: 0, 1: 1}, "max_plies": 1},
+            count=4,
+            concurrency=4,
+            batch_size=4,
+            complete=lambda index, game: results.add(schedule.game(index), game),
+            progress=lambda active: None,
+            ready=lambda: None,
+            evaluate=evaluate,
+        )
+        list(pool.games("tournament", None, {}, seed=0, tournament=phase))
+    for game in results.games.values():
+        details = game["diagnostics"]["attackers"]
+        assert details["configured_simulations"] == 8
+        assert details["mean_simulations"] == 1
+        assert details["deadline_cutoffs"] == 1
+        replay(game)

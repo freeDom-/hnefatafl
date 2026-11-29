@@ -643,18 +643,27 @@ class RemoteTournaments:
                     path = Path(entry["path"]).resolve(strict=True)
                     if not path.is_relative_to(registry.root.resolve()):
                         raise ValueError("Invalid checkpoint path")
-                    with path.open("rb") as file:
-                        checksum = hashlib.file_digest(file, "sha256").hexdigest()
-                    expected = matching.get("model", {}).get("checkpoint_sha256")
-                    if expected is not None and checksum != expected:
-                        fail("The scheduled tournament model revision is unavailable.", 409)
                 except (ValueError, OSError):
                     fail("The tournament checkpoint is unavailable.", 404)
-                return FileResponse(
-                    path,
-                    media_type="application/octet-stream",
-                    headers={"X-Checkpoint-SHA256": checksum},
-                )
+                expected = matching.get("model", {}).get("checkpoint_sha256")
+            # Hashing the file must leave the renew endpoint free to extend the
+            # lease. Recheck authority before handing the file to the response.
+            try:
+                with path.open("rb") as file:
+                    checksum = hashlib.file_digest(file, "sha256").hexdigest()
+            except OSError:
+                fail("The tournament checkpoint is unavailable.", 404)
+            if expected is not None and checksum != expected:
+                fail("The scheduled tournament model revision is unavailable.", 409)
+            with self.lock, self.manager.lock:
+                record, _ = self.lease(job_id, authorization, x_lease_token, summary=True)
+                if record["remote"].get("cancel_requested"):
+                    fail("The tournament is stopping.", 409)
+            return FileResponse(
+                path,
+                media_type="application/octet-stream",
+                headers={"X-Checkpoint-SHA256": checksum},
+            )
 
         @app.post("/api/worker/tournaments/{job_id}/renew")
         def renew(

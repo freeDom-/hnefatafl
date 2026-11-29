@@ -298,10 +298,10 @@ class WorkerAPI:
                     if require_digest:
                         digest.update(chunk)
                     output.write(chunk)
-                if total == 0:
-                    raise ValueError("Checkpoint is empty")
                 if length and length.isdecimal() and total != int(length):
                     raise WorkerAPIError("The checkpoint transfer ended early")
+                if total == 0:
+                    raise ValueError("Checkpoint is empty")
                 if require_digest and digest.hexdigest() != expected:
                     raise ValueError("Tournament checkpoint failed digest validation")
             os.replace(temporary, path)
@@ -866,9 +866,7 @@ class TournamentRunner(JobRunner):
         while not self.report_stop.is_set():
             delay = interval
             try:
-                reply = self.api.request(
-                    f"/api/worker/tournaments/{self.job_id}/renew", {"lease_token": self.token}
-                )
+                reply = self._renew_request()
             except WorkerAPIError as error:
                 if not error.retryable or time.monotonic() - self.last_ack >= self.lease_seconds:
                     self.error = self.api.redact(str(error), self.token)
@@ -878,11 +876,17 @@ class TournamentRunner(JobRunner):
                 delay = min(interval, 0.5)
             else:
                 self.last_ack = time.monotonic()
-                if reply.get("cancel_requested"):
-                    self.cancel.set()
                 if reply.get("terminal"):
                     return
             self.report_stop.wait(delay)
+
+    def _renew_request(self) -> dict:
+        reply = self.api.request(
+            f"/api/worker/tournaments/{self.job_id}/renew", {"lease_token": self.token}
+        )
+        if reply.get("cancel_requested"):
+            self.cancel.set()
+        return reply
 
     def _exchange(self, operation: Callable[[], Any], *, cancellable: bool = False) -> Any:
         return self._retry(
@@ -970,6 +974,11 @@ class TournamentRunner(JobRunner):
                         started = self._start_tournament(checkpoints)
                     except InterruptedError:
                         if not self._transfer_stopped():
+                            raise
+                    except WorkerAPIError as error:
+                        # A transfer rejected just after the operator cancels
+                        # may beat the next periodic renewal to the worker.
+                        if error.status != 409 or not self._renew_request().get("cancel_requested"):
                             raise
                 if started:
                     next_report = time.monotonic()

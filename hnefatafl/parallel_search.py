@@ -1084,7 +1084,8 @@ class SearchPool:
                             break
                         for connection in joined:
                             drain(connection)
-                cancelled()
+                if tournament:
+                    cancelled()
                 flush()
                 check_alive()
                 while streamed:

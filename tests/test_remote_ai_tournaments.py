@@ -433,3 +433,36 @@ def test_worker_shutdown_drains_completed_games_before_finishing(client, tmp_pat
     assert [game["game_index"] for game in stored["result"]["games"]] == [2]
     assert stored["performance"]["active_games"] == 0
     assert stored["performance"]["pending_games"] == 3
+
+
+def test_remote_standings_rebuild_from_committed_replays_on_server_restart(client):
+    enrolled, headers = capable(client)
+    assert client.post("/api/tournaments", json=request(enrolled["id"])).status_code == 201
+    lease = claim(client, headers)
+    result = tournament(lease["config"])
+    games = spool_entries(result)
+    assert (
+        report(
+            client, headers, lease, 0, games=games[2:], execution=result["execution"]
+        ).status_code
+        == 200
+    )
+    with AuthenticatedClient(create_app(client.app.state.data_dir)) as restarted:
+        assert report(restarted, headers, lease, 1, games=games[:2]).status_code == 200
+        assert finish(restarted, headers, lease, "completed").json()["status"] == "completed"
+        saved = restarted.get(f"/api/tournaments/{lease['id']}").json()["result"]
+        assert [game["game_index"] for game in saved["games"]] == list(range(4))
+        assert saved["scores"] == result["scores"]
+        assert saved["by_ruleset"] == result["by_ruleset"]
+
+
+def test_executor_capabilities_and_offline_selection(client):
+    capable_worker, _ = capable(client)
+    store = client.app.state.store
+    record = store.get_worker(capable_worker["id"])
+    record["last_seen_epoch"] = 0
+    store.save_worker(record)
+    executors = client.get("/api/tournaments/executors?include_devices=true").json()
+    assert executors[0]["id"] == "" and "capabilities" in executors[0]
+    assert executors[1]["status"] == "offline"
+    assert client.post("/api/tournaments", json=request(capable_worker["id"])).status_code == 409

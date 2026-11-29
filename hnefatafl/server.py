@@ -2762,6 +2762,24 @@ def create_app(
                 fail("A fixed-role comparison uses exactly one battlefield.")
         elif request.games % 2:
             fail("Use an even number of games so both opponents play each side equally.")
+        if (
+            request.worker_id is None
+            and request.execution is not None
+            and any(player.config.get("model_id") for player in request.players)
+        ):
+            from .tournament_execution import selected_device
+
+            try:
+                device = selected_device(request.execution)
+                if request.execution.inference_backend == "openvino":
+                    from .inference_backends import openvino_capabilities, supports_openvino
+
+                    if not supports_openvino(openvino_capabilities(), device):
+                        fail(
+                            "The selected OpenVINO device is unavailable on the local server.", 409
+                        )
+            except (ImportError, ValueError) as exc:
+                fail(str(exc), 409)
         with job_lock, catalog_lock:
             players = []
             for provided in request.players:
@@ -2794,12 +2812,6 @@ def create_app(
                 ).model_dump()
             try:
                 if request.worker_id is None:
-                    if request.execution is not None and any(
-                        player["config"].get("model_id") for player in players
-                    ):
-                        from .tournament_execution import selected_device
-
-                        selected_device(request.execution)
                     return tournaments.launch(request.name.strip(), config)
                 worker = remote_tournaments.select(request.worker_id, config)
                 return tournaments.launch(request.name.strip(), config, worker=worker)

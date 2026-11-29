@@ -82,10 +82,12 @@ export default function TournamentExecutionFields({
   const device = value.inference_device;
   const neural = players.some(({ config }) => !!config.model_id);
   const supported = devices.some((item) => item.id === device);
+  const hasAccelerator = devices.some((item) => item.id.startsWith('GPU'));
+  const autoDevice = value.inference_backend === 'openvino' ? hasAccelerator : devices.length > 0;
   const alias =
-    (device === 'auto' && devices.length > 0) ||
+    (device === 'auto' && autoDevice) ||
     (device === 'cuda' && devices.some((item) => item.id.startsWith('cuda:'))) ||
-    (device === 'GPU' && devices.some((item) => item.id.startsWith('GPU')));
+    (device === 'GPU' && hasAccelerator);
   const deviceError =
     workers &&
     ((workerId && (!executor || executor.status === 'offline')) || (neural && !supported && !alias))
@@ -95,9 +97,7 @@ export default function TournamentExecutionFields({
     deviceInput.current?.setCustomValidity(deviceError ? t(deviceError) : '');
   }, [deviceError, t]);
   const automatic =
-    value.inference_backend === 'openvino'
-      ? (devices.find((item) => item.id.startsWith('GPU'))?.id ?? 'CPU')
-      : (capabilities?.default_device ?? 'cpu');
+    value.inference_backend === 'openvino' ? 'GPU' : (capabilities?.default_device ?? 'cpu');
   const resolved = device === 'auto' ? automatic : device;
   const accelerator = /^(cuda|GPU)/.test(resolved);
   const suspendable =
@@ -268,14 +268,14 @@ export default function TournamentExecutionFields({
                 onChange({ ...value, inference_device: event.target.value });
               }}
             >
-              {!!devices.length && <option value="auto">{t('Automatic device')}</option>}
+              {autoDevice && <option value="auto">{t('Automatic device')}</option>}
               {devices.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.id.toUpperCase()}
                   {item.name !== item.id.toUpperCase() && ` · ${item.name}`}
                 </option>
               ))}
-              {!supported && (device !== 'auto' || !devices.length) && (
+              {!supported && (device !== 'auto' || !autoDevice) && (
                 <option value={device} disabled={!!workers && !alias}>
                   {device.toUpperCase()}
                 </option>
