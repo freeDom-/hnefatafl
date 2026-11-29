@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -14,14 +15,33 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 
-def persisted_tournament(config: dict, directory: Path, executor: str) -> tuple[dict, dict]:
+def persisted_tournament(
+    config: dict, directory: Path, executor: str, profile: bool
+) -> tuple[dict, dict]:
     """Exercise the actual API, executor subprocess and SQLite using fixture data."""
     from fastapi.testclient import TestClient
 
     from hnefatafl.remote_worker import Lease, TournamentRunner, WorkerAPIError
     from hnefatafl.server import create_app
+
+    timings: dict[str, dict[str, float]] = {}
+
+    def time_method(stack, owner, method):
+        original = getattr(owner, method)
+        values = timings[method] = {"calls": 0, "seconds": 0.0}
+
+        def timed(*args, **kwargs):
+            before = time.perf_counter()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                values["calls"] += 1
+                values["seconds"] += time.perf_counter() - before
+
+        stack.enter_context(patch.object(owner, method, timed))
 
     def checked(response):
         if response.is_error:
@@ -34,7 +54,17 @@ def persisted_tournament(config: dict, directory: Path, executor: str) -> tuple[
     app.state.auth.create_account(
         "Benchmark", "bench@example.test", password, "ADMIN", bootstrap=True
     )
-    with TestClient(app) as client:
+    with ExitStack() as stack:
+        client = stack.enter_context(TestClient(app))
+        if profile:
+            from hnefatafl.remote_tournaments import RemoteTournaments
+            from hnefatafl.storage import Store
+            from hnefatafl.tournament_schedule import TournamentResults
+
+            time_method(stack, RemoteTournaments, "_validate_game")
+            time_method(stack, TournamentResults, "add")
+            time_method(stack, TournamentResults, "snapshot")
+            time_method(stack, Store, "update_tournament")
         client.headers["Origin"] = "http://testserver"
         login = checked(
             client.post("/api/auth/login", json={"identity": "Benchmark", "password": password})
@@ -169,11 +199,22 @@ def persisted_tournament(config: dict, directory: Path, executor: str) -> tuple[
                 stop.set()
         result = detail["result"]
         result["performance"] = detail.get("performance")
+        idle_reads = []
+        if profile:
+            for _ in range(30):
+                before = time.perf_counter()
+                checked(client.get("/api/tournaments"))
+                idle_reads.append(time.perf_counter() - before)
         return result, {
             "end_to_end_seconds": finished - prepared,
             "fixture_setup_seconds": prepared - started,
             "summary_api_seconds": reads,
             "remote_report_seconds": publication,
+            **(
+                {"persistence_profile": timings, "idle_summary_api_seconds": idle_reads}
+                if profile
+                else {}
+            ),
         }
 
 
@@ -218,7 +259,13 @@ def main() -> None:
     parser.add_argument(
         "--executor", choices=["in-process", "local", "remote"], default="in-process"
     )
+    parser.add_argument(
+        "--profile-persistence",
+        action="store_true",
+        help="Time publication components in the API process",
+    )
     args = parser.parse_args()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     cpu_threads = (args.execution or {}).get("cpu_threads", 2)
     torch.set_num_threads(cpu_threads)
     if torch.cuda.is_available():
@@ -315,7 +362,9 @@ def main() -> None:
             else:
                 path = Path(directory) / f"sample-{sample}"
                 path.mkdir()
-                result, persistence = persisted_tournament(config, path, args.executor)
+                result, persistence = persisted_tournament(
+                    config, path, args.executor, args.profile_persistence
+                )
             wall = time.perf_counter() - started
             performance = result.get("performance") or {}
             seconds = performance.get("elapsed_seconds", wall)
@@ -363,9 +412,7 @@ def main() -> None:
     print(
         json.dumps(
             {
-                "revision": subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], text=True
-                ).strip(),
+                "revision": revision,
                 "workload": args.workload,
                 "executor": args.executor,
                 "config": config,
