@@ -53,8 +53,12 @@ the season boundary, whichever comes first.
   eligibility bypass.
 - One active league game per account across all rulesets.
 - AI opponents and player-tournament games never enter league standings.
-- Pairing is limited to **three league matches per unordered opponent pair per UTC
-  day**; a later void/correction does not reopen the limit.
+- Pairing is limited to **three league matches per unordered opponent pair and
+  ruleset per UTC day**. The quota is independent for each supported ruleset, so
+  reaching it in one does not prevent pairing in another. A later void or
+  correction does not reopen the limit.
+- The separate **one active league game per account** restriction applies across
+  all rulesets and is not relaxed by the per-ruleset opponent quota.
 - The acceptable rating difference starts at **200 Elo** and widens by **100 every
   full minute**, to a maximum of **600**.
 - Side assignment balances each account's committed attacker-minus-defender count for

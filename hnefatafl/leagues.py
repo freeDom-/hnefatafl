@@ -593,10 +593,19 @@ class Leagues:
                         window_at = min(window_at or ready, ready)
                 continue
             pair = sorted((first["account_id"], second["account_id"]))
+            # Quota provenance is the authoritative League row, not the online
+            # game. Count each unordered pair independently per ruleset and UTC
+            # day; voids and corrections retain the consumed commitment.
             if c.execute(
                 """SELECT 1 FROM league_games WHERE first_account=? AND second_account=?
-                AND paired_at>=? AND paired_at<? LIMIT 1 OFFSET ?""",
-                (*pair, day, day + 86400 * 1000000, policy.PAIR_DAILY_LIMIT - 1),
+                AND ruleset=? AND paired_at>=? AND paired_at<? LIMIT 1 OFFSET ?""",
+                (
+                    *pair,
+                    first["ruleset"],
+                    day,
+                    day + 86400 * 1000000,
+                    policy.PAIR_DAILY_LIMIT - 1,
+                ),
             ).fetchone():
                 continue
             self._seat(c, first, second, now)
