@@ -122,12 +122,13 @@ class TournamentManager:
             for key, value in tournament.items()
             if key not in {"pid", "remote"} and not (summary and key == "result")
         }
-        progress = tournament["progress"]
-        counters = {"completed_games", "total_games"}
-        result["progress"] = {key: value for key, value in progress.items() if key in counters}
-        performance = {key: value for key, value in progress.items() if key not in counters}
-        if performance:
-            result["performance"] = performance
+        progress = tournament.get("progress")
+        if isinstance(progress, dict):
+            counters = {"completed_games", "total_games"}
+            result["progress"] = {key: value for key, value in progress.items() if key in counters}
+            performance = {key: value for key, value in progress.items() if key not in counters}
+            if performance:
+                result["performance"] = performance
         if summary:
             result["summary"] = True
         if remote := tournament.get("remote"):
