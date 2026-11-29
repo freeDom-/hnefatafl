@@ -185,12 +185,13 @@ configurations start with the defaults in this table.
 | `mode` | `auto` | `auto`, `sequential`, `batched` | Select the executor's scheduling strategy |
 | `concurrent_games` | 8 | 1–64 | Upper bound on admitted games |
 | `inference_batch_size` | 16 | 1–64 | Upper bound on compatible positions per forward pass |
-| `cpu_threads` | 2 | 1–64 | CPU budget shared by inference threads and classical search processes |
-| `search_workers` | 2 | 0–32 | Maximum spawned processes for classical searches. Zero disables them |
+| `cpu_threads` | 2 | 1–64 | CPU budget for search processes and inference. Local PyTorch inference uses one thread inside each actor |
+| `search_workers` | 2 | 0–32 | Spawned search process limit. Batched execution can use actors for neural MCTS and policy-only comparisons. Zero keeps searches in the executor process |
 | `inference_backend` | `pytorch` | `pytorch`, `openvino` | Backend for model-backed opponents. Precision is FP32 |
 | `inference_device` | `cpu` | PyTorch `cpu`, `cuda`, `cuda:N`, `mps`, `auto`. OpenVINO `CPU`, `GPU`, `GPU.N`, `auto` | Select hardware on the executor. OpenVINO `auto` requests its default GPU |
 | `inference_cache_mode` | `off` | `off`, `exact` | Reuse identical encoded positions within the same inference session. The executor bounds the cache across model sessions |
 
 The effective game and batch limits depend on the available work, CPU allocation
-and selected execution strategy. For simultaneous training and comparisons, see
+and selected execution strategy. Actor-local inference bounds the cache across both
+models and processes. For simultaneous training and comparisons, see
 [tournament performance](performance.md#ai-testing-throughput).

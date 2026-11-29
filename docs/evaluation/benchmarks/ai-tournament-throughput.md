@@ -1,7 +1,8 @@
 # AI Testing tournament throughput
 
 [Benchmark methodology](../methodology.md) · [AI comparison tournaments](../ai-tournaments.md) ·
-[Raw CPU runs](evidence/ai-tournament-throughput-cpu.json.gz)
+[Original CPU runs](evidence/ai-tournament-throughput-cpu.json.gz) ·
+[PR 133 review CPU runs](evidence/ai-tournament-pr133-review-cpu.json.gz)
 
 ## Workload and environment
 
@@ -85,6 +86,123 @@ concurrency above those values still need target-hardware measurements. The
 short, synthetic checkpoints are appropriate for reproducing system throughput.
 Playing strength and fixed-time comparisons require separate workloads.
 
+## Different-checkpoint MCTS after PR 133 review
+
+The review follow-up used an AMD EPYC 9V74 host with a two-CPU cgroup quota,
+an 8 GiB memory limit and CPU PyTorch 2.14.1. CUDA and MPS were unavailable.
+The primary Brandubh workload scheduled 32 games with paired openings, seed 31,
+an 80-decision cap and identical 15-second per-search ceilings. Both networks
+used 32 channels and two residual blocks with different seeded weights. The two
+seats used 64 and 128 simulations. Each strategy played 741 agent decisions,
+completed 68,224 simulations and produced the same replay hash and 30 rule-finished
+games. Two games reached the cap. The cache was disabled and inference was FP32.
+
+A separate short profile of the reviewed cooperative path used eight games,
+24 decisions per game, and the same networks and search ceilings. Cumulative
+profile time included 4.38 s in model forward, 1.95 s in MCTS traversal and
+0.38 s encoding input planes. Across the whole profile, 0.94 s went to legal move
+generation, 0.90 s to applying moves and 0.37 s to state construction. Tensor
+masking, gather, softmax and conversion to lists together took about 0.10 s. The
+call stacks overlap. The profile
+included warm-up and imports. The in-process scheduler has no cross-process leaf
+traffic. The measurements supported trying actor-local inference since the CPU
+spent substantial time in both model forwards and game-tree work.
+
+The table includes per-run checkpoint setup and actor startup. The warmed search
+column begins after that setup. Medians summarize three repeats for the primary
+comparisons and two repeats for the 8-slot and 32-slot variants.
+
+| Strategy | Games / batch limit / actors | Wall s (median) | Wall s (range) | Warmed search s | Speedup over historical sequential | Mean batch by model |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Historical sequential, `c04cf0b` | 1 / 1 / 0 | 37.33 | 37.12–37.53 | — | 1.00× | — |
+| Reviewed PR sequential, `b1e7499` | 1 / 1 / 0 | 39.69 | 39.09–39.70 | 39.68 | 0.94× | — |
+| Reviewed PR cooperative, `b1e7499` | 16 / 16 / 0 | 23.86 | 23.83–24.08 | 23.85 | 1.56× | 4.65 overall |
+| Reviewed PR cooperative, `b1e7499` | 32 / 32 / 0 | 22.26 | 20.73–22.60 | 22.25 | 1.68× | 5.33 overall |
+| Updated cooperative | 16 / 16 / 0 | 22.49 | 22.32–23.58 | 22.48 | 1.66× | 3.72 / 5.33 |
+| One actor | 16 / 16 / 1 | 23.34 | 22.98–23.34 | 22.24 | 1.60× | 3.72 / 5.33 |
+| Two actors | 8 / 8 / 2 | 18.85 | 17.67–20.03 | 17.73 | 1.98× | 1.76 / 2.29 in the first run |
+| Two actors | 16 / 16 / 2 | 17.34 | 16.89–17.57 | 16.32 | 2.15× | 2.61 / 3.40 |
+| Two actors | 32 / 32 / 2 | 14.27 | 14.26–14.28 | 13.24 | 2.62× | 4.29 / 4.34 |
+
+Two actors were 1.38× faster than the reviewed cooperative path at equal 16-slot
+limits and 1.56× faster at equal 32-slot limits. Doubling the actor game slots
+improved each model's batch occupancy. The 32-slot case processed about 8,074 games/hour including
+setup. It completed about 5,151 simulations and 5,195 neural positions per second
+after setup. Mean batches remained below the configured maximum because requests
+were divided by checkpoint, and games ended at different times. One actor kept
+the same work and batch shape as the updated cooperative path and paid the
+startup cost of a process. This is one reason Automatic keeps its conservative
+CPU policy. The 32-slot case recorded 197 MiB parent peak RSS and 208 MiB maximum
+child peak RSS. Child RSS is a per-process maximum. The run averaged 1.73 CPU
+cores including startup, compared with 1.94 for the updated cooperative run.
+The actor metrics recorded about 14 s of inference CPU time and 4 s of traversal
+CPU time across both processes. Timed coordinator receives took about 5 ms.
+Actor-local inference sends no leaf requests through those pipes.
+
+The secondary cases used up to 16 game slots and a maximum batch of 16. Each
+row compares the updated cooperative scheduler with two local CPU actors and
+reports the median of two runs including setup. All pairs matched their replay
+hashes, simulation counts and unfinished counts.
+
+| Workload | Games | Simulations by seat | Cooperative s | Actors s | Speedup | Unfinished |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Brandubh, one checkpoint | 16 | 64 / 128 | 13.39 | 10.18 | 1.32× | 7 |
+| Brandubh, four checkpoints, 32 and 48 channels | 36 | 64 / 128 | 27.45 | 17.81 | 1.54× | 9 |
+| Tablut, two checkpoints | 32 | 128 / 256 | 43.97 | 26.11 | 1.68× | 0 |
+| Copenhagen, two checkpoints | 8 | 64 / 64 | 10.29 | 6.13 | 1.68× | 8 |
+
+Copenhagen measures an identical 24-decision prefix for each game. This subset
+uses two available CPUs and synthetic checkpoints. It leaves 64 concurrent games,
+larger CPU budgets, 512 simulations and sustained trained-model comparisons for
+target hardware. The raw runs preserve exact revisions, fingerprints, batch
+counts, per-model occupancy, setup and resource measurements.
+
+The two-CPU OpenVINO trial kept inference in the parent and assigned one CPU to
+search. The eight-game, two-checkpoint Brandubh case took 6.89 s with zero actors
+and 7.84 s with one actor, including setup. Warmed search took 5.86 s and 5.90 s
+respectively. Both paths averaged 3.67 positions per forward and matched all
+replays, including two truncations. Starting an actor added about one second in
+this case. The CPU-only result leaves accelerator throughput open.
+
+In the 16-game neural MCTS versus Jarl fixture with 64 simulations, Jarl depth
+two and a 32-decision cap, running one classical search process took 2.66 s
+versus 3.28 s with zero processes. Both configurations finished all games with
+identical replays, decision counts and simulation counts.
+
+## Persisted local and remote execution
+
+The persisted benchmark uses the application API, authenticated fixture accounts,
+the executor subprocess, authoritative replay validation on the remote path, and
+the real SQLite store. The test transport calls FastAPI in-process. It excludes
+network latency and TLS transfer overhead. The start-to-saved interval includes
+executor startup, checkpoint transfer, search and durable publication. Fixture
+account and model registration are timed separately. The summary endpoint is
+polled about every 50 ms. Each row reports the median of two runs.
+
+| Workload and path | Reviewed start-to-saved s | Updated start-to-saved s | Updated search s |
+| --- | ---: | ---: | ---: |
+| 600-game four-seat Jarl series, local | 6.73 | 7.02 | 6.63 |
+| 600-game four-seat Jarl series, remote | 10.10 | 9.90 | 6.45 |
+| 32-game different-checkpoint MCTS, local CPU actors | — | 20.97 | 17.62 |
+| 32-game different-checkpoint MCTS, remote CPU actors | — | 22.02 | 18.74 |
+
+The classical rows used depth one and a 16-decision cap. Each run replayed 7,455
+decisions with 244 capped games. The neural rows used the primary 64/128-simulation
+workload at 16 game slots and two actors. Their saved replays matched the in-process
+benchmark, including its two capped games. The classical results show a modest
+publication change, with whole-run times close across samples. The reviewed remote
+runs spent 3.95–4.23 s in report calls. Updated remote runs spent 3.64–3.74 s.
+Summary API p95 in the updated remote runs was 53–54 ms under that polling load.
+
+An instrumented 600-game repeat separated publication costs. Incremental
+aggregation reduced standings updates from 22,800 to 600 per run. The timed
+aggregation fell from 0.24 s to 0.01–0.02 s. The server still validated 600 replays
+per run and spent 0.45–0.52 s on that work. SQLite updates and their JSON encoding
+took about 1.6–1.7 s per run. During the updated run, summary p95 was 56–59 ms
+under publication and 9–10 ms after the series ended. This measures the API's
+combined contention and processing, with authentication and transport overhead
+included. Whole-run time was similar in the instrumented comparison.
+
 ## Reproduce
 
 From the project root with the locked training dependencies, use the repository
@@ -109,6 +227,23 @@ For the OpenVINO CPU rows, use eight games and
 Jarl depth-three rows, use `--workload jarl --depth 3 --games 8`. The raw evidence
 contains the remaining configurations and runtime fingerprints.
 
+For the different-checkpoint review workload, run these settings from the feature
+checkout with the same isolated directories and thread limits. Repeat with
+32 game slots and a 32-position batch once the 16-slot comparison is stable.
+Use `--checkpoints PATH_A PATH_B` to supply compatible trained models kept outside
+the repository. `--executor local` or `--executor remote` adds the API and persistence.
+With `--executor remote --profile-persistence`, the API process also measures replay
+validation, aggregation, snapshot construction and SQLite update time.
+
+```sh
+for workers in 0 1 2; do
+  flock /run/lock/hnefatafl-tests.lock .venv/bin/python -m scripts.benchmark_ai_tournaments \
+    --workload different --games 32 --plies 80 --simulations 64 128 --channels 32 --blocks 2 \
+    --execution "{\"mode\":\"batched\",\"concurrent_games\":16,\"inference_batch_size\":16,\"search_workers\":$workers}" \
+    > "/tmp/tafl-different-w$workers.json"
+done
+```
+
 ## Accelerator acceptance
 
 Use the same backend/device and identical budgets in both modes. The example
@@ -119,17 +254,21 @@ MPS set `backend=pytorch` and `device=mps`. Confirm availability first with
 ```sh
 backend=pytorch
 device=cuda
-for mode in sequential batched; do
+for configuration in sequential:0 batched:0 batched:2; do
+  mode=${configuration%:*}
+  workers=${configuration#*:}
   flock /run/lock/hnefatafl-tests.lock .venv/bin/python -m scripts.benchmark_ai_tournaments \
-    --workload same --ruleset brandubh --games 32 --plies 160 \
-    --simulations 64 128 --channels 32 --blocks 2 \
-    --execution "{\"mode\":\"$mode\",\"inference_backend\":\"$backend\",\"inference_device\":\"$device\",\"concurrent_games\":16,\"inference_batch_size\":32}" \
-    > "/tmp/tafl-$backend-$device-$mode.json"
+    --workload different --ruleset brandubh --games 64 --plies 160 \
+    --simulations 128 256 --channels 32 --blocks 2 \
+    --execution "{\"mode\":\"$mode\",\"inference_backend\":\"$backend\",\"inference_device\":\"$device\",\"concurrent_games\":32,\"inference_batch_size\":32,\"cpu_threads\":3,\"search_workers\":$workers}" \
+    > "/tmp/tafl-$backend-$device-$mode-w$workers.json"
 done
 ```
 
-Repeat with different models, a neural/Jarl pair and Tablut/Copenhagen where
-practical. Compare completed simulations and depths, outcome counts, replay
-legality, shape/numerical differences, peak GPU memory and cancellation under
-load. CUDA, GPU OpenVINO and MPS acceptance remain open in the
+Repeat with a single checkpoint, four distinct checkpoints, a neural/Jarl pair
+and Tablut or Copenhagen where practical. Scale game slots and actor count
+independently, leaving a CPU budget for the inference owner. Compare completed
+work, outcome counts, replay legality, per-model occupancy and cancellation under
+load. Record device utilization, idle intervals and peak memory with the target
+hardware's profiling tools. CUDA, GPU OpenVINO and MPS acceptance remain open in the
 [roadmap](../../development/roadmap/batched-ai-tournaments.md).

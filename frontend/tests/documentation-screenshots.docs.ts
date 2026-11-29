@@ -501,12 +501,13 @@ test('workshop documentation screenshots use synthetic training records', async 
     neural_evaluations_per_second: 412,
     execution: {
       mode: 'batched',
+      strategy: 'parallel_games',
       concurrent_games: 2,
       inference_batch_size: 2,
       cpu_threads: 2,
       search_workers: 1,
       inference_backend: 'pytorch',
-      inference_device: 'cuda:0',
+      inference_device: 'cpu',
       precision: 'float32',
       inference_cache_mode: 'off',
       shared_time_limits: true,
@@ -515,7 +516,22 @@ test('workshop documentation screenshots use synthetic training records', async 
   await page.route('**/api/tournaments**', (route) => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api/, '');
     if (path === '/tournaments') return route.fulfill({ json: [tournament] });
-    if (path === '/tournaments/executors') return route.fulfill({ json: [] });
+    if (path === '/tournaments/executors') {
+      return route.fulfill({
+        json: [
+          {
+            id: '',
+            name: 'Local server',
+            status: 'online',
+            capabilities: {
+              inference_backends: ['pytorch'],
+              cpu_available: true,
+              default_device: 'cpu',
+            },
+          },
+        ],
+      });
+    }
     return route.fulfill({ json: tournament });
   });
 

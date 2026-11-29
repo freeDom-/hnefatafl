@@ -32,10 +32,22 @@ device kernels can change floating-point policy/value output and move selection.
 Compare effective settings with the results and retain separate evidence for each
 numerical path.
 
-A per-move wall-clock deadline continues while a search is waiting for inference.
-Concurrent games compete for resources, so even identical time limits can complete
-different amounts of work. Use sequential runs on the same isolated executor for
-strict timing comparisons. See [throughput measurements](benchmarks/ai-tournament-throughput.md).
+Total move decision time covers the interval from presenting a position to
+receiving its selected move. Work sent to the classical CPU pool includes dispatch,
+queue and return time in that measurement. Its configured search deadline starts
+when the worker begins searching. For neural MCTS, the deadline starts when the
+active search begins and continues through inference waits, transport and periods
+when other search trees advance. The existing interaction between that deadline and
+the simulation or depth limit is unchanged.
+
+CPU traversal time measures time spent computing in the search processes. A parent
+inference queue measurement starts when the request is received and ends when its
+model batch is dispatched. IPC measurements cover serialization and pipe transfers
+at the parent. These components can overlap across games. Use completed visits and
+depths to measure search work, with deadline cutoffs and immediate wins reported
+separately. Concurrent fixed-time searches share resources. Use sequential runs on
+the same isolated executor for strict timing comparisons. See
+[throughput measurements](benchmarks/ai-tournament-throughput.md).
 
 ## Results
 

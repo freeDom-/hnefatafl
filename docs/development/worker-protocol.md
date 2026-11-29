@@ -46,21 +46,31 @@ or is rejected. Server cleanup does not remove worker-local files. See
 
 ## AI Testing
 
-A protocol-1 worker advertises `ai_tournaments: true` to accept `kind: tournament`
-from the existing claim endpoint. The server checks the selected worker's protocol,
-version, device, backend and cache support. The version override cannot grant a
-missing execution capability. Older workers continue to claim compatible training.
+A protocol-1 worker advertises `ai_tournaments: true` and
+`ai_tournament_protocol: 2` to accept `kind: tournament` from the claim endpoint.
+The server checks the worker's version, tournament protocol, device, backend and
+cache support. Version overrides still require those capabilities. Older workers
+can claim compatible training work.
 
 The server drains existing jobs before claiming a compatible series and reserves
 the worker for that series until its lease ends. The claim carries a portable
 execution configuration and resolved search parameters. The worker downloads
 assigned model files with the lease token and checks the SHA-256 response header.
-The child loads these checkpoints through the validated tensor-only loader.
+The child loads checkpoints through the validated tensor-only loader. A separate
+lease renewal runs during transfer, verification, initialization, execution and
+final publication. It also carries cancellation, and leaves the report sequence
+and acknowledged spool offset untouched.
 
-Reports have monotonic sequence numbers and include bounded game deltas and the
-effective execution configuration. A repeated sequence can be acknowledged after
-a lost response. The server validates replays and owns game indices, counters and
-scores. Completion requires all scheduled indices. Cancellation is acknowledged
-after the child stops, and a revoked or expired lease cannot publish. A worker
-restart can flush its retained results before ending the interrupted series. See
-[AI Testing authority](ai-testing.md) and the [worker API](api/README.md#worker-api).
+The worker persists each bounded report, its sequence and its end offset before
+sending it. It advances the acknowledged offset after the server acknowledges
+that report. On retry or restart it resends the pending payload exactly. The server
+commits a payload digest with the result delta and acknowledges an identical retry.
+A conflicting payload or a stale sequence returns a conflict.
+
+The server validates moves and derives turn counts and outcomes from legal replays. It checks
+worker-reported search and inference diagnostics against typed limits, replay
+counters and requested configuration. Replay validation establishes legality and
+the outcome. Search work and hardware use remain worker-reported measurements.
+Completion requires every scheduled index. A graceful worker shutdown drains retained
+results before sending the terminal status. Revoked or expired leases lose write
+authority. See [AI Testing authority](ai-testing.md) and the [worker API](api/README.md#worker-api).

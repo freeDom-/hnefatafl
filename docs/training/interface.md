@@ -127,15 +127,18 @@ It never enters player Elo, leagues or statistics.
 
 Open **Advanced execution settings** in either setup dialog to choose the execution
 mode, game and inference limits, backend, device and cache. Choose the local server
-or an enrolled compatible worker in the same panel. Imported settings remain
-editable and the executor is chosen for each run. See
+or an enrolled compatible worker in the same panel. The device menu uses the
+executor's reported capabilities, including indexed GPUs. Automatic execution
+chooses a scheduling strategy. Automatic device selection follows the chosen
+backend's device policy. Imported settings remain editable and the executor is
+chosen for each run. See
 [AI Testing execution parameters](parameters.md#ai-testing-execution).
 
 ![AI Testing execution controls in the fixed-role setup](../assets/training/training-ai-execution.jpg)
 
 A running series shows saved, active and pending games, with unfinished or failed
 games reported separately. The detail panel shows elapsed time, estimated remaining
-time, throughput and the effective limits and device when available.
+time, throughput, and the effective strategy, limits and device when available.
 
 ![AI testing results](../assets/training/training-ai-testing.jpg)
 

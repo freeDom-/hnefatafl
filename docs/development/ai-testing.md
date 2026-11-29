@@ -23,18 +23,25 @@ order are independent. A freed slot immediately takes the next scheduled game.
 
 ## Search and inference
 
-Neural MCTS and policy-only games can suspend at inference leaves and run on the same
-cooperative scheduler used by training evaluation. Other combinations retain their
-agent's synchronous search. Their game threads submit one dependent neural request at
-a time to a single inference owner. The oldest waiting request selects the model,
-compatible requests fill the remaining batch, and a short collection window flushes
-partial batches. Classical games and moves can run in a bounded spawned CPU pool,
-so a classical search in a mixed comparison leaves the inference owner available.
+Neural MCTS and policy-only games can suspend at inference leaves. With zero search
+workers they use the training evaluation scheduler in the executor. Explicit Batched
+execution with positive search workers can use training's persistent `SearchPool`
+actors when every seat can suspend. Each actor holds multiple independent game
+contexts. The parent allocates the initial capacity across actors and hands the
+next scheduled opening to an actor as soon as it reports a completed game.
 
-Training search actors use phase-specific model snapshots and search slices. AI
-Testing uses the shared leaf scheduler in its executor and sends whole classical
-games or turns to CPU processes. This keeps mixed wrappers on their existing
-search implementations and avoids serializing GPU leaves between processes.
+CPU PyTorch actors receive immutable weight snapshots and evaluate their own leaves
+with one math thread per process. The exact cache budget is divided across their
+models and processes. With CUDA, OpenVINO or MPS, the executor owns the models and
+sessions. The same pool collects bounded requests across actors, dispatches separate
+model batches and returns results by request token. A bounded merge window lets
+busy actors contribute, and a full batch can dispatch immediately.
+
+Mixed games and synchronous wrappers, including neural alpha-beta, use the existing
+game loop. Game threads submit one dependent neural request at a time to the
+inference owner, which starts with the oldest waiting model. A bounded process pool
+handles classical games or moves where capacity permits. Without that pool, one
+classical move at a time runs on the game threads.
 
 The inference owner loads a validated checkpoint once per model revision, reuses the
 training forward path, and bounds the optional exact cache across models. Each
@@ -42,8 +49,10 @@ session keeps its checkpoint, network shape, ruleset encoding, backend, device a
 FP32 precision together. The shared inference path applies the existing legal policy
 mask. CUDA and OpenVINO graphs stay in the executor process. Search limits, fallback
 rules and move selection come from the regular agents. The executor plans CPU
-processes and inference threads within the requested budget and the visible host
-affinity/quota when available.
+processes and inference threads within the requested budget and visible host
+affinity and quota. Saved progress exposes the effective strategy, worker and game
+limits, and per-model forward counts and batch occupancy. Accelerator actor
+execution is opt-in pending the [hardware acceptance gates](roadmap/batched-ai-tournaments.md).
 
 ## Local and remote lifecycle
 
@@ -55,14 +64,18 @@ capability gating, transfers and acknowledgements.
 
 The executor publishes bounded, aggregated progress. Saved results retain requested
 and effective execution settings and the search configuration for both seats. The
-publisher commits each game index once and aggregates only committed records. The
+publisher commits each game index once. The remote server validates replay deltas
+before merging their standings into the active tournament's aggregate. It can
+rebuild that aggregate from the durable snapshot after restart. The
 match log is sorted by scheduled index and replay links address that index even if
 earlier games are still running. A historical replay without game indices uses its
 recorded list position. Remote publication validates the scheduled opening and
 replays submitted moves on the authoritative engine before scoring the result.
 
-Cancellation stops admission and discards incomplete games. An executor failure
-ends the series and preserves results already published. A hard kill or expired lease
+Cancellation stops admission, interrupts incomplete searches and drains successful
+results before publication. The executor owns graceful shutdown and reaps its actors.
+A process-group kill bounds forced termination. A healthy remote lease lets the
+worker drain completed spool entries during shutdown. A hard kill or expired lease
 can lose buffered updates. A move-cap truncation is recorded separately from failure,
 cancellation and a rule draw. A completed series requires a result for every scheduled
 game. Terminal series remain readable after model deletion. An active series protects

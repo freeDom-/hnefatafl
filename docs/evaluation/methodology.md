@@ -20,6 +20,13 @@ State the phase (self-play, evaluation, optimization, inference-only), device,
 backend, precision, ruleset, model architecture/weights, search budget, game/ply
 caps, concurrency and batch size. CPU and GPU numbers use separate tables.
 
+For AI Testing, distinguish in-process search time from the time through durable
+local or remote publication. Record model and actor setup separately and include it
+in end-to-end wall time. Report requested and effective workers and concurrency,
+per-model batch occupancy, completed decisions and fixed-work replay comparisons.
+Label API timings with the transport used and record how frequently reads ran.
+See [AI Testing timing](ai-tournaments.md#fairness-requirements).
+
 ## Fair comparisons
 
 1. Use the same source revision, model and ruleset unless the change is the subject.

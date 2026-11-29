@@ -15,9 +15,33 @@ search settings, authority and recoverability for local and remote comparisons.
 | Local and remote persistence | Implemented | Scoped worker claims, exclusive slots, validated models and replays, cancellation and stale-report rejection |
 | Configuration, monitoring and documentation | Implemented | Portable requested settings, visible effective settings, EN/DE controls and current screenshots |
 | Measure CPU throughput | Measured | Repeat the same workloads and inspect simulations, depths, unfinished counts and legal moves |
-| Functional regressions | In validation | Backend/frontend checks, real training and browser flows on the feature branch |
+| Functional regressions | CPU and browser validation | Backend regressions, real training updates and browser flows on the feature branch |
 | Accelerator throughput and resource acceptance | Outstanding | Measure CUDA and Intel OpenVINO GPU, and MPS when available, on compatible executor hardware |
 | Operational acceptance | Outstanding | Verify sustained accelerator memory, cancellation under load, coexistence with training and fixed-time methodology |
+
+## PR 133 review
+
+| Finding | Resolution | Remaining acceptance |
+| --- | --- | --- |
+| F01 Report retry | Persisted payload and spool offsets with digest checks and restart regression coverage | — |
+| F02 Completion on shutdown | Drains completed futures, actor messages and remote spool entries | Sustained cancellation on accelerator hardware |
+| F03 Initialization leases | Independent renewal during startup, transfer and shutdown | Verify long transfers on a deployed worker with the operator's network |
+| F04 Timing | Documented dispatch, thinking and inference waits with preserved search ceilings | Fixed-time strength requires separate comparison |
+| F05 CPU accounting | One math thread per local actor and bounded classical searching without a process pool | Larger hardware budgets and concurrent accelerator training |
+| F06 Hardware selection | Capability-aware options, strategy preview and effective settings | Verify device discovery on CUDA, Intel GPU and Apple MPS hosts |
+| F07 Collapsed invalid fields | Both dialogs reveal and focus the invalid field in desktop and mobile keyboard tests | — |
+| F08 Publication | Measured the persisted paths and incrementally aggregates validated replay deltas | Profile sustained published workloads on the target deployment |
+| F09 Remote diagnostics | Typed measurements and replay-derived decision counts | Keep measurements identified as worker-reported |
+| F10 Different-model MCTS | Shared search actors with local PyTorch or parent-owned inference. The 32-game CPU fixture exceeded the 1.5× target with matching work | Repeat at higher CPU budgets and on CUDA, OpenVINO GPU and MPS |
+
+Different-checkpoint CPU acceptance requires repeated 32-game or larger paired
+series, identical seeds and budgets, and no systematic loss of completed work or
+increase in unfinished games. Compare end-to-end wall time with both the reviewed
+cooperative path and historical sequential execution. The initial CPU target is
+at least 1.5× sequential throughput on a representative workload. Accelerator
+acceptance requires per-model batch occupancy, device memory, cancellation and
+throughput measurements for cooperative and shared-inference actors. See the
+[tournament benchmark evidence](../../evaluation/benchmarks/ai-tournament-throughput.md).
 
 The production rules engine and training inference implementation remain shared.
 Synchronous neural alpha-beta uses the same batched inference function through a

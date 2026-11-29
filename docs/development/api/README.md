@@ -212,7 +212,7 @@ are non-cacheable. See [online authority](../online-authority.md).
 | GET | `/api/models/{model_id}/export` | Export model |
 | GET | `/api/models/{model_id}/usage` | References/usage |
 | GET | `/api/tournaments` | List AI comparison series |
-| GET | `/api/tournaments/executors` | List enrolled AI Testing executors by ID and name |
+| GET | `/api/tournaments/executors` | List compatible workers by ID and name. `include_devices=true` also includes availability and device capabilities for workers and the local server |
 | POST | `/api/tournaments` | Create AI comparison |
 | GET | `/api/tournaments/{tournament_id}` | AI comparison detail |
 | DELETE | `/api/tournaments/{tournament_id}` | Delete AI comparison |
@@ -245,6 +245,7 @@ URLs. See the [AI Testing contract](../ai-testing.md) for lifecycle details.
 | POST | `/api/worker/jobs/{job_id}/finish` | Idempotent completion acknowledgement |
 | GET | `/api/worker/jobs/{job_id}/resume` | Resume artifact access |
 | GET | `/api/worker/tournaments/{job_id}/models/{model_id}` | Download an assigned model with SHA-256 |
+| POST | `/api/worker/tournaments/{job_id}/renew` | Extend the lease and receive cancellation independently of reports |
 | POST | `/api/worker/tournaments/{job_id}/report` | Publish sequenced replay deltas and effective execution |
 | POST | `/api/worker/tournaments/{job_id}/finish` | Acknowledge terminal tournament status |
 

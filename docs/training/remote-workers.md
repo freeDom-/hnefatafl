@@ -83,5 +83,7 @@ artifact validation.
 
 Select an enrolled compatible worker in the comparison's advanced settings. The
 worker finishes existing jobs before running the series and handles the whole
-comparison locally to that worker. Saved results show its effective execution settings.
+comparison on that worker. The device menu reflects the worker's reported hardware.
+Update the worker if it lacks the current AI Testing capability. Saved results show
+its effective execution settings.
 See [AI Testing](interface.md#ai-testing) and [remote troubleshooting](troubleshooting.md#remote-workers).

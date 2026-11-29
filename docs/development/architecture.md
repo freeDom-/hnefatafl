@@ -32,8 +32,8 @@ authoritative engine serves local play, online games, analysis, training and rep
 - **Training:** jobs execute in an isolated process; workers claim work with leases
   and upload full checkpoints/models. The server never trusts worker paths or
   unvalidated artifacts.
-- **AI Testing:** one tournament executor owns scheduling, game state and batch
-  inference. The server owns result persistence and validates remote replays. AI
+- **AI Testing:** one tournament executor owns scheduling and can delegate search
+  to the same actors used by training. The server owns result persistence and validates remote replays. AI
   comparisons use their own records and permissions.
 - **Analysis:** server and browser execution use the same serialized positions and
   engine/search semantics. Deployment policy chooses execution and fallback.
