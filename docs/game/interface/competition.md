@@ -68,14 +68,14 @@ Valor**; a selected tournament uses its own URL.
 
 **Main functionality:** open/upcoming tournaments, registration, entrants and seeds,
 round advancement, winners/losers bracket, match links, results and an accessible
-list alternative. Creators see start/reschedule actions when eligible; administrators
-also see moderation controls.
+list alternative.
 
 **Controls and restrictions:** tournament legs are unrated. Registration, planned
 start, seeding and round advancement follow the [tournament policy](../tournaments.md);
 the page shows waiting, automatic-start-pending, missed-start and manual-start
-states and exposes start/reschedule only to eligible creators. Administrator
-moderation is separate. Settlement and corrections are audited.
+states. Start and reschedule controls appear for eligible creators or administrators
+when the tournament state allows; moderation is administrator-only. Settlement and
+corrections are audited.
 Themes: [Kings Table](../../assets/game/kings-table-player-tournaments.webp) ·
 [Saga Hall](../../assets/game/saga-hall-player-tournaments.webp) ·
 [Classic Table](../../assets/game/classic-table-player-tournaments.webp).
