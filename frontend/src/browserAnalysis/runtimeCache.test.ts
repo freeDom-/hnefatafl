@@ -3,15 +3,21 @@ import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runt
 import { sha256Hex } from './storage';
 
 class FakeCache implements CacheLike {
-  entries = new Map<string, Response>();
+  entries = new Map<string, { bytes: Uint8Array; headers: Headers }>();
   private key(value: string) {
     return new URL(value, 'http://localhost').href;
   }
   async match(request: string) {
-    return this.entries.get(this.key(request))?.clone();
+    const entry = this.entries.get(this.key(request));
+    return entry ? new Response(entry.bytes, { headers: entry.headers }) : undefined;
   }
   async put(request: string, response: Response) {
-    this.entries.set(this.key(request), response.clone());
+    // Snapshot the body the way the real Cache API does; some Response
+    // implementations do not preserve a body across repeated clones.
+    this.entries.set(this.key(request), {
+      bytes: new Uint8Array(await response.arrayBuffer()),
+      headers: response.headers,
+    });
   }
   async delete(request: string) {
     return this.entries.delete(this.key(request));
