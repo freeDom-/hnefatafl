@@ -264,8 +264,8 @@ Schema 13 includes configurable online clocks alongside the
 snapshots without reinterpreting local histories.
 Admission defaults off; timeout losses default on and explicit operator pauses
 remain available. Review the
-[schema-13 recovery boundary](../administration/online-operations.md#recovery) before an
-upgrade or rollback, and pause the timeout gate before maintenance.
+[recovery boundary](../administration/online-operations.md#recovery) before an upgrade or
+rollback, and pause the timeout gate before maintenance.
 
 Registration remains off unless explicitly enabled with valid mail configuration.
 See [SMTP setup and account operations](../administration/user-management.md#enable-registration-and-mail).
@@ -384,22 +384,14 @@ execution. An explicit mode always wins, and the legacy flag cannot re-enable
 delivery under `server_only`/`disabled`. Existing installations therefore keep
 their previous behaviour until an owner explicitly selects a browser mode.
 
-Additional administrative limits (defaults; all server-enforced and shared by
-direct and fallback requests):
-
-```ini
-# HNEFATAFL_ANALYSIS_WEBGPU=0
-# HNEFATAFL_ANALYSIS_OFFLINE_SECONDS=900
-# HNEFATAFL_ANALYSIS_MAX_CONCURRENT=16
-# HNEFATAFL_ANALYSIS_MAX_PER_USER=4
-# HNEFATAFL_ANALYSIS_REQUESTS_PER_MINUTE=240
-```
-
-The supported deployment keeps one API worker, so these task-lifetime limits are
-global for the service. The existing bounded analysis queue, result cache,
-deduplication and overload `503`/`Retry-After` behaviour are reused. The enabled
-CSP adds only `script-src 'self' 'wasm-unsafe-eval'` and `worker-src 'self'`;
-disabled deployments keep the existing strict policy.
+Additional administrative limits are bounded and server-enforced, shared by direct
+and fallback requests; their canonical defaults and ranges are in
+[configuration](configuration.md#optional-browser-local-analysis). The supported
+deployment keeps one API worker, so these task-lifetime limits are global for the
+service. The existing bounded analysis queue, result cache, deduplication and
+overload `503`/`Retry-After` behaviour are reused. The enabled CSP adds only
+`script-src 'self' 'wasm-unsafe-eval'` and `worker-src 'self'`; disabled deployments
+keep the existing strict policy.
 Runtime assets are served from the application origin with immutable caching and
 per-identity snapshot verification; model downloads are authenticated, streamed,
 `no-store`, digest-verified and may bind the immutable artifact version with

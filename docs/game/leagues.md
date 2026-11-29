@@ -54,9 +54,10 @@ the season boundary, whichever comes first.
 - One active league game per account across all rulesets.
 - AI opponents and player-tournament games never enter league standings.
 - Pairing is limited to **three league matches per unordered opponent pair per UTC
-  day**; a later void/correction does not reopen the limit.
+  day across all rulesets**; a later void/correction does not reopen the limit.
 - The acceptable rating difference starts at **200 Elo** and widens by **100 every
-  full minute**, to a maximum of **600**.
+  full minute** to a maximum of **600**. A pairing must fit within both players'
+  current windows, so a newly queued opponent can narrow the match.
 - Side assignment balances each account's committed attacker-minus-defender count for
   that ruleset; the lower balance attacks, with a stable tie-break for equal balances.
 - Joining, cancelling and matching are idempotent. Cancellation targets the

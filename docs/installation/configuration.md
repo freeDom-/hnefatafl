@@ -37,8 +37,8 @@ reachable SMTP service.
 | `HNEFATAFL_REGISTRATION_ENABLED` | `false` | Exposes public registration flows |
 | `HNEFATAFL_ACCOUNT_SENDER` | unset | From-address for verification and reset mail |
 | `HNEFATAFL_ACCOUNT_SMTP_HOST` | unset | SMTP host |
-| `HNEFATAFL_ACCOUNT_SMTP_PORT` | unset | SMTP port |
-| `HNEFATAFL_ACCOUNT_SMTP_TLS` | unset | `starttls` or the configured TLS mode |
+| `HNEFATAFL_ACCOUNT_SMTP_PORT` | `587` | SMTP port |
+| `HNEFATAFL_ACCOUNT_SMTP_TLS` | `starttls` | `starttls` or `tls` |
 | `HNEFATAFL_ACCOUNT_SMTP_USERNAME` / `_PASSWORD` | unset | Supply together through protected configuration, never command arguments |
 | `HNEFATAFL_ACCOUNT_TIMEOUT` | `10` | SMTP operation timeout (seconds) |
 | `HNEFATAFL_ACCOUNT_MAX_ATTEMPTS` | `4` | Durable delivery attempts |

@@ -12,8 +12,8 @@ default post-login page and **The Great Hall** in the Arena navigation.
 
 **Main functionality:** hero game with **YOUR TURN** and authoritative online clock;
 **Play online**, **Local 1v1** and **Play vs AI** creation actions or **Continue
-game**; warrior profile and standing cards; compact leaderboard; bounded **Games that
-need you** and recent records.
+game**; warrior profile and standing cards; compact leaderboard; a bounded **Call to
+Battle** list and a **Recent Battles** strip of at most three records.
 
 **Controls and restrictions:** **Detailed statistics** opens `/statistics`; recent
 records link to replay; no rank or reward is invented. The page requires an
@@ -56,7 +56,8 @@ not offer analysis. Local 1v1 alternates two labelled seats and uses the same bo
 
 **Main functionality:** **All games**, **My games** and **My turn** tabs; ruleset
 filter; bounded pages; create a single game or two-game match; join waiting games;
-cancel your own waiting game. Active cards show remaining time.
+cancel your own waiting game. Tabs list nonterminal games only. Active cards show
+remaining time.
 
 ![Online board with clock and no analysis controls](../../assets/game/game-online-board.jpg)
 

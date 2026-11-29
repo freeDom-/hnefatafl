@@ -106,12 +106,3 @@ the starting data, use this checklist.
   retained data, model and job files, and the current release afterward.
 
 Read the checkout's [current validation](../development/testing.md).
-
-Profile schema 15 is additive and idempotent. It preserves schema-14 consent as
-internal publication exceptions and retains old private birth years without
-inventing a full birthday. New/edited populated fields publish automatically;
-deploy the updated backend and client together. A stopped-writer backup must
-precede upgrade. Automatic restore requires matching account columns/schema 15
-and keeps current live dates and publication state. Older schema-14 snapshots
-need manual reconciliation or migration of a disposable copy before use; the
-automatic restore path safely refuses the mismatch. See [profile migration](../development/accounts.md).
