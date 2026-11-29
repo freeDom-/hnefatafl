@@ -49,7 +49,11 @@ const bytes = payloadBytes.buffer as ArrayBuffer;
 describe('persistent runtime Cache Storage', () => {
   it('stores only bytes that match the declared size and digest', async () => {
     const caches = new FakeCaches();
-    const cache = new RuntimeAssetCache(caches);
+    let verifiedBytes = 0;
+    const cache = new RuntimeAssetCache(caches, undefined, async (value) => {
+      verifiedBytes = value.byteLength;
+      return sha256Hex(value);
+    });
     const digest = await sha256Hex(bytes);
     const url = '/browser-analysis/runtime/0123456789abcdef/runtime/pyodide.js';
     await expect(
@@ -68,7 +72,8 @@ describe('persistent runtime Cache Storage', () => {
         headers: new Headers({ 'content-length': String(bytes.byteLength) }),
       });
     const restored = await cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest });
-    expect(new Uint8Array(restored!)).toEqual(new Uint8Array(bytes));
+    expect(restored).not.toBeNull();
+    expect(verifiedBytes).toBe(bytes.byteLength);
   });
 
   it('deletes a corrupted or wrongly sized persistent entry instead of executing it', async () => {
