@@ -8,6 +8,7 @@ current manual and are not relabelled after later changes.
 
 | Release | Delivered scope |
 | --- | --- |
+| [0.43](0.43.md) | Browser-first analysis policy, ruleset league achievements, storage-aware deployment retention/recovery and repository documentation reorganisation |
 | [0.42](0.42.md) | League Arena, randomised/scheduled player tournaments, role win rates, manual portrait unlocking, Online Play navigation, PolyForm licensing and opt-in browser-analysis research |
 | [0.41.1](0.41.1.md) | Deployment-gate-safe deferred tournament recovery and readiness diagnostics |
 | [0.41.0](0.41.0.md) | Arena v2 four-theme shell, Local 1v1, player tournaments, portraits/achievements, public spectator Arena and performance work |
