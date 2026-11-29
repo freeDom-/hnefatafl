@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
 import { sha256Hex } from './storage';
+import { nodeDigest } from './testSupport';
 
 class FakeCache implements CacheLike {
   entries = new Map<string, { bytes: Uint8Array; headers: Headers }>();
@@ -54,7 +55,7 @@ describe('persistent runtime Cache Storage', () => {
       verifiedBytes = value.byteLength;
       return sha256Hex(value);
     });
-    const digest = await sha256Hex(bytes);
+    const digest = await nodeDigest(payloadBytes.buffer as ArrayBuffer);
     const url = '/browser-analysis/runtime/0123456789abcdef/runtime/pyodide.js';
     await expect(
       cache.putVerified(url, bytes, { bytes: bytes.byteLength, sha256: '0'.repeat(64) }),
