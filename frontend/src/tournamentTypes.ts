@@ -23,9 +23,7 @@ export interface EffectiveTournamentExecution
   shared_time_limits: boolean;
 }
 
-export interface TournamentRunProgress {
-  completed_games: number;
-  total_games: number;
+export interface TournamentRunPerformance {
   active_games?: number;
   pending_games?: number;
   unfinished_games?: number;
@@ -159,7 +157,8 @@ export interface Tournament {
   created_at: string;
   ended_at?: string;
   config: TournamentConfig;
-  progress: TournamentRunProgress;
+  progress: { completed_games: number; total_games: number };
+  performance?: TournamentRunPerformance;
   executor?: { worker_id: string; worker_name: string; queued?: boolean; stopping?: boolean };
   /** Present on the collection endpoint; the match history is fetched separately. */
   summary?: boolean;

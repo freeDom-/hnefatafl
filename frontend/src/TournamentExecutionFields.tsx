@@ -7,7 +7,7 @@ import { executionModes, executionNumbers, fixedTimeNote } from './tournamentExe
 import type {
   TournamentExecution,
   TournamentExecutor,
-  TournamentRunProgress,
+  TournamentRunPerformance,
 } from './tournamentTypes';
 
 export default function TournamentExecutionFields({
@@ -191,7 +191,7 @@ export default function TournamentExecutionFields({
   );
 }
 
-export function TournamentExecutionProgress({ progress }: { progress: TournamentRunProgress }) {
+export function TournamentExecutionProgress({ progress }: { progress: TournamentRunPerformance }) {
   const { t, locale } = useI18n();
   const effective = progress.execution;
   if (!effective) return null;

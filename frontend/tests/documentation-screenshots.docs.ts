@@ -491,8 +491,7 @@ test('workshop documentation screenshots use synthetic training records', async 
     tournament.result.by_ruleset = { tablut: tournament.result.by_ruleset.brandubh };
     for (const game of tournament.result.games) game.ruleset = 'tablut';
   }
-  tournament.progress = {
-    ...tournament.progress,
+  tournament.performance = {
     active_games: 0,
     pending_games: 0,
     unfinished_games: 0,

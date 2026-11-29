@@ -562,12 +562,15 @@ export default function Tournaments({
     }
   };
   const selectedSummary = tournaments.find((entry) => entry.id === selected?.id);
-  const runProgress =
+  const performance =
+    selectedSummary &&
     selected &&
-    (selectedSummary &&
     selectedSummary.progress.completed_games >= selected.progress.completed_games
-      ? selectedSummary.progress
-      : selected.progress);
+      ? (selectedSummary.performance ?? selected.performance)
+      : selected?.performance;
+  const replayMatch =
+    replay &&
+    selected?.result?.games.find((game, index) => (game.game_index ?? index) === replay.index);
   const completed = tournaments.filter((tournament) => tournament.status === 'completed').length;
   const running = tournaments.some(active);
 
@@ -858,7 +861,7 @@ export default function Tournaments({
                 />
               </div>
               {selected.executor && <p className="subtle">{selected.executor.worker_name}</p>}
-              {runProgress && <TournamentExecutionProgress progress={runProgress} />}
+              {performance && <TournamentExecutionProgress progress={performance} />}
               {selected.result && modeOf(selected) === 'fixed_roles' && (
                 <div className="tournament-side-stats">
                   <div className="tournament-section-title">
@@ -1261,11 +1264,12 @@ export default function Tournaments({
           </p>
         </RecordsConfirm>
       )}
-      {replay && selected?.result && (
+      {replay && selected && replayMatch && (
         <TournamentPlayback
           key={`${selected.id}:${replay.index}`}
           tournament={selected}
           index={replay.index}
+          match={replayMatch}
           data={replay.data}
           rulesets={rulesets}
           onClose={() => setReplay(null)}
@@ -2262,12 +2266,14 @@ function TournamentSetup({
 function TournamentPlayback({
   tournament,
   index,
+  match,
   data,
   rulesets,
   onClose,
 }: {
   tournament: Tournament;
   index: number;
+  match: TournamentGame;
   data: TournamentReplay;
   rulesets: Ruleset[];
   onClose: () => void;
@@ -2280,7 +2286,6 @@ function TournamentPlayback({
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  const match = tournament.result!.games[index];
   const state = data.states[cursor];
   const size =
     rulesets.find((rule) => rule.id === match.ruleset)?.size ?? Math.sqrt(state.board.length);

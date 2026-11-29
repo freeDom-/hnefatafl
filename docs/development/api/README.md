@@ -231,7 +231,7 @@ validated before registration; model deletion is blocked by live references. See
 
 AI Testing creation accepts a validated `execution` object and optional `worker_id`.
 Requested settings are under `config.execution` and the executor's effective settings
-are under `progress.execution`. New games use a stable scheduled `game_index` in replay
+are under `performance.execution`. The tournament progress object retains its game counters. New games use a stable scheduled `game_index` in replay
 URLs. See the [AI Testing contract](../ai-testing.md) for lifecycle details.
 
 ## Worker API

@@ -122,6 +122,12 @@ class TournamentManager:
             for key, value in tournament.items()
             if key not in {"pid", "remote"} and not (summary and key == "result")
         }
+        progress = tournament["progress"]
+        counters = {"completed_games", "total_games"}
+        result["progress"] = {key: value for key, value in progress.items() if key in counters}
+        performance = {key: value for key, value in progress.items() if key not in counters}
+        if performance:
+            result["performance"] = performance
         if summary:
             result["summary"] = True
         if remote := tournament.get("remote"):
@@ -238,6 +244,7 @@ class TournamentManager:
                     "created_at": public["created_at"],
                     "ended_at": public.get("ended_at"),
                     "progress": public["progress"],
+                    **({"performance": public["performance"]} if "performance" in public else {}),
                     "result": public.get("result"),
                     "error": public.get("error"),
                 },

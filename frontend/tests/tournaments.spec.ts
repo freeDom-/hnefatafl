@@ -814,12 +814,26 @@ test('execution controls save effective limits and stable replay IDs', async ({ 
   await expect(page.getByRole('region', { name: 'Tournament execution' })).toContainText(
     '2 unfinished',
   );
+  const results = await page.request.get(`/api/tournaments/${saved.id}`);
+  const recorded: Tournament = await results.json();
+  expect(recorded.result?.games.map((game) => game.game_index)).toEqual([0, 1]);
+  // During a parallel run, only a later scheduled game may have published.
+  await page.route(`**/api/tournaments/${saved.id}`, (route) =>
+    route.fulfill({
+      json: {
+        ...recorded,
+        result: { ...recorded.result, games: [recorded.result!.games[1]] },
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByRole('button', { name: `View tournament ${saved.name}`, exact: true }).click();
+  await page.getByRole('button', { name: 'Match log', exact: true }).click();
+  await page.getByRole('button', { name: 'Replay game 2', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Replay game 2', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close tournament replay', exact: true }).click();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('de');
   await expect(page.getByRole('region', { name: 'Turnierausführung' })).toContainText(
     '2 unvollendet',
   );
-  const results = await page.request.get(`/api/tournaments/${saved.id}`);
-  expect(
-    (await results.json()).result.games.map((game: { game_index: number }) => game.game_index),
-  ).toEqual([0, 1]);
 });

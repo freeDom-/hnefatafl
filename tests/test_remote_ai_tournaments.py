@@ -102,7 +102,7 @@ def test_slot_exclusivity_idempotent_out_of_order_publication_and_replay(client)
 
     stored = client.get(f"/api/tournaments/{identifier}").json()
     assert stored["progress"]["completed_games"] == 4
-    assert stored["progress"]["active_games"] == 0
+    assert stored["performance"]["active_games"] == 0
     assert stored["result"]["scores"] == result["scores"]
     assert stored["result"]["by_ruleset"] == result["by_ruleset"]
     assert [item["game_index"] for item in stored["result"]["games"]] == [0, 1, 2, 3]
@@ -214,5 +214,5 @@ def test_real_worker_subprocess_downloads_checkpoint_runs_and_reports(client, tm
     assert status["status"] == "completed", (status, (directory / "worker.log").read_text())
     stored = client.get(f"/api/tournaments/{lease['id']}").json()
     assert stored["progress"]["completed_games"] == 4
-    assert stored["progress"]["inference_batch_size_average"] > 1
+    assert stored["performance"]["inference_batch_size_average"] > 1
     assert not list(directory.glob("*.pt"))
