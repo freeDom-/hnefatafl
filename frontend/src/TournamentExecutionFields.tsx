@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 import { api, errorMessage } from './api';
 import { FieldLabel } from './FieldTooltip';
 import { useI18n } from './i18n';
+import { formatDuration } from './trainingLiveProgress';
 import { executionModes, executionNumbers, fixedTimeNote } from './tournamentExecution';
 import type {
   TournamentExecution,
@@ -197,18 +198,6 @@ export function TournamentExecutionProgress({ progress }: { progress: Tournament
 
   const number = (value: number, digits = 0) =>
     value.toLocaleString(locale, { maximumFractionDigits: digits });
-  const duration = (value: number) => {
-    const seconds = Math.round(value);
-    if (seconds >= 3600)
-      return t('{hours}h {minutes}m', {
-        hours: number(Math.floor(seconds / 3600)),
-        minutes: number(Math.floor((seconds % 3600) / 60)),
-      });
-    return t('{minutes}m {seconds}s', {
-      minutes: number(Math.floor(seconds / 60)),
-      seconds: number(seconds % 60),
-    });
-  };
   const settings = effective.inference_backend
     ? `${effective.inference_backend} · ${effective.inference_device} · ${effective.precision}`
     : 'CPU';
@@ -216,7 +205,7 @@ export function TournamentExecutionProgress({ progress }: { progress: Tournament
     <section aria-label={t('Tournament execution')}>
       <p className="subtle">
         {t(executionModes[effective.mode])} ·{' '}
-        {t('{games} concurrent games · {threads} CPU threads · {workers} search processes', {
+        {t('{games} game slots · CPU thread limit {threads} · search process limit {workers}', {
           games: effective.concurrent_games,
           threads: effective.cpu_threads,
           workers: effective.search_workers,
@@ -239,11 +228,13 @@ export function TournamentExecutionProgress({ progress }: { progress: Tournament
           <span>{t('{count} failed games', { count: progress.failed_games })}</span>
         )}
         {progress.elapsed_seconds !== undefined && (
-          <span>{t('Elapsed {duration}', { duration: duration(progress.elapsed_seconds) })}</span>
+          <span>
+            {t('Elapsed {duration}', { duration: formatDuration(progress.elapsed_seconds) })}
+          </span>
         )}
         {progress.eta_seconds != null && (
           <span>
-            {t('About {duration} remaining', { duration: duration(progress.eta_seconds) })}
+            {t('About {duration} remaining', { duration: formatDuration(progress.eta_seconds) })}
           </span>
         )}
         {progress.games_per_hour !== undefined && (
@@ -257,6 +248,24 @@ export function TournamentExecutionProgress({ progress }: { progress: Tournament
             })}
           </span>
         )}
+        {progress.mean_inference_queue_seconds !== undefined && (
+          <span>
+            {t('Mean inference queue wait {ms} ms', {
+              ms: number(progress.mean_inference_queue_seconds * 1000, 2),
+            })}
+          </span>
+        )}
+        {effective.inference_cache_mode === 'exact' &&
+          progress.inference_cache_hit_rate !== undefined && (
+            <span>
+              {t('Inference cache hit rate {rate}', {
+                rate: progress.inference_cache_hit_rate.toLocaleString(locale, {
+                  style: 'percent',
+                  maximumFractionDigits: 1,
+                }),
+              })}
+            </span>
+          )}
       </div>
       {effective.shared_time_limits && <p className="subtle">{t(fixedTimeNote)}</p>}
     </section>

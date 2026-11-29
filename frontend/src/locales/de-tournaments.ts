@@ -326,10 +326,8 @@ const german: Record<string, string> = {
     'Gleichzeitige Suchen teilen sich Ressourcen. Nutze den sequenziellen Modus für isolierte Vergleiche mit festen Zeitlimits.',
   'The selected executor must support this device. Automatic device selection uses that executor’s available hardware.':
     'Der gewählte Ausführungsort muss dieses Gerät unterstützen. Die automatische Gerätewahl nutzt die dort verfügbare Hardware.',
-  '{hours}h {minutes}m': '{hours} Std. {minutes} Min.',
-  '{minutes}m {seconds}s': '{minutes} Min. {seconds} Sek.',
-  '{games} concurrent games · {threads} CPU threads · {workers} search processes':
-    '{games} gleichzeitige Spiele · {threads} CPU-Threads · {workers} Suchprozesse',
+  '{games} game slots · CPU thread limit {threads} · search process limit {workers}':
+    '{games} Spielplätze · CPU-Thread-Limit {threads} · Suchprozesslimit {workers}',
   'Maximum batch {size}': 'Maximale Batchgröße {size}',
   '{active} active · {pending} pending · {unfinished} unfinished':
     '{active} aktiv · {pending} ausstehend · {unfinished} unvollendet',
@@ -347,5 +345,8 @@ const german: Record<string, string> = {
     'Wähle einen kompatiblen Worker, der die gewählten Inferenz-Einstellungen für KI-Tests unterstützt.',
   'The remote tournament process failed. See its worker log.':
     'Der entfernte Turnierprozess ist fehlgeschlagen. Details stehen im Worker-Protokoll.',
+  Exact: 'Exakt',
+  'Mean inference queue wait {ms} ms': 'Mittlere Wartezeit auf Inferenz {ms} ms',
+  'Inference cache hit rate {rate}': 'Inferenz-Cache-Trefferquote {rate}',
 };
 export default german;

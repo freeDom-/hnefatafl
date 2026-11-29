@@ -917,7 +917,7 @@ class Store:
     def fail_running_tournament(
         self, tournament_id: str, *, ended_at: str, error: str
     ) -> dict | None:
-        """Fail a still-running tournament whose worker has stopped.
+        """Settle a still-running tournament whose worker has stopped.
 
         The transition is conditional on the stored status, so a worker that
         published its own terminal state concurrently keeps it. The returned
@@ -928,7 +928,17 @@ class Store:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 "UPDATE tournaments "
-                "SET data=json_set(data, '$.status', 'failed', '$.ended_at', ?, '$.error', ?) "
+                "SET data=json_set(data, '$.ended_at', ?, "
+                "'$.status', CASE WHEN json_extract(data, '$.remote.cancel_requested') "
+                "THEN 'cancelled' ELSE 'failed' END, "
+                "'$.error', CASE WHEN json_extract(data, '$.remote.cancel_requested') "
+                "THEN NULL ELSE ? END, "
+                "'$.progress', CASE WHEN json_type(data, '$.progress.active_games') IS NOT NULL "
+                "THEN json_set(json_extract(data, '$.progress'), '$.active_games', 0, "
+                "'$.eta_seconds', NULL, '$.pending_games', json_extract(data, '$.progress.total_games') "
+                "- json_extract(data, '$.progress.completed_games') "
+                "- coalesce(json_extract(data, '$.progress.failed_games'), 0)) "
+                "ELSE json_extract(data, '$.progress') END) "
                 "WHERE id=? AND json_extract(data, '$.status')='running'",
                 (ended_at, error, tournament_id),
             )

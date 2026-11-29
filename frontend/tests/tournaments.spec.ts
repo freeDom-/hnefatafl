@@ -692,6 +692,8 @@ test('the fixed-role dialog and results follow the shared appearance settings', 
       .getByText('Search parameters', { exact: true })
       .click();
     await expect(setup.getByLabel('Attackers search iterations', { exact: true })).toBeVisible();
+    await setup.getByRole('button', { name: 'Advanced execution settings' }).click();
+    await expect(setup.getByLabel('Concurrent games', { exact: true })).toBeVisible();
     const box = await setup.boundingBox();
     expect(box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
     expect(box!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
@@ -720,6 +722,7 @@ test('the fixed-role dialog and results follow the shared appearance settings', 
     await expect(page.locator('.tournament-standing.rival-1')).toBeVisible();
     await expect(page.locator('.tournament-standing.rival-2')).toBeVisible();
     await expect(page.locator('.tournament-outcome-legend li')).toHaveCount(4);
+    await expect(page.getByRole('region', { name: 'Tournament execution' })).toBeVisible();
     const card = await page.locator('.tournament-standing.rival-1').boundingBox();
     expect(card!.width).toBeGreaterThan(0);
     expect(await fitsViewport(page)).toBe(true);
@@ -810,6 +813,10 @@ test('execution controls save effective limits and stable replay IDs', async ({ 
   );
   await expect(page.getByRole('region', { name: 'Tournament execution' })).toContainText(
     '2 unfinished',
+  );
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('de');
+  await expect(page.getByRole('region', { name: 'Turnierausführung' })).toContainText(
+    '2 unvollendet',
   );
   const results = await page.request.get(`/api/tournaments/${saved.id}`);
   expect(

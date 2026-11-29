@@ -481,6 +481,16 @@ test('workshop documentation screenshots use synthetic training records', async 
   const jobs = [completed, workshopFixture('running', 60), workshopFixture('failed', 15, 'failed')];
   await seedWorkshop(page, jobs);
   const tournament = workshopComparisonFixture();
+  tournament.config.rulesets = ['tablut'];
+  tournament.config.players[0] = {
+    name: 'Raven',
+    model_name: models[0].name,
+    config: { algorithm: 'neural', model_id: models[0].id, iterations: 24, time_limit: 5 },
+  };
+  if (tournament.result) {
+    tournament.result.by_ruleset = { tablut: tournament.result.by_ruleset.brandubh };
+    for (const game of tournament.result.games) game.ruleset = 'tablut';
+  }
   tournament.progress = {
     ...tournament.progress,
     active_games: 0,
@@ -558,6 +568,13 @@ test('workshop documentation screenshots use synthetic training records', async 
   await expect(
     page.getByRole('dialog', { name: 'Fixed-role comparison', exact: true }),
   ).toBeVisible();
+  await page.getByRole('radio', { name: /Tablut/ }).check();
+  await page
+    .getByRole('combobox', { name: 'Attackers trained model', exact: true })
+    .selectOption(models[0].id);
+  await page
+    .getByRole('combobox', { name: 'Defenders trained model', exact: true })
+    .selectOption(models[1].id);
   await capture(page, 'training-ai-setup');
   await page.getByRole('button', { name: 'Advanced execution settings' }).click();
   await page.getByLabel('Execution mode', { exact: true }).selectOption('batched');

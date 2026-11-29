@@ -132,17 +132,7 @@ class RemoteTournaments:
                     self.expire(record)
 
     def expire(self, record: dict) -> None:
-        cancelled = record["remote"].get("cancel_requested", False)
-        self.store.update_tournament(
-            record["id"],
-            {
-                "status": "cancelled" if cancelled else "failed",
-                "ended_at": ended_at(),
-                "error": None if cancelled else _LOST,
-                "progress": {**record["progress"], "active_games": 0, "eta_seconds": None},
-            },
-            running=True,
-        )
+        self.store.fail_running_tournament(record["id"], ended_at=ended_at(), error=_LOST)
 
     def revoke(self, worker_id: str) -> None:
         with self.manager.lock:
@@ -376,6 +366,7 @@ class RemoteTournaments:
                     raise ValueError("Invalid tournament inference model revision")
                 model_id = revision.get("model_id")
                 expected = models.pop(model_id, None) if isinstance(model_id, str) else None
+                architecture = expected["architecture"] if expected else {}
                 checkpoint = revision.get("checkpoint_sha256")
                 if (
                     expected is None
@@ -383,11 +374,11 @@ class RemoteTournaments:
                     or not re.fullmatch(r"[0-9a-f]{64}", checkpoint)
                     or checkpoint != expected.get("checkpoint_sha256", checkpoint)
                     or revision.get("ruleset") != expected["ruleset"]
-                    or revision.get("architecture") != expected["architecture"]
+                    or revision.get("architecture") != architecture.get("name")
                     or type(revision.get("channels")) is not int
-                    or not 4 <= revision["channels"] <= 128
+                    or revision["channels"] != architecture.get("channels")
                     or type(revision.get("blocks")) is not int
-                    or not 0 <= revision["blocks"] <= 8
+                    or revision["blocks"] != architecture.get("blocks")
                 ):
                     raise ValueError("Invalid tournament inference model revision")
                 result["models"].append(
