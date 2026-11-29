@@ -1,0 +1,161 @@
+# Database system and architecture
+
+[Development index](../README.md) · [Architecture](../architecture.md) · [API](../api/README.md) · [Installation data root](../../installation/installation.md#data-and-configuration) · [Update and recovery](../../installation/updating.md) · [Operational account migration](../../administration/user-management.md#migration-and-rollback)
+
+This page is the canonical developer reference for Hnefatafl's SQLite database:
+the engine, connection and transaction behaviour, concurrency, foreign-key
+enforcement, persistence boundaries and architectural limitations. The data model,
+table reference and ER diagrams are in [Data model](data-model.md); initialization,
+migrations, retention and testing are in [Migrations and testing](migrations.md).
+
+## Database system and architecture
+
+
+| Topic | Implementation |
+| --- | --- |
+| Engine | SQLite through Python's standard-library `sqlite3`; no separate database server and no supported PostgreSQL/MySQL alternative |
+| Runtime support | Python 3.11+ and its bundled SQLite build. The schema uses WAL, JSON1 functions, partial indexes, triggers and `PRAGMA user_version` |
+| Access layer | Raw parameterized SQL in `hnefatafl/storage.py` and domain modules; no ORM and no model-mapping layer |
+| Primary database | `$HNEFATAFL_DATA_DIR/hnefatafl.sqlite3`, with runtime `-wal`/`-shm` sidecars; a consistent backup is a stopped-writer/supported snapshot, not an independent live-file copy |
+| Default data root | `./data`; production installation uses `/var/lib/hnefatafl` |
+| Other SQLite files | One Optuna `study.sqlite3` inside its owning job directory; these are extracted/validated as job archives, not migrated by the application schema |
+| Schema version | `PRAGMA user_version = 26`, also exposed as `hnefatafl.storage.SCHEMA_VERSION` (defined in `hnefatafl/online_migrations.py`) |
+| Configuration | `HNEFATAFL_DATA_DIR` selects the data root. There is no database-host, port, username or password setting |
+| Emergency writer wait | `SQLITE_BUSY_MS = 15_000` in `hnefatafl/storage.py`; not an environment setting |
+| Online writer lease pool | At most four idle reusable connections (`MAX_IDLE_ONLINE_WRITERS`) |
+| Deployment topology | One API process owns the database. Docker is not a supported first-party deployment; SQLite is a local-file database, not a network database service |
+
+The application deliberately stores variable domain documents as JSON in a small
+number of columns (`games.data`, `jobs.data`, `tournaments.data`,
+`training_workers.data`, analysis payloads) while promoting fields needed for
+identity, ownership, status, ordering, uniqueness and integrity into typed columns.
+This keeps ruleset/search payloads compatible across additive changes without an ORM,
+but it means JSON properties are not generally queryable/constrained unless the
+schema explicitly adds a generated expression, index or `CHECK`.
+
+### Connection and transaction lifecycle
+
+`Store.connection()` is the single connection context manager. On normal exit it
+commits; on an exception it attempts a rollback and re-raises. A general-purpose
+lease opens a fresh connection, sets `sqlite3.Row` and the `public_account_name` SQL
+function, and closes the connection afterwards.
+
+Online gameplay uses `reuse_writer=True`: the connection is leased from a bounded
+idle pool, `PRAGMA foreign_keys=ON` and the busy timeout are applied on every lease.
+After a commit, the connection is eligible for the pool. After an exception, it is
+eligible only when rollback succeeds, the exception is a non-`sqlite3.Error`
+exception, and the connection is not in a transaction with legacy transaction
+control. Before reuse, trace/progress/authorizer callbacks are cleared and
+`row_factory`/`text_factory` are reset. A connection that fails these checks is
+closed instead of pooled. The idle pool is capped at
+`MAX_IDLE_ONLINE_WRITERS` (four), is rejected after the database file identity
+changes (for example, after a restore), and can be closed explicitly by the API
+lifespan. Critical multi-step mutations use explicit `BEGIN IMMEDIATE` transactions
+so a read-then-write sequence cannot race another writer. Helpers that compose
+inside an existing transaction accept an existing connection rather than nesting
+transactions.
+
+The base database file, the `games`/`players`/`jobs`/`model_history` bootstrap DDL
+and WAL mode are established before the main migration transaction. Do not describe
+initialization as one atomic operation covering every file or PRAGMA; the versioned
+migration work itself is transactional and the schema version is published last.
+
+### Concurrency and locking
+
+- WAL mode allows readers while one writer commits. SQLite still allows only one
+  writer at a time, and the busy timeout bounds contention.
+- `BEGIN IMMEDIATE` is used for schema changes, moves, analysis admission, deletes,
+  ratings, tournament/league transitions and other multi-row mutations. Optimistic
+  `version` columns provide a second guard for stale clients; a mismatched expected
+  version raises `ConflictError` instead of overwriting newer state.
+- The supported deployment is the documented single-API-worker topology. A
+  consistent backup requires stopped writers or a supported snapshot mechanism
+  that captures the database and its WAL state together. Independently copying the
+  main file and its sidecars while writers are active is not a reliable backup; the
+  `-shm` file is runtime coordination state, not a separately required durable
+  artifact. See [Updating](../../installation/updating.md) and
+  [Backup and recovery](../training-data.md#backup-and-recovery).
+- There is no cross-process application lock in the database layer. Deployment
+  stops writers before snapshots, migrations and replacement; see
+  [deployment locks and journals](../deployment.md#locks-journals-and-activation).
+
+### Foreign-key enforcement
+
+Foreign-key declarations below document intended relationships, but SQLite enables
+foreign-key enforcement per connection and defaults it off. `Store` enables it only
+for `reuse_writer=True` connections (the online writer path). General
+`Store.connection()` leases used by most account, game, analysis, training,
+progression, tournament and league code do **not** run `PRAGMA foreign_keys=ON`.
+
+Consequences:
+
+- Online/league paths that use the online writer receive database-enforced parent
+  checks and the single `ON DELETE CASCADE` in `player_tournament_settlement_queue`.
+- Other paths rely on application ownership, transaction ordering and explicit
+  cleanup; declared foreign keys on those tables are not a universal runtime
+  guarantee.
+- Treat declared foreign keys on non-online paths as documented intent plus
+  application/test responsibility, not as a universal runtime guarantee. This must
+  be considered when deleting rows or adding relationships.
+
+### Architectural limitations
+
+- SQLite permits one writer at a time. The implementation is sized for the supported
+  single-API-worker deployment, not horizontal write scaling or a shared network
+  filesystem.
+- JSON documents keep rules/search payloads flexible, but arbitrary JSON properties
+  are not indexed or constrained; high-volume lookups need an explicit expression
+  index and validated fields.
+- Online moves/results and append-only audit history, plus the mutable rating
+  ledger, grow with play. There is no automatic archival or retention policy for
+  authoritative online results.
+- There is no general account hard-delete/anonymization path. Deactivation preserves
+  historical ownership and references.
+- Database foreign keys are not uniformly enforced; see
+  [Foreign-key enforcement](#foreign-key-enforcement).
+
+### Database and filesystem boundaries
+
+| Data | Location | Authority |
+| --- | --- | --- |
+| Accounts, sessions, tokens, games, analysis, online play, ratings, progression, player tournaments, leagues, job/worker metadata | `hnefatafl.sqlite3` | Database |
+| Active playable model registry | `models/index.json` plus `models/<model-id>.pt` | Filesystem, validated by `ModelRegistry` |
+| Training job configuration/progress/result/logs/heartbeats/checkpoints | `jobs/<job-id>/` | Filesystem, with a `jobs` metadata row in SQLite |
+| Optuna study | `jobs/<job-id>/study.sqlite3` | Job-owned external SQLite schema, validated on export/import |
+| Player-tournament/AI-tournament result files and retained tournament output | `tournaments/` | Filesystem; the legacy `tournaments` table stores AI-run metadata |
+| Browser runtime/model caches and staged analysis artifacts | `browser_runtime/`, `browser_models/` | Filesystem plus browser storage; not application database tables |
+| Ruleset Markdown | `docs/rules/` | Versioned runtime assets, never database rows |
+
+Deleting a job, model or game does not automatically delete unrelated filesystem
+artifacts. The deletion paths coordinate database state and owned directories
+transactionally where documented; model and job lifetimes are independent.
+
+
+## Development references
+
+- [Data model, table reference and ER diagrams](data-model.md)
+- [Schema management, migrations and database testing](migrations.md)
+- [Architecture overview](../architecture.md)
+- [Configuration](../../installation/configuration.md#optional-browser-local-analysis) for `HNEFATAFL_DATA_DIR`-adjacent deployment settings
+- [Updating and recovery](../../installation/updating.md) for operational backup, update, restore and rollback procedures
+- [Testing](../testing.md) for full and focused suite commands
+
+## Related references
+
+
+- [Architecture overview](../architecture.md) for module and deployment boundaries.
+- [Accounts](../accounts.md), [Security](../security.md) for authentication, profiles and
+  authorization semantics.
+- [Game authority](../game-authority.md), [Analysis](../analysis.md) for local game and
+  analysis payload/lifecycle contracts.
+- [Online authority](../online-authority.md), [Rating authority](../rating-authority.md),
+  [League authority](../league-authority.md), [Tournament authority](../tournament-authority.md)
+  and [Progression authority](../progression-authority.md) for domain rules.
+- [Training data](../training-data.md), [Worker protocol](../worker-protocol.md) for
+  filesystem/checkpoint/worker boundaries.
+- [Installation data root](../../installation/installation.md#data-and-configuration),
+  [Updating and recovery](../../installation/updating.md) and
+  [Deployment internals](../deployment.md) for operator backup, update, restore and
+  rollback procedures.
+- [Testing](../testing.md) for suite commands and resource limits.
+

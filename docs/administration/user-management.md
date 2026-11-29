@@ -60,7 +60,7 @@ release and verify login, records, progression and model references. See
 
 Mail-queue/token internals and the exact migration behavior are in
 [account implementation](../development/accounts.md); the complete database schema
-and migration conventions are in [database architecture](../development/database.md).
+and migration conventions are in [database architecture](../development/database/README.md).
 
 ## Operator choices
 

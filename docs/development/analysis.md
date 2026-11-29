@@ -2,7 +2,7 @@
 
 [Development index](README.md) · [Replay guide](../game/replay-and-analysis.md) · [API](api/README.md)
 
-Database tables and relationships are documented in [Database](database.md).
+Database tables and relationships are documented in [Database](database/README.md).
 
 ## Sources
 

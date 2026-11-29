@@ -79,7 +79,7 @@ deployment gate returns `503` while writes are paused.
 
 ## Schema
 
-The canonical table reference is in [Database](database.md). This section records
+The canonical table reference is in [Database](database/README.md). This section records
 tournament-specific migration and restore semantics.
 
 Schema 18 introduced the tournament, entrant, match, leg and append-only audit

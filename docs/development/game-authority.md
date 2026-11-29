@@ -2,7 +2,7 @@
 
 [Development index](README.md) · [Gameplay guide](../game/gameplay.md) · [API](api/README.md) · [Architecture](architecture.md)
 
-Database tables and relationships are documented in [Database](database.md).
+Database tables and relationships are documented in [Database](database/README.md).
 
 ## Rules authority
 

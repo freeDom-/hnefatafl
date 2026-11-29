@@ -2,7 +2,7 @@
 
 [Development index](README.md) · [Ratings guide](../game/ratings.md) · [API](api/README.md)
 
-Database tables and relationships are documented in [Database](database.md).
+Database tables and relationships are documented in [Database](database/README.md).
 
 Elo policy is versioned (`rating.RATING_POLICY_VERSION`). Initial rating 1500,
 K=32, win/draw/loss 1/0.5/0, separate ruleset pools, provisional threshold 10,

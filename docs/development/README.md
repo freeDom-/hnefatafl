@@ -4,7 +4,7 @@
 | --- | --- |
 | Install dependencies, run dev services, use the CLI | [Setup](setup.md) |
 | Understand modules, data flow and boundaries | [Architecture](architecture.md) |
-| SQLite tables, relationships, migrations and database testing | [Database](database.md) |
+| SQLite tables, relationships, migrations and database testing | [Database](database/README.md) |
 | Arena/Workshop shell, themes, tokens and notifications | [Frontend and design system](frontend.md) |
 | Mandatory UI reuse, responsiveness, accessibility and terminology | [UI guidelines](ui-guidelines.md) |
 | Release preparation, readiness and publication | [Releasing](releasing/README.md), [readiness](releasing/readiness.md) |

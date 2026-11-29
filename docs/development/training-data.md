@@ -2,7 +2,7 @@
 
 [Development index](README.md) · [Models guide](../training/models.md) · [API](api/README.md)
 
-Database tables and relationships are documented in [Database](database.md).
+Database tables and relationships are documented in [Database](database/README.md).
 
 ## Storage
 

@@ -1,149 +1,36 @@
-# Database architecture and data model
+# Database data model
 
-[Development index](README.md) · [Architecture](architecture.md) · [API](api/README.md) · [Installation data root](../installation/installation.md#data-and-configuration) · [Update and recovery](../installation/updating.md) · [Operational account migration](../administration/user-management.md#migration-and-rollback)
+[Development index](../README.md) · [Database overview](README.md) · [Migrations and testing](migrations.md) · [Architecture](../architecture.md)
 
-This page is the canonical developer reference for Hnefatafl's SQLite database:
-engine and connection behaviour, schema versioning, the persisted entities and
-their relationships, and the safe workflow for changing them. Operational backup,
-update, restore and rollback procedures remain in
-[Updating](../installation/updating.md) and
-[Installation](../installation/installation.md#data-and-configuration).
-
-The database owns accounts and security state, local/online game records, analysis
-attachments, ratings, progression, player tournaments, leagues, training-job
-metadata, worker registration and legacy AI-tournament runs. Checkpoints, model
-bytes, job output, Optuna study databases and browser-analysis assets are filesystem
-data; see [database and filesystem boundaries](#database-and-filesystem-boundaries).
-
-## Database system and architecture
-
-| Topic | Implementation |
-| --- | --- |
-| Engine | SQLite through Python's standard-library `sqlite3`; no separate database server and no supported PostgreSQL/MySQL alternative |
-| Runtime support | Python 3.11+ and its bundled SQLite build. The schema uses WAL, JSON1 functions, partial indexes, triggers and `PRAGMA user_version` |
-| Access layer | Raw parameterized SQL in `hnefatafl/storage.py` and domain modules; no ORM and no model-mapping layer |
-| Primary database | `$HNEFATAFL_DATA_DIR/hnefatafl.sqlite3`, with SQLite `-wal` and `-shm` sidecars |
-| Default data root | `./data`; production installation uses `/var/lib/hnefatafl` |
-| Other SQLite files | One Optuna `study.sqlite3` inside its owning job directory; these are extracted/validated as job archives, not migrated by the application schema |
-| Schema version | `PRAGMA user_version = 26`, also exposed as `hnefatafl.storage.SCHEMA_VERSION` (defined in `hnefatafl/online_migrations.py`) |
-| Configuration | `HNEFATAFL_DATA_DIR` selects the data root. There is no database-host, port, username or password setting |
-| Emergency writer wait | `SQLITE_BUSY_MS = 15_000` in `hnefatafl/storage.py`; not an environment setting |
-| Online writer lease pool | At most four idle reusable connections (`MAX_IDLE_ONLINE_WRITERS`) |
-| Deployment topology | One API process owns the database. Docker is not a supported first-party deployment; SQLite is a local-file database, not a network database service |
-
-The application deliberately stores variable domain documents as JSON in a small
-number of columns (`games.data`, `jobs.data`, `tournaments.data`,
-`training_workers.data`, analysis payloads) while promoting fields needed for
-identity, ownership, status, ordering, uniqueness and integrity into typed columns.
-This keeps ruleset/search payloads compatible across additive changes without an ORM,
-but it means JSON properties are not generally queryable/constrained unless the
-schema explicitly adds a generated expression, index or `CHECK`.
-
-### Connection and transaction lifecycle
-
-`Store.connection()` is the single connection context manager. On normal exit it
-commits; on an exception it rolls back and re-raises. A general-purpose lease opens a
-fresh connection, sets `sqlite3.Row` and the `public_account_name` SQL function, and
-closes the connection afterwards.
-
-Online gameplay uses `reuse_writer=True`: the connection is leased from a bounded
-idle pool, `PRAGMA foreign_keys=ON` and the busy timeout are applied on every lease,
-and the connection returns to the pool only after a clean commit with no open
-transaction. The pool is invalidated when the database file identity changes (for
-example, after a restore), and the API lifespan opens/closes it. Critical multi-step
-mutations use explicit `BEGIN IMMEDIATE` transactions so a read-then-write sequence
-cannot race another writer. Helpers that compose inside an existing transaction
-accept an existing connection rather than nesting transactions.
-
-### Concurrency and locking
-
-- WAL mode allows readers while one writer commits. SQLite still allows only one
-  writer at a time, and the busy timeout bounds contention.
-- `BEGIN IMMEDIATE` is used for schema changes, moves, analysis admission, deletes,
-  ratings, tournament/league transitions and other multi-row mutations. Optimistic
-  `version` columns provide a second guard for stale clients; a mismatched expected
-  version raises `ConflictError` instead of overwriting newer state.
-- The supported deployment is the documented single-API-worker topology. The
-  database file and its WAL sidecars must be backed up together; copying only the
-  main file while writers are active is not consistent. See
-  [Backup and recovery](training-data.md#backup-and-recovery).
-- There is no cross-process application lock in the database layer. Deployment
-  stops writers before snapshots, migrations and replacement; see
-  [deployment locks and journals](deployment.md#locks-journals-and-activation).
-
-### Foreign-key enforcement
-
-Foreign-key declarations below document intended relationships, but SQLite enables
-foreign-key enforcement per connection and defaults it off. `Store` enables it only
-for `reuse_writer=True` connections (the online writer path). General
-`Store.connection()` leases used by most account, game, analysis, training,
-progression, tournament and league code do **not** run `PRAGMA foreign_keys=ON`.
-
-Consequences:
-
-- Online/league paths that use the online writer receive database-enforced parent
-  checks and the single `ON DELETE CASCADE` in `player_tournament_settlement_queue`.
-- Other paths rely on application ownership, transaction ordering and explicit
-  cleanup; declared foreign keys on those tables are not a universal runtime
-  guarantee.
-- This inconsistency is recorded as a finding in
-  [Database findings](#database-findings) and must be considered when deleting rows
-  or adding relationships. The documentation describes the implementation, not an
-  intended stronger guarantee.
-
-### Architectural limitations
-
-- SQLite permits one writer at a time. The implementation is sized for the supported
-  single-API-worker deployment, not horizontal write scaling or a shared network
-  filesystem.
-- JSON documents keep rules/search payloads flexible, but arbitrary JSON properties
-  are not indexed or constrained; high-volume lookups need an explicit expression
-  index and validated fields.
-- Append-only online/audit/rating history grows with play. There is no automatic
-  archival or retention policy for authoritative online results.
-- There is no general account hard-delete/anonymization path. Deactivation preserves
-  historical ownership and references.
-- Database foreign keys are not uniformly enforced; see
-  [Foreign-key enforcement](#foreign-key-enforcement) and
-  [Database findings](#database-findings).
-
-### Database and filesystem boundaries
-
-| Data | Location | Authority |
-| --- | --- | --- |
-| Accounts, sessions, tokens, games, analysis, online play, ratings, progression, player tournaments, leagues, job/worker metadata | `hnefatafl.sqlite3` | Database |
-| Active playable model registry | `models/index.json` plus `models/<model-id>.pt` | Filesystem, validated by `ModelRegistry` |
-| Training job configuration/progress/result/logs/heartbeats/checkpoints | `jobs/<job-id>/` | Filesystem, with a `jobs` metadata row in SQLite |
-| Optuna study | `jobs/<job-id>/study.sqlite3` | Job-owned external SQLite schema, validated on export/import |
-| Player-tournament/AI-tournament result files and retained tournament output | `tournaments/` | Filesystem; the legacy `tournaments` table stores AI-run metadata |
-| Browser runtime/model caches and staged analysis artifacts | `browser_runtime/`, `browser_models/` | Filesystem plus browser storage; not application database tables |
-| Ruleset Markdown | `docs/rules/` | Versioned runtime assets, never database rows |
-
-Deleting a job, model or game does not automatically delete unrelated filesystem
-artifacts. The deletion paths coordinate database state and owned directories
-transactionally where documented; model and job lifetimes are independent.
+This page owns the persisted entity inventory, ER diagrams, table reference,
+relationships and data-lifecycle semantics. All table names below are the actual
+SQLite names.
 
 ## Data model
 
+
 The entity diagrams use actual table names and show declared/application
 relationships. Cardinality is read left-to-right: `||` = exactly one, `|o` = zero or
-one, `}o` = zero or many. Because general connections do not enforce foreign keys,
+one, `}o` = zero or many. Where one line represents two seat columns (for example
+attacker/defender or first/second account), the declared foreign-key table lists
+each column separately. Because general connections do not enforce foreign keys,
 diagrams describe the implemented schema contract; the application and tests enforce
-the remaining integrity.
+the remaining integrity. Logical associations without a declared foreign key are
+listed separately below.
 
 ### Domain map
 
 | Domain | Tables | Canonical behaviour |
 | --- | --- | --- |
-| Accounts, sessions and access | `accounts`, `sessions`, `auth_meta`, `login_attempts`, `account_tokens`, `account_mail`, `account_limits`, `game_participants` | [Accounts](accounts.md), [Security](security.md) |
-| Local play, players and analysis | `games`, `players`, `game_analysis`, `game_analytics`, `advisor_analysis`, `replay_analysis_completions` | [Game authority](game-authority.md), [Analysis](analysis.md) |
-| Progression | `achievement_catalog`, `achievement_awards`, `portrait_catalog`, `account_portraits`, `account_portrait_selection` | [Progression authority](progression-authority.md) |
-| Online play | `online_matches`, `online_games`, `online_moves`, `online_results`, `online_game_start_ratings`, `online_creation_metrics`, `online_void_audit`, `online_timeout_gate`, `online_gate_audit` | [Online authority](online-authority.md) |
-| Ratings | `rating_events`, `rating_applications`, `player_ratings` | [Rating authority](rating-authority.md) |
-| Player tournaments | `player_tournaments`, `player_tournament_entrants`, `player_tournament_matches`, `player_tournament_legs`, `player_tournament_audit`, `player_tournament_settlement_queue` | [Tournament authority](tournament-authority.md) |
-| Leagues | `league_seasons`, `league_settings`, `league_games`, `league_requests`, `league_queue`, `league_match_cursor`, `league_active_players`, `league_side_balance`, `league_side_pairs`, `league_contributions`, `league_standings`, `league_achievement_progress`, `league_achievement_evidence`, `league_achievement_reconciliation`, `league_settlement_queue`, `league_audit`, `league_rebuild_jobs` | [League authority](league-authority.md) |
-| Training, models and workers | `jobs`, `model_history`, `training_workers`, `tournaments` | [Training data](training-data.md), [Worker protocol](worker-protocol.md), [AI Testing](ai-testing.md) |
-| Cross-domain identity | `entity_runes` | [Persistent identity runes](../game/interface/README.md) |
+| Accounts, sessions and access | `accounts`, `sessions`, `auth_meta`, `login_attempts`, `account_tokens`, `account_mail`, `account_limits`, `game_participants` | [Accounts](../accounts.md), [Security](../security.md) |
+| Local play, players and analysis | `games`, `players`, `game_analysis`, `game_analytics`, `advisor_analysis`, `replay_analysis_completions` | [Game authority](../game-authority.md), [Analysis](../analysis.md) |
+| Progression | `achievement_catalog`, `achievement_awards`, `portrait_catalog`, `account_portraits`, `account_portrait_selection` | [Progression authority](../progression-authority.md) |
+| Online play | `online_matches`, `online_games`, `online_moves`, `online_results`, `online_game_start_ratings`, `online_creation_metrics`, `online_void_audit`, `online_timeout_gate`, `online_gate_audit` | [Online authority](../online-authority.md) |
+| Ratings | `rating_events`, `rating_applications`, `player_ratings` | [Rating authority](../rating-authority.md) |
+| Player tournaments | `player_tournaments`, `player_tournament_entrants`, `player_tournament_matches`, `player_tournament_legs`, `player_tournament_audit`, `player_tournament_settlement_queue` | [Tournament authority](../tournament-authority.md) |
+| Leagues | `league_seasons`, `league_settings`, `league_games`, `league_requests`, `league_queue`, `league_match_cursor`, `league_active_players`, `league_side_balance`, `league_side_pairs`, `league_contributions`, `league_standings`, `league_achievement_progress`, `league_achievement_evidence`, `league_achievement_reconciliation`, `league_settlement_queue`, `league_audit`, `league_rebuild_jobs` | [League authority](../league-authority.md) |
+| Training, models and workers | `jobs`, `model_history`, `training_workers`, `tournaments` | [Training data](../training-data.md), [Worker protocol](../worker-protocol.md), [AI Testing](../ai-testing.md) |
+| Cross-domain identity | `entity_runes` | [Persistent identity runes](../../game/interface/README.md) |
 
 ### Accounts, sessions and progression
 
@@ -157,6 +44,7 @@ erDiagram
   accounts ||--o| account_portrait_selection : "selects"
   achievement_catalog ||--o{ achievement_awards : "defines"
   achievement_catalog |o--o{ portrait_catalog : "unlocks"
+  achievement_catalog |o--o{ account_portraits : "source achievement"
   portrait_catalog ||--o{ account_portraits : "grants"
   portrait_catalog ||--o{ account_portrait_selection : "eligible choice"
 
@@ -254,7 +142,7 @@ erDiagram
   games ||--o{ game_participants : "declares seats"
   accounts ||--o{ game_participants : "account seat"
   games ||--o{ game_analysis : "position reports"
-  games ||--o{ game_analytics : "advisor preferences"
+  games ||--o| game_analytics : "advisor preferences"
   games ||--o{ advisor_analysis : "revision reports"
   accounts ||--o{ replay_analysis_completions : "analysis milestone"
 
@@ -306,7 +194,7 @@ initial state, move history, cursor, seed, terminal record and related settings)
 projection of `online_games`, not a `games` row. `players` is the saved historical
 local-player directory; `players.deleted_at` is a soft-delete marker for legacy
 players. `game_participants` is currently created and declared but has no application
-reader or writer; see [Database findings](#database-findings). Personal statistics and
+reader or writer; see [application-managed associations](#application-managed-associations). Personal statistics and
 record projections are derived from these game tables and `player_ratings`; no
 per-account statistics summary table is persisted.
 
@@ -321,11 +209,12 @@ per-account/category/game milestone ledger.
 erDiagram
   accounts ||--o{ online_matches : "creator"
   accounts |o--o{ online_matches : "opponent"
-  online_matches ||--o{ online_games : "one or two legs"
+  online_matches ||--o{ online_games : "legs"
   accounts ||--o{ online_games : "creator"
   accounts |o--o{ online_games : "seated player"
   online_games ||--o{ online_moves : "accepted moves"
   online_games ||--o{ online_results : "result revisions"
+  accounts |o--o{ online_results : "abandoned account"
   online_results |o--o{ online_results : "supersedes"
   online_games ||--o{ online_game_start_ratings : "captures start ratings"
   accounts ||--o{ online_game_start_ratings : "start rating"
@@ -333,8 +222,11 @@ erDiagram
   accounts ||--o{ online_void_audit : "actor"
   accounts |o--o{ online_gate_audit : "administrator actor"
   online_games ||--o| rating_events : "rated game"
+  accounts ||--o{ rating_events : "attacker seat"
+  accounts ||--o{ rating_events : "defender seat"
   rating_events ||--o{ rating_applications : "per account"
-  accounts ||--o{ rating_applications : "application"
+  accounts ||--o{ rating_applications : "application account"
+  accounts ||--o{ rating_applications : "opponent account"
   accounts ||--o{ player_ratings : "current pool rating"
 
   online_matches {
@@ -359,7 +251,7 @@ erDiagram
   online_moves {
     TEXT game_id PK
     INTEGER ply PK
-    INTEGER game_version UK
+    INTEGER game_version
   }
   online_results {
     TEXT game_id PK
@@ -410,12 +302,12 @@ erDiagram
   }
 ```
 
-`online_moves` is append-only and uniquely ties a game version to a ply. Result
+`online_moves` is append-only. Its uniqueness is composite: `UNIQUE(game_id, game_version)`, not a globally unique `game_version`. Result
 revisions never rewrite the original result; the current revision is selected by
 `online_games.result_revision`, with a deferred composite foreign key to
 `online_results`. `rating_events` retains applied/withdrawn history and a monotonic
 global sequence; `rating_applications` and `player_ratings` are derived, rebuildable
-ledgers. `online_creation_metrics`, the timeout gate and gate audit are operational
+projections; `rating_events` is the retained mutable rating ledger. `online_creation_metrics`, the timeout gate and gate audit are operational
 state, not gameplay authority.
 
 ### Player tournaments
@@ -423,7 +315,7 @@ state, not gameplay authority.
 ```mermaid
 erDiagram
   accounts ||--o{ player_tournaments : "creates"
-  accounts ||--o{ player_tournaments : "wins officially"
+  accounts |o--o{ player_tournaments : "wins officially"
   player_tournaments ||--o{ player_tournament_entrants : "registers"
   accounts ||--o{ player_tournament_entrants : "entrant"
   player_tournaments ||--o{ player_tournament_matches : "bracket"
@@ -431,8 +323,8 @@ erDiagram
   accounts |o--o{ player_tournament_audit : "actor"
   player_tournaments ||--o| player_tournament_settlement_queue : "settlement"
   player_tournament_matches ||--o{ player_tournament_legs : "legs"
-  online_games ||--o{ player_tournament_legs : "played as"
-  accounts ||--o{ player_tournament_legs : "seats"
+  online_games ||--o| player_tournament_legs : "played as"
+  accounts ||--o{ player_tournament_legs : "attacker/defender seats"
   accounts |o--o{ player_tournament_matches : "participant or winner"
 
   player_tournaments {
@@ -446,7 +338,7 @@ erDiagram
   player_tournament_entrants {
     TEXT tournament_id PK
     TEXT account_id PK
-    INTEGER seed UK
+    INTEGER seed
     TEXT status
   }
   player_tournament_matches {
@@ -476,7 +368,7 @@ erDiagram
 
 `player_tournament_matches.next_winner_match`, `next_loser_match`, `source_a` and
 `source_b` are application-managed bracket links; they are not declared foreign keys.
-`player_tournament_legs.game_id` is unique and references `online_games`. Audit and
+`player_tournament_entrants` has `UNIQUE(tournament_id, seed)`, not a globally unique seed. `player_tournament_legs.game_id` is unique and references `online_games`. Audit and
 settlement rows are separate from the public bracket. Settlement queue is the only
 declared `ON DELETE CASCADE` child in the schema.
 
@@ -490,17 +382,18 @@ erDiagram
   league_seasons ||--o{ league_achievement_evidence : "evidence"
   league_seasons ||--o{ league_achievement_reconciliation : "reconciles"
   league_seasons ||--o{ league_settlement_queue : "settles"
-  league_seasons ||--o{ league_rebuild_jobs : "rebuilds"
+  league_seasons ||--o| league_rebuild_jobs : "rebuilds"
   online_games ||--o| league_games : "official game"
-  accounts ||--o{ league_games : "two seats"
+  accounts ||--o{ league_games : "first/second seats"
   accounts ||--o{ league_requests : "requests"
   league_requests ||--o| league_queue : "active queue"
-  accounts ||--o{ league_queue : "queues"
-  accounts ||--o{ league_active_players : "one active game"
+  accounts ||--o| league_queue : "queues"
+  accounts ||--o| league_active_players : "one active game"
   league_games ||--o{ league_active_players : "active"
   accounts ||--o{ league_side_balance : "side balance"
-  accounts ||--o{ league_side_pairs : "pair history"
+  accounts ||--o{ league_side_pairs : "first/second accounts"
   league_games ||--o{ league_contributions : "result"
+  league_games |o--o{ league_requests : "matched game"
   accounts ||--o{ league_contributions : "result"
   accounts ||--o{ league_standings : "standing"
   accounts ||--o{ league_achievement_progress : "peak"
@@ -643,11 +536,133 @@ erDiagram
 These four entities are deliberately independent: job metadata, deleted/pre-snapshot
 model provenance, remote-worker registration and AI-tournament run documents do not
 share database foreign keys. Their bytes, job directories and Optuna studies live on
-the filesystem and are documented in [Training data](training-data.md). `jobs.data`
+the filesystem and are documented in [Training data](../training-data.md). `jobs.data`
 contains status/config/progress/result and is indexed by `json_extract(data,'$.status')`;
 `model_history` is metadata only, never model weights; `training_workers.token_hash`
 is a hash of the scoped bearer credential. The `tournaments` table stores headless
 AI-vs-AI tournament runs; it is not `player_tournaments`.
+
+## Declared foreign keys
+
+This is the complete declared foreign-key inventory from `PRAGMA foreign_key_list`
+on a fresh schema. "Required (PK)" means the child column is part of its primary
+key and application inserts always populate it; SQLite legacy rowid tables do not
+automatically add `NOT NULL` to every TEXT primary-key column. Composite rows are one
+foreign key with multiple columns. `Foreign-key enforcement` in the
+[Database overview](README.md#foreign-key-enforcement) explains why these
+declarations are not uniformly enforced on every connection.
+
+| Child column(s) | Parent column(s) | Nullability | On delete |
+| --- | --- | --- | --- |
+| `account_portrait_selection.portrait_id` | `portrait_catalog.id` | Required | NO ACTION |
+| `account_portrait_selection.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `account_portraits.source_achievement_id` | `achievement_catalog.id` | Optional | NO ACTION |
+| `account_portraits.portrait_id` | `portrait_catalog.id` | Required (PK) | NO ACTION |
+| `account_portraits.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `achievement_awards.achievement_id` | `achievement_catalog.id` | Required (PK) | NO ACTION |
+| `achievement_awards.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `game_participants.account_id` | `accounts.id` | Required | NO ACTION |
+| `game_participants.game_id` | `games.id` | Required (PK) | NO ACTION |
+| `games.owner_account_id` | `accounts.id` | Optional | NO ACTION |
+| `league_achievement_evidence.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
+| `league_achievement_evidence.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_achievement_progress.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_achievement_reconciliation.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
+| `league_achievement_reconciliation.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_active_players.game_id` | `league_games.game_id` | Required | NO ACTION |
+| `league_active_players.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_audit.season_id` | `league_seasons.id` | Optional | NO ACTION |
+| `league_audit.actor_id` | `accounts.id` | Optional | NO ACTION |
+| `league_contributions.season_id` | `league_seasons.id` | Required | NO ACTION |
+| `league_contributions.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_contributions.game_id` | `league_games.game_id` | Required (PK) | NO ACTION |
+| `league_games.second_account` | `accounts.id` | Required | NO ACTION |
+| `league_games.first_account` | `accounts.id` | Required | NO ACTION |
+| `league_games.season_id` | `league_seasons.id` | Required | NO ACTION |
+| `league_games.game_id` | `online_games.id` | Required (PK) | NO ACTION |
+| `league_queue.request_id` | `league_requests.id` | Required | NO ACTION |
+| `league_queue.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_rebuild_jobs.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
+| `league_requests.game_id` | `league_games.game_id` | Optional | NO ACTION |
+| `league_requests.account_id` | `accounts.id` | Required | NO ACTION |
+| `league_settlement_queue.season_id` | `league_seasons.id` | Required | NO ACTION |
+| `league_settlement_queue.game_id` | `league_games.game_id` | Required (PK) | NO ACTION |
+| `league_side_balance.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_side_pairs.second_account` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_side_pairs.first_account` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_standings.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `league_standings.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
+| `online_game_start_ratings.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `online_game_start_ratings.game_id` | `online_games.id` | Required (PK) | NO ACTION |
+| `online_games.id`, `online_games.result_revision` | `online_results.game_id`, `online_results.revision` | Optional until completed | NO ACTION |
+| `online_games.defenders_id` | `accounts.id` | Optional | NO ACTION |
+| `online_games.attackers_id` | `accounts.id` | Optional | NO ACTION |
+| `online_games.creator_id` | `accounts.id` | Required | NO ACTION |
+| `online_games.match_id` | `online_matches.id` | Required | NO ACTION |
+| `online_gate_audit.actor_id` | `accounts.id` | Optional | NO ACTION |
+| `online_matches.opponent_id` | `accounts.id` | Optional | NO ACTION |
+| `online_matches.creator_id` | `accounts.id` | Required | NO ACTION |
+| `online_moves.game_id` | `online_games.id` | Required (PK) | NO ACTION |
+| `online_results.game_id`, `online_results.supersedes` | `online_results.game_id`, `online_results.revision` | Optional (`supersedes` NULL for revision 1) | NO ACTION |
+| `online_results.abandoned_account_id` | `accounts.id` | Optional | NO ACTION |
+| `online_results.game_id` | `online_games.id` | Required (PK) | NO ACTION |
+| `online_void_audit.actor_id` | `accounts.id` | Required | NO ACTION |
+| `online_void_audit.game_id` | `online_games.id` | Required (PK) | NO ACTION |
+| `player_ratings.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `player_tournament_audit.actor_id` | `accounts.id` | Optional | NO ACTION |
+| `player_tournament_audit.tournament_id` | `player_tournaments.id` | Required | NO ACTION |
+| `player_tournament_entrants.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `player_tournament_entrants.tournament_id` | `player_tournaments.id` | Required (PK) | NO ACTION |
+| `player_tournament_legs.defenders_id` | `accounts.id` | Required | NO ACTION |
+| `player_tournament_legs.attackers_id` | `accounts.id` | Required | NO ACTION |
+| `player_tournament_legs.game_id` | `online_games.id` | Required | NO ACTION |
+| `player_tournament_legs.match_id` | `player_tournament_matches.id` | Required (PK) | NO ACTION |
+| `player_tournament_matches.loser` | `accounts.id` | Optional | NO ACTION |
+| `player_tournament_matches.winner` | `accounts.id` | Optional | NO ACTION |
+| `player_tournament_matches.participant_b` | `accounts.id` | Optional | NO ACTION |
+| `player_tournament_matches.participant_a` | `accounts.id` | Optional | NO ACTION |
+| `player_tournament_matches.tournament_id` | `player_tournaments.id` | Required | NO ACTION |
+| `player_tournament_settlement_queue.tournament_id` | `player_tournaments.id` | Required (PK) | CASCADE |
+| `player_tournaments.official_winner` | `accounts.id` | Optional | NO ACTION |
+| `player_tournaments.created_by` | `accounts.id` | Required | NO ACTION |
+| `players.owner_account_id` | `accounts.id` | Optional | NO ACTION |
+| `portrait_catalog.unlock_achievement_id` | `achievement_catalog.id` | Optional | NO ACTION |
+| `rating_applications.opponent_id` | `accounts.id` | Required | NO ACTION |
+| `rating_applications.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `rating_applications.game_id` | `rating_events.game_id` | Required (PK) | NO ACTION |
+| `rating_events.defenders_id` | `accounts.id` | Required | NO ACTION |
+| `rating_events.attackers_id` | `accounts.id` | Required | NO ACTION |
+| `rating_events.game_id` | `online_games.id` | Required (PK) | NO ACTION |
+| `replay_analysis_completions.account_id` | `accounts.id` | Required (PK) | NO ACTION |
+| `sessions.account_id` | `accounts.id` | Required | NO ACTION |
+
+Declared foreign keys cover online, account-owner, progression, league and
+tournament relationships. They do **not** cover `account_tokens`, `account_mail`,
+`game_analysis`, `game_analytics`, `advisor_analysis`, `league_match_cursor` or the
+application-level bracket links; those are listed below with their actual
+application-managed relationship.
+
+## Application-managed associations
+
+These relationships are implemented by store/service code or JSON references, not
+by a declared SQLite foreign key. They are included because deleting one side
+without the other can leave orphaned or misleading data.
+
+| Child / reference | Parent / target | Relationship | Cleanup or validation |
+| --- | --- | --- | --- |
+| `account_tokens.account_id` | `accounts.id` | One account to zero/one token per purpose | Account/registration code deletes tokens; no FK. |
+| `account_mail.account_id` | `accounts.id` | One account to zero/one mail row per purpose | Account/registration code deletes/prunes mail; no FK. |
+| `game_analysis.game_id` | `games.id` | One game to zero/many position reports | `discard_games` deletes reports. |
+| `game_analytics.game_id` | `games.id` | One game to zero/one preference row | `discard_games` deletes preferences. |
+| `advisor_analysis.game_id` | `games.id` | One game to zero/many revision reports | `discard_games` deletes reports. |
+| `league_match_cursor.account_id` | `accounts.id` | Last matched account hint per ruleset | Rebuilt/replaced by matchmaking; no FK. |
+| `player_tournament_matches.source_a`, `source_b`, `next_winner_match`, `next_loser_match` | bracket match/seed identifiers | Application bracket links | Validated by bracket generation/settlement; no FK. |
+| `games.data` player/model IDs | `players.id`, model registry IDs | JSON references plus resolved display metadata | Historical records may retain names/IDs after a player/model is deleted; no FK. |
+| `entity_runes.entity_key` | polymorphic `player:<id>` / `model:<id>` keys | Presentation identity allocation | Rows are not deleted by the target entity lifecycle. |
+
+`game_participants` is a special case: it has declared foreign keys but is currently
+not read or written by application code. It is an inactive schema entity, not the
+authoritative seat source.
 
 ## Table reference
 
@@ -700,7 +715,7 @@ shown.
 | `online_games` | Authoritative online leg, seat/clock/state record | `id` | `rated_intent` is compatibility-constrained to 0; rating eligibility comes from the match/account policy. FKs to match/accounts; unique `(creator_id,creation_request)` and `(match_id,leg)`; `category='online'`; status/start/result/clock CHECKs; deferred composite FK `(id,result_revision) → online_results(game_id,revision)`; indexes `online_due(deadline,id) WHERE status='active'`, `online_updated`, `online_created`, seat indexes and waiting-creator partial index. Immutable-configuration, transition and clock triggers. |
 | `online_moves` | Append-only accepted moves | `game_id, ply` | `game_id → online_games.id`; unique `(game_id,game_version)`; source/target range checks; append-only update/delete triggers. |
 | `online_results` | Append-only result revisions and terminal payload | `game_id, revision` | `game_id → online_games.id`; self FK `supersedes`; revision-chain and eligibility checks; payload must be valid JSON; append-only triggers. |
-| `online_game_start_ratings` | Immutable rating snapshot at activation | `game_id, account_id` | FKs to online game and account; `pool`, rating, captured time; index `online_start_ratings_account`. |
+| `online_game_start_ratings` | Activation-time rating snapshot, retained by application convention | `game_id, account_id` | FKs to online game and account; `pool`, rating, captured time; index `online_start_ratings_account`. No append-only trigger; normal code only inserts and pool rebuilds do not rewrite it. |
 | `online_creation_metrics` | Coarse admission-denial counters | `reason` | Reasons are `waiting_limit`/`creation_rate`; denials and last timestamps; not gameplay authority. |
 | `online_void_audit` | One audit record per voided game | `game_id` | `game_id → online_games.id`; `actor_id → accounts.id`; append-only triggers. |
 | `online_timeout_gate` | Single-row timeout-finalization gate | `id` (`CHECK(id=1)`) | `enabled`, monotonic `version`, `updated_at`; toggled by administrators/restore. |
@@ -758,6 +773,19 @@ shown.
 
 ## Data integrity and lifecycle
 
+### Data classes
+
+Do not treat every historical-looking row as append-only. The implementation has
+five distinct classes:
+
+| Class | Tables / records | Guarantee |
+| --- | --- | --- |
+| Database-enforced append-only | `online_moves`, `online_results`, `online_void_audit`, `online_gate_audit`, `achievement_awards`, `account_portraits`, `replay_analysis_completions`, `player_tournament_audit`, `league_audit` | `BEFORE UPDATE`/`BEFORE DELETE` triggers abort the operation. This is the `APPEND_ONLY` inventory in `online_migrations.py`. |
+| Insert-only/permanent by application convention | `online_game_start_ratings`, `model_history`, `entity_runes` | Normal application code has no update/delete path. No append-only trigger protects these rows; a manual or future code path could change them. Start-rating rows are excluded from pool rebuilds, so they retain activation-time values in normal operation. |
+| Mutable authoritative state | `accounts`, `sessions`, `games`, `online_matches`, `online_games`, `player_tournaments`, `league_games`, `league_requests`, `league_queue`, `online_timeout_gate` | Mutable state with transaction, version, status, ownership or guard-trigger checks. Online configuration/transition triggers constrain specific columns, not every update. |
+| Rebuildable projections/calculation records | `rating_applications`, `player_ratings`, `league_contributions`, `league_standings` | Rebuilt from authoritative events/provenance by rating pools and League rebuilds; deletion/reinsertion is expected. `rating_events` is the retained, mutable rating ledger (applied/withdrawn state and effective revision) from which applications are derived. |
+| Operational queues, cursors, counters and recovery state | `account_mail`, `account_limits`, `login_attempts`, `online_creation_metrics`, `online_gate_audit`, `player_tournament_settlement_queue`, `league_match_cursor`, `league_active_players`, `league_settlement_queue`, `league_achievement_evidence`, `league_achievement_reconciliation`, `league_rebuild_jobs`, `jobs`, `training_workers` | Bounded/retryable operational state. Some tables also have historical meaning (for example settlement attempts); absence of a row is not proof that related authoritative work completed. |
+
 ### Enforced by SQLite
 
 - Primary keys, unique constraints and `CHECK` expressions listed above.
@@ -789,7 +817,7 @@ shown.
 - **Account security:** passwords use a memory-hard hash; sessions store only token
   and CSRF hashes; verification/reset tokens store hashes; mail queue rows retain an
   address hash and lease state. Password/role/active changes revoke sessions and
-  reset-token state as documented in [Accounts](accounts.md).
+  reset-token state as documented in [Accounts](../accounts.md).
 - **Local games:** creation inserts a `games` row; every mutation uses the expected
   version in an immediate transaction; deletion removes the game and its
   `game_analysis`, `game_analytics` and `advisor_analysis` rows in the same
@@ -802,7 +830,9 @@ shown.
 - **Ratings:** result revisions write rating events/applications/running ratings in
   one transaction. A correction/void marks the event withdrawn, retains its sequence,
   and rebuilds the affected pool by replaying applied events. `rating_applications`
-  and `player_ratings` can be reconstructed; start-rating snapshots are immutable.
+  and `player_ratings` can be reconstructed. Start-rating snapshots are insert-only
+  by application convention: normal pool rebuilds preserve them, but no database
+  trigger enforces that rule.
 - **Progression:** catalogs are reseeded from code on startup; awards/entitlements
   are permanent and idempotent. Later corrections affect future milestones only.
   League peak progress is permanent; reconciliation evidence/cursors are durable.
@@ -819,8 +849,9 @@ shown.
   `model_history` provenance for old games/replays. Worker tokens are hashes.
 - **Cleanup/retention:** expired sessions/tokens, old rate-limit buckets, completed
   mail rows and expired queue entries are pruned by bounded application sweeps.
-  Append-only audit/result/rating history is not time-pruned. There is no general
-  data-retention policy for online authority beyond deployment restore/backup.
+  Append-only audit/result history and the rating ledger are not time-pruned. There
+  is no general data-retention policy for online authority beyond deployment
+  restore/backup.
 
 ### Deleting and changing rows safely
 
@@ -832,245 +863,10 @@ shown.
 4. Preserve optimistic versions on gameplay/tournament/League rows.
 5. Update the owning domain's tests and the table reference when lifecycle changes.
 
-## Schema management and migrations
 
-### Initialization and upgrade
+## Related domain references
 
-`create_app()` constructs `Store($HNEFATAFL_DATA_DIR/hnefatafl.sqlite3)` during
-application startup. A new `Store`:
-
-1. Creates the data root and opens the database.
-2. Enables WAL and creates the original base tables (`games`, `players`, `jobs`,
-   `model_history`).
-3. Enters an immediate transaction, refuses a `PRAGMA user_version` newer than
-   `SCHEMA_VERSION` (26), applies additive base tables/indexes/columns, then runs
-   `migrate_accounts`, `migrate_online`, `migrate_leagues` (inside online
-   migration), `migrate_profiles` and `migrate_league_recovery`.
-4. Seeds achievement/portrait catalogs and applies bounded historical backfills.
-5. Writes `PRAGMA user_version=26` last and commits. Any exception rolls the
-   schema transaction back; SQLite DDL is transactional. WAL mode itself is a
-   persistent database property and is not rolled back.
-6. Reserves runes for existing historical players and returns the store.
-
-`python -m hnefatafl.accounts migrate --data-dir <absolute-data-root>` opens the same
-`Store`, runs the same migration path and prints the ready schema version. It is
-useful for an explicit pre-start migration and uses the same code as service
-startup. `check-collisions` is read-only and does not create a missing database.
-
-### During application updates
-
-The updater stops writers, takes its verified pre-deployment snapshot and activates
-the target release before the new service starts. The target release's `Store`
-performs the schema migration during startup, before routes serve requests. There is
-no separate online migration daemon and no server-side database migration service.
-Compatibility preflight, snapshot retention and recovery are operational procedures;
-follow [Updating](../installation/updating.md), not a hand-written SQL sequence.
-
-### Versioning and compatibility
-
-- `SCHEMA_VERSION=26` is a single global ceiling. Individual migration modules are
-  idempotent helpers, not independently versioned databases.
-- `CREATE TABLE/INDEX IF NOT EXISTS` and conditional `ALTER TABLE ... ADD COLUMN`
-  make repeated startup safe. Some additive indexes were intentionally added without
-  a version bump; semantic/schema changes that must block older releases or affect
-  restore compatibility require a version bump and updated compatibility tests.
-- A database with a newer `user_version` is refused at startup with
-  `This database uses a newer unsupported schema`.
-- Legacy/current migration fixtures cover schema 8/9 through the current schema in
-  `tests/test_account_migrations.py`, `tests/test_online_migrations.py`,
-  `tests/test_league_migrations.py`, `tests/test_local_games.py` and
-  `tests/test_deployment_cross_version.py`.
-- Automatic restore retains authoritative online/league state only when live and
-  restored schemas and column sets match exactly (`retain_online_on_restore`).
-  It replaces retained tables in child-first order and reinstates append-only
-  triggers. Schema mismatch raises `Online schema changed; manual recovery is
-  required`. See [Online retention and restore](#online-retention-and-restore).
-
-### Failure and rollback limits
-
-- Migrations are forward-only. There is no down-migration command, automatic
-  schema downgrade or portable reverse migration.
-- A pre-upgrade snapshot is not automatically a safe downgrade target after a
-  successful migration. Deployment preflight refuses replacing a schema-26 live
-  database with an older-schema snapshot; manual reviewed recovery is required.
-  Operational procedures are in [Updating](../installation/updating.md) and
-  [Deployment internals](deployment.md#retention-snapshots-and-schema-authority).
-- A failed migration leaves the prior committed schema version and rolls back the
-  migration transaction. Restore the matching release/snapshot only after checking
-  the live database, journal and snapshot identities; do not force a downgrade.
-- Account normalization collisions stop migration before rewriting identities;
-  resolve them with the read-only collision report and reviewed plan.
-
-### Online retention and restore
-
-`hnefatafl/online_migrations.py` defines `ONLINE_TABLES` in parent-before-child order,
-`APPEND_ONLY` tables with immutable triggers and restore compatibility checks.
-`retain_online_on_restore` operates only on a stopped-writer candidate, retains live
-authority, verifies matching columns/version, clears retained tables child-first,
-inserts them parent-first and then pauses timeout processing with an audit row.
-League tables are part of this retained inventory. New authoritative online/league
-tables must be added to the appropriate ordered list and to restore tests;
-derived/cache tables must not silently become authority.
-
-## Database development and testing
-
-### Source map
-
-| Area | Primary files |
-| --- | --- |
-| Core store, connection/transaction lifecycle, base tables, game/analysis/job/tournament/worker access | `hnefatafl/storage.py` |
-| Global schema version, online/rating/progression/tournament/league migration orchestration, triggers, retained restore | `hnefatafl/online_migrations.py` |
-| Account security migration and normalization collision preflight | `hnefatafl/account_migrations.py` |
-| Profile columns/publication exceptions | `hnefatafl/profile_migrations.py` |
-| League schema and durable recovery tables | `hnefatafl/league_migrations.py`, `hnefatafl/league_recovery_migrations.py` |
-| Online lifecycle and writer leases | `hnefatafl/online_core.py` |
-| Rating ledger/rebuilds | `hnefatafl/online_ratings.py` |
-| Progression catalogs/awards/portraits | `hnefatafl/progression.py` |
-| Player tournaments and settlement | `hnefatafl/player_tournaments.py`, `hnefatafl/player_tournament_settlement.py` |
-| Leagues, administration and result settlement | `hnefatafl/leagues.py`, `hnefatafl/league_administration.py`, `hnefatafl/league_results.py` |
-| Accounts, sessions, registration and profile API | `hnefatafl/auth.py`, `hnefatafl/registration.py`, `hnefatafl/accounts.py`, `hnefatafl/profile_api.py` |
-| Jobs, model registry, workers and study DBs | `hnefatafl/job_deletion.py`, `hnefatafl/models.py`, `hnefatafl/remote_training.py`, `hnefatafl/job_studies.py` |
-
-### Local database workflow
-
-```sh
-make install
-HNEFATAFL_DATA_DIR=/absolute/disposable/data .venv/bin/python -m hnefatafl.accounts migrate \
-  --data-dir /absolute/disposable/data
-HNEFATAFL_DATA_DIR=/absolute/disposable/data .venv/bin/python -m hnefatafl.accounts init-admin
-HNEFATAFL_DATA_DIR=/absolute/disposable/data bash scripts/start.sh
-```
-
-The service creates/migrates the database on start. For inspection use the SQLite
-CLI against the disposable file (the database is not a network service):
-
-```sh
-sqlite3 /absolute/disposable/data/hnefatafl.sqlite3 'PRAGMA user_version;'
-sqlite3 /absolute/disposable/data/hnefatafl.sqlite3 '.tables'
-sqlite3 /absolute/disposable/data/hnefatafl.sqlite3 '.schema online_games'
-sqlite3 /absolute/disposable/data/hnefatafl.sqlite3 \
-  "SELECT id,status,version FROM online_games ORDER BY created_at DESC LIMIT 20;"
-```
-
-Include `hnefatafl.sqlite3-wal` and `-shm` if copying a live database; stop writers
-or use the supported backup path instead. Never point development commands at
-production data.
-
-### Adding a table, column, index or relationship
-
-1. Add idempotent DDL to the owning migration function. Do not edit an already
-   applied definition in place without a compatibility plan.
-2. Add typed columns for identity, ownership, status, ordering/uniqueness and
-   values used in queries. Keep large/evolving payloads in validated JSON rather
-   than unconstrained visible columns.
-3. Declare foreign keys and `ON DELETE` behaviour in the schema **and** implement
-   explicit dependent cleanup because general connections do not enforce FKs.
-4. Add indexes for every new high-volume lookup/order; use partial indexes for
-   active/due/live subsets. Update `ONLINE_TABLES`/`LEAGUE_TABLES` when the table
-   belongs to retained authoritative online/league state.
-5. Update `APPEND_ONLY` if the table must reject updates/deletes; add the
-   corresponding trigger.
-6. Bump `SCHEMA_VERSION` when older releases/restores must reject the file; update
-   schema compatibility tests and operational schema references. Purely additive
-   indexes may follow the existing `IF NOT EXISTS` convention.
-7. Update `docs/API_PERMISSIONS.json` only if a route/permission changes (not
-   required for internal schema work), and update this page when the data model or
-   lifecycle changes.
-8. Add tests for fresh creation, a legacy/upgrade fixture, invalid data, dependent
-   deletion, restore compatibility and any append-only/trigger semantics.
-
-### Testing migrations and isolation
-
-- Use `tmp_path`/disposable data roots and `Store(path)`/`create_app(path)`; never
-  reuse the developer's `data` directory.
-- `tests/test_account_migrations.py` builds schema 8 and checks normalization,
-  version refusal and preservation.
-- `tests/test_online_migrations.py` builds schema 9, checks retained restore,
-  append-only/online invariants and current version.
-- `tests/test_league_migrations.py` exercises the reviewed League preview layout,
-  queue/settlement retries and restore retention.
-- `tests/test_local_games.py`, `tests/test_profile.py`, `tests/test_progression.py`,
-  `tests/test_ratings.py`, `tests/test_player_tournaments.py`,
-  `tests/test_online_core.py` and `tests/test_remote_worker.py` cover domain
-  lifecycle, constraints and concurrency.
-- Deployment tests stop writers, verify snapshot/database schema compatibility and
-  refuse unsafe downgrades. `make deployment-cross-version` runs real pinned
-  historical schemas; it is heavyweight and must be run serially per the
-  [testing rules](testing.md).
-- Browser/API tests use disposable SQLite processes and never production records.
-  Use `HNEFATAFL_DATA_DIR` for any manual server/CLI run.
-- `tests/historical_fixture.py` builds pinned historical data for cross-version
-  checks; `tests/record_fixtures.py` writes through real authenticated/owned APIs
-  rather than bypassing route/store contracts.
-
-Focused migration and persistence checks:
-
-```sh
-.venv/bin/python -m pytest tests/test_account_migrations.py tests/test_online_migrations.py \
-  tests/test_league_migrations.py tests/test_local_games.py tests/test_progression.py \
-  tests/test_ratings.py tests/test_player_tournaments.py tests/test_remote_worker.py -q
-```
-
-Stop services/child processes afterwards and do not run overlapping heavyweight
-suites on a constrained host; use `make check` for the full repository gate and
-`make deployment-cross-version` only when its built-frontend/historical-ref
-prerequisites are available. See [Testing](testing.md).
-
-### Concurrency, security and review checklist
-
-- Wrap read-then-write mutations in `BEGIN IMMEDIATE` and preserve expected versions.
-- Do not add a second writer process or assume SQLite network-file semantics.
-- Store only hashes for credentials/tokens; never log passwords, session tokens,
-  CSRF tokens, mail lease secrets or private profile fields.
-- Keep account ownership checks and JSON validation at the route/service boundary;
-  database constraints are a second line of defence, not a replacement.
-- Preserve append-only audit/result rows and rune non-recycling.
-- Verify backup/restore of the whole data root, not just the main database file,
-  after schema changes.
-
-## Database findings
-
-These are observations from validating the current implementation; this
-documentation change does not alter application behaviour.
-
-1. **Foreign-key enforcement is connection-dependent.** `PRAGMA foreign_keys=ON` is
-   applied only to `reuse_writer=True` online connections. General account, game,
-   analysis, training, progression, tournament and League transactions run with
-   SQLite's default enforcement disabled. Declared FKs therefore do not uniformly
-   protect those paths. Any delete/relationship change must use explicit cleanup and
-   tests until enforcement is made consistent.
-2. **`game_participants` is currently unused.** It is created with FKs and a
-   composite primary key, but no application code reads or writes it, and
-   `discard_games` does not clean it. Treat it as declared-but-inactive schema rather
-   than a maintained seat-authority table.
-3. **`games.category` has no database `CHECK`.** The column is `NOT NULL` with a
-   default, but stored values (`account-single-player`, `local`) are constrained only
-   by application code; `online` is a read projection, not a stored games category.
-4. **Several JSON payloads have no database shape validation.** `games.data`,
-   `jobs.data`, `training_workers.data`, `game_analysis.data` and related analysis
-   documents rely on application validation; only selected fields (for example
-   online position/result payloads) have `json_valid` checks or expression indexes.
-5. **Account deletion is not implemented.** Accounts can be deactivated/demoted and
-   sessions revoked, but there is no general hard-delete or retention/anonymization
-   path. Account-scoped foreign-key cleanup must not be assumed to exist.
-6. **Child cleanup for account/token/mail tables is application-managed.** These
-   tables have no account FK (or depend on the general FK caveat above), so future
-   account lifecycle changes must explicitly clean them.
-
-## Related references
-
-- [Architecture overview](architecture.md) for module and deployment boundaries.
-- [Accounts](accounts.md), [Security](security.md) for authentication, profiles and
-  authorization semantics.
-- [Game authority](game-authority.md), [Analysis](analysis.md) for local game and
-  analysis payload/lifecycle contracts.
-- [Online authority](online-authority.md), [Rating authority](rating-authority.md),
-  [League authority](league-authority.md), [Tournament authority](tournament-authority.md)
-  and [Progression authority](progression-authority.md) for domain rules.
-- [Training data](training-data.md), [Worker protocol](worker-protocol.md) for
-  filesystem/checkpoint/worker boundaries.
-- [Installation data root](../installation/installation.md#data-and-configuration),
-  [Updating and recovery](../installation/updating.md) and
-  [Deployment internals](deployment.md) for operator backup, update, restore and
-  rollback procedures.
-- [Testing](testing.md) for suite commands and resource limits.
+- [Game authority](../game-authority.md), [Analysis](../analysis.md) for local-game and analysis payload contracts.
+- [Online authority](../online-authority.md), [Rating authority](../rating-authority.md), [League authority](../league-authority.md), [Tournament authority](../tournament-authority.md) and [Progression authority](../progression-authority.md) for domain rules.
+- [Accounts](../accounts.md) and [Security](../security.md) for account, session and authorization semantics.
+- [Training data](../training-data.md) and [Worker protocol](../worker-protocol.md) for filesystem/checkpoint/worker boundaries.

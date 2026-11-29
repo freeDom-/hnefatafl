@@ -20,7 +20,7 @@
 | Command | Checks |
 | --- | --- |
 | `make check` | Docs, lint/format, both type checks, backend/frontend tests, production build |
-| `make docs` | Markdown links/anchors/images/reachability + checker regression tests |
+| `make docs` | Markdown links/anchors/images/reachability, checker regressions and database-doc/schema consistency |
 | `make lint` | Ruff and Prettier checks without rewriting |
 | `make typecheck` | mypy and TypeScript |
 | `make test` | pytest and Vitest |
