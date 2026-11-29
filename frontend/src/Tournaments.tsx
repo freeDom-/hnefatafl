@@ -21,7 +21,8 @@ import {
   readImportedTournamentConfig,
   TournamentConfigImportError,
 } from './tournamentConfigImport';
-import { getLocale, t, useI18n } from './i18n';
+import { addGermanTranslations, getLocale, t, useI18n } from './i18n';
+import germanExecution from './locales/de-tournament-execution';
 import type { AIProfile, Game, Model, Ruleset } from './types';
 import type {
   Tournament,
@@ -41,6 +42,8 @@ import { defaultTournamentExecution } from './tournamentExecution';
 import './features.css';
 import './tournaments.css';
 import './workshopConsolidation.css';
+
+addGermanTranslations(germanExecution);
 
 const date = (value: string, locale: string) =>
   new Date(value).toLocaleDateString(locale, {
