@@ -31,7 +31,7 @@ offers resend.
 ![Verification resend](../../assets/game/game-verify-email.jpg)
 
 **Controls and restrictions:** registration and mail delivery are operator-enabled;
-only the newest link works; responses do not reveal account existence.
+responses do not reveal account existence.
 
 ## Password recovery
 
@@ -54,22 +54,40 @@ only with a valid token; invalid/expired links offer a new request.
 
 ![Profile personal information, account security and appearance](../../assets/game/game-profile.jpg)
 
-**Main functionality:** selected portrait, display name, country, city, biography,
-optional birth date/public age; email verification and password change; appearance
-settings.
+**Main functionality:** selected portrait, display name, country, city, optional
+date of birth, email verification and password change, and appearance settings.
 
-**Profile publication:** all optional fields may be empty. A populated field is
-public; clearing it withdraws its value. There are no permanent sharing checkboxes.
-Previously saved private values remain private until that specific field is edited or
-reconfirmed. A display name is shown with **(@username)** when it differs from the
-username and is non-unique. Country/city appear in the detailed leaderboard. A
-complete birth date produces only an integer public age using UTC; the full date and
-birth year stay private. Unsafe control/bidirectional characters are rejected and
-length limits count Unicode code points.
+**Profile fields:**
+
+| Field | Handling |
+| --- | --- |
+| Display name | Editable; at most 80 Unicode code points |
+| Country | Editable; ISO country catalog; shown in the detailed leaderboard |
+| City | Editable; at most 100 Unicode code points; shown in the detailed leaderboard |
+| Date of birth | Editable and optional; the detailed leaderboard shows derived integer age; the full date stays private |
+| Username, email, verification | Read-only owner information; the username is the public identity and email stays private |
+| Selected portrait | Read-only here; equip portraits in the Hall of Renown |
+| Legacy birth year | Read-only private hint retained until a full date is entered or cleared |
+| Legacy publication exceptions | Saved display name, country or city can remain unpublished after migration |
+
+Display names and cities are NFC-normalized, reject control/bidirectional
+characters and enforce their code-point limits. Birth dates are complete ISO dates
+from 1900-01-01 through the current UTC date.
+
+**Profile publication:** all editable fields are optional. A populated editable
+field becomes public, with the date-of-birth exception described in the table,
+unless a legacy publication exception applies. Clearing a field withdraws its public
+value. Legacy exceptions keep a previously private display name, country or city
+private until that field is edited or explicitly reconfirmed with **Publish saved …
+on save**. There are no permanent publication checkboxes. A display name is shown
+with **(@username)** when it differs from the username; equal values omit the
+duplicate attribution.
 
 **Account security:** unverified accounts can resend verification; password changes
-require the current password. Verification/reset links are single-use and only the
-newest works. The profile never displays raw tokens.
+require the current password and a new password of 12–256 characters with at least
+four distinct characters. A successful password change keeps the submitting session
+and signs out other sessions. Verification/reset links are single-use, expiring and
+only the newest works. The profile never displays raw tokens.
 
 **Appearance and identity:** choose a UI theme (King's Table, Iron Ash, Saga Hall,
 Classic Table), board (Golden oak, Old walnut, Fjord slate), tokens (Classic stones,
