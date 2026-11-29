@@ -952,6 +952,14 @@
     "user_specific": false
   },
   {
+    "method": "GET",
+    "route": "/api/tournaments/executors",
+    "authentication": "session",
+    "permission": "tournaments",
+    "persistent_state": true,
+    "user_specific": false
+  },
+  {
     "method": "DELETE",
     "route": "/api/tournaments/{tournament_id}",
     "authentication": "session",
@@ -1178,6 +1186,30 @@
   {
     "method": "GET",
     "route": "/api/worker/jobs/{job_id}/resume",
+    "authentication": "worker bearer + lease",
+    "permission": "worker",
+    "persistent_state": true,
+    "user_specific": false
+  },
+  {
+    "method": "POST",
+    "route": "/api/worker/tournaments/{job_id}/finish",
+    "authentication": "worker bearer + lease",
+    "permission": "worker",
+    "persistent_state": true,
+    "user_specific": false
+  },
+  {
+    "method": "GET",
+    "route": "/api/worker/tournaments/{job_id}/models/{model_id}",
+    "authentication": "worker bearer + lease",
+    "permission": "worker",
+    "persistent_state": true,
+    "user_specific": false
+  },
+  {
+    "method": "POST",
+    "route": "/api/worker/tournaments/{job_id}/report",
     "authentication": "worker bearer + lease",
     "permission": "worker",
     "persistent_state": true,

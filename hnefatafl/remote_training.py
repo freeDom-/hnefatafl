@@ -161,6 +161,8 @@ def validate_inference_capabilities(capabilities: dict) -> None:
         or any(type(item) is not int or not 1 <= item <= 1000 for item in state_versions)
     ):
         fail("Invalid worker hyper_adaptation_state_versions capability.")
+    if "ai_tournaments" in capabilities and type(capabilities["ai_tournaments"]) is not bool:
+        fail("Invalid worker ai_tournaments capability.")
     backends = capabilities.get("inference_backends", ["pytorch"])
     if (
         not isinstance(backends, list)
@@ -420,6 +422,7 @@ class RemoteTraining:
         self.server_build = dict(server_build)
         self.lease_seconds = 120
         self.heartbeat_interval = 10
+        self.tournaments: Any = None
 
     def compatibility(self, worker: dict) -> dict:
         capabilities = worker.get("capabilities", {})
@@ -562,6 +565,8 @@ class RemoteTraining:
         return visible
 
     def reconcile(self) -> None:
+        if self.tournaments is not None:
+            self.tournaments.reconcile()
         for job in self.store.jobs(statuses=("running", "cancelling")):
             if job.get("execution") != "remote" or job["status"] not in {"running", "cancelling"}:
                 continue
@@ -844,6 +849,8 @@ class RemoteTraining:
                             error="The remote worker was revoked.",
                         )
                         self.store.save_job(job)
+                if self.tournaments is not None:
+                    self.tournaments.revoke(worker_id)
                 return {"revoked": True, "worker_id": worker_id}
 
         @app.post("/api/worker/heartbeat")
@@ -891,7 +898,18 @@ class RemoteTraining:
                 if available is not None and available["status"] not in {"running", "cancelling"}:
                     fail("This claim has already ended. Use a new claim request.", 409)
                 active = self.public_worker(worker)["active_jobs"]
-                if available is None and compatibility["eligible"] and active < worker["capacity"]:
+                remote_tournament, exclusive = None, False
+                if available is None and self.tournaments is not None:
+                    assert authorization is not None
+                    remote_tournament, exclusive = self.tournaments.claim(
+                        worker, compatibility, request.request_id, authorization[7:], active
+                    )
+                if (
+                    available is None
+                    and not exclusive
+                    and compatibility["eligible"]
+                    and active < worker["capacity"]
+                ):
                     available = next(
                         (
                             job
@@ -908,7 +926,7 @@ class RemoteTraining:
                         None,
                     )
                 reply: dict = {
-                    "job": None,
+                    "job": remote_tournament,
                     "heartbeat_interval": self.heartbeat_interval,
                     "lease_seconds": self.lease_seconds,
                     "compatibility": compatibility,

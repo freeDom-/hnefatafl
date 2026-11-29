@@ -812,9 +812,13 @@ class Store:
     def active_worker_jobs(self) -> dict[str, int]:
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT json_extract(data, '$.worker_id') AS worker_id, count(*) AS active "
-                "FROM jobs WHERE json_extract(data, '$.status') IN ('running','cancelling') "
-                "GROUP BY json_extract(data, '$.worker_id')"
+                "SELECT worker_id, count(*) AS active FROM ("
+                "SELECT json_extract(data, '$.worker_id') AS worker_id FROM jobs "
+                "WHERE json_extract(data, '$.status') IN ('running','cancelling') "
+                "UNION ALL SELECT json_extract(data, '$.remote.worker_id') FROM tournaments "
+                "WHERE json_extract(data, '$.status') = 'running' "
+                "AND json_extract(data, '$.remote.expires') > unixepoch('now')) "
+                "WHERE worker_id IS NOT NULL GROUP BY worker_id"
             ).fetchall()
         return {row["worker_id"]: row["active"] for row in rows if row["worker_id"] is not None}
 
@@ -875,6 +879,21 @@ class Store:
                 f"SELECT {column} AS data FROM tournaments ORDER BY created_at DESC,id"
             ).fetchall()
         return [json.loads(row["data"]) for row in rows]
+
+    def remote_tournaments(self, worker_id: str | None = None) -> list[dict]:
+        """Read lease metadata without decoding retained replays on worker polls."""
+        if worker_id is None:
+            where = "json_type(data, '$.remote') = 'object' AND json_extract(data, '$.status') = 'running'"
+            params: tuple = ()
+        else:
+            where = "json_extract(data, '$.remote.target_worker_id') = ?"
+            params = (worker_id,)
+        with self.connection() as connection:
+            rows = connection.execute(
+                f"SELECT json_remove(data, '$.result') FROM tournaments WHERE {where} ORDER BY created_at,id",
+                params,
+            )
+            return [json.loads(row[0]) for row in rows]
 
     def update_tournament(
         self, tournament_id: str, changes: dict, *, running: bool = False

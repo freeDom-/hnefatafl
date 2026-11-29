@@ -6,7 +6,7 @@ import time
 from typing import Callable, Generator
 
 from .ai import choose_move, mcts_context
-from .cooperative import CooperativeSearch
+from .cooperative import CooperativeSearch, single_identity
 from .engine import State, apply_move, new_game
 from .inference import ExactInferenceCache, InferenceMetrics, policy_value_batch
 from .inference_backends import create_inference
@@ -49,15 +49,7 @@ def game_context(
             search = mcts_context(
                 state, settings, diagnostics=details, should_stop=should_stop, neural=neural
             )
-            try:
-                pending = next(search)
-                while True:
-                    result = yield model_index, pending
-                    pending = search.send(result)
-            except StopIteration as finished:
-                policy = finished.value
-            finally:
-                search.close()
+            policy = yield from single_identity(search, identity=model_index)
             move = max(policy, key=lambda action: policy[action])
         else:
             move = choose_move(state, settings, diagnostics=details, should_stop=should_stop)

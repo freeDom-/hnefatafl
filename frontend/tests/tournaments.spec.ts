@@ -781,3 +781,38 @@ test('randomized round-robin openings pair swapped seats and replay the generate
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await request.delete(`${tournamentApi}/${record.id}`)).ok()).toBe(true);
 });
+
+test('execution controls save effective limits and stable replay IDs', async ({ page }) => {
+  await page.goto('/tournaments');
+  await page.getByRole('button', { name: 'New tournament' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set up a tournament' });
+  await dialog.getByRole('button', { name: 'Advanced execution settings' }).click();
+  await dialog.getByLabel('Execution mode', { exact: true }).selectOption('batched');
+  await dialog.getByLabel('Concurrent games', { exact: true }).fill('1');
+  await dialog.getByLabel('Maximum inference batch size', { exact: true }).fill('8');
+  await dialog.getByLabel('Move limit per game').fill('1');
+  const created = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/tournaments',
+  );
+  await dialog.getByRole('button', { name: 'Start tournament' }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  expect(saved.config.execution).toMatchObject({
+    mode: 'batched',
+    concurrent_games: 1,
+    inference_batch_size: 8,
+  });
+  await expect(page.getByRole('region', { name: 'Tournament execution' })).toContainText(
+    'Sequential',
+  );
+  await expect(page.getByRole('region', { name: 'Tournament execution' })).toContainText(
+    '2 unfinished',
+  );
+  const results = await page.request.get(`/api/tournaments/${saved.id}`);
+  expect(
+    (await results.json()).result.games.map((game: { game_index: number }) => game.game_index),
+  ).toEqual([0, 1]);
+});

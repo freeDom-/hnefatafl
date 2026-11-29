@@ -7,6 +7,7 @@ current game rather than manufacturing a rule draw or a budget truncation.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -43,6 +44,11 @@ class TournamentManager:
         self.lock = threading.RLock()
 
     def alive(self, tournament: dict) -> bool:
+        if "remote" in tournament:
+            lease = tournament["remote"]
+            return tournament["status"] == "running" and (
+                lease.get("worker_id") is None or lease["expires"] > time.time()
+            )
         process = self.processes.get(tournament["id"])
         if process is not None:
             return process.poll() is None
@@ -114,10 +120,18 @@ class TournamentManager:
         result = {
             key: value
             for key, value in tournament.items()
-            if key != "pid" and not (summary and key == "result")
+            if key not in {"pid", "remote"} and not (summary and key == "result")
         }
         if summary:
             result["summary"] = True
+        if remote := tournament.get("remote"):
+            result["executor"] = {
+                "worker_id": remote["target_worker_id"],
+                "worker_name": remote["worker_name"],
+                "queued": remote.get("worker_id") is None and tournament["status"] == "running",
+                "stopping": remote.get("cancel_requested", False)
+                and tournament["status"] == "running",
+            }
         # The mode is additive inside the saved configuration; older records
         # without one keep their original balanced round-robin behaviour.
         result["mode"] = tournament.get("config", {}).get("mode", "round_robin")
@@ -218,6 +232,7 @@ class TournamentManager:
                 "max_plies": config["max_plies"],
                 "seed": config["seed"],
                 "randomize_start_positions": config.get("randomize_start_positions", False),
+                **({"execution": config["execution"]} if "execution" in config else {}),
                 "results": {
                     "status": public["status"],
                     "created_at": public["created_at"],
@@ -228,10 +243,12 @@ class TournamentManager:
                 },
             }
 
-    def launch(self, name: str, config: dict) -> dict:
+    def launch(self, name: str, config: dict, *, worker: dict | None = None) -> dict:
         """Caller holds the catalog lock, keeping model references valid."""
         with self.lock:
-            if any(item["status"] == "running" and self.alive(item) for item in self.list()):
+            if any(
+                item["status"] == "running" and self.alive(item) for item in self.list(summary=True)
+            ):
                 raise ValueError(
                     "A tournament is already running. Stop it before starting another."
                 )
@@ -291,7 +308,14 @@ class TournamentManager:
                 },
                 "error": None,
             }
+            if worker is not None:
+                tournament["remote"] = {
+                    "target_worker_id": worker["id"],
+                    "worker_name": worker["name"],
+                }
             self.store.save_tournament(tournament)
+            if worker is not None:
+                return self.public(tournament)
             try:
                 with (directory / "worker.log").open("wb") as output:
                     process = subprocess.Popen(
@@ -329,6 +353,14 @@ class TournamentManager:
             tournament = self.read(identifier)
             if tournament is None or not self.alive(tournament):
                 return tournament
+            if remote := tournament.get("remote"):
+                changes: dict = (
+                    {"remote": {**remote, "cancel_requested": True}}
+                    if remote.get("worker_id")
+                    else {"status": "cancelled", "ended_at": timestamp()}
+                )
+                self.store.update_tournament(identifier, changes, running=True)
+                return self.store.get_tournament(identifier)
             process = self.processes.get(identifier)
             pid = process.pid if process is not None else tournament["pid"]
             try:
@@ -381,8 +413,21 @@ class TournamentManager:
     def shutdown(self) -> None:
         with self.lock:
             for tournament in self.list():
-                if self.alive(tournament):
+                if "remote" not in tournament and self.alive(tournament):
                     self.cancel(tournament["id"])
+
+
+def tournament_progress(result: dict, total: int) -> dict:
+    return {
+        **result.get("performance", {}),
+        "completed_games": len(result["games"]),
+        "total_games": total,
+        **(
+            {"execution": result["execution"], "unfinished_games": result.get("truncated", 0)}
+            if "execution" in result
+            else {}
+        ),
+    }
 
 
 def run_worker(database: Path, identifier: str) -> int:
@@ -407,24 +452,30 @@ def run_worker(database: Path, identifier: str) -> int:
             identifier,
             {
                 "result": result,
-                "progress": {
-                    "completed_games": len(result["games"]),
-                    "total_games": record["progress"]["total_games"],
-                },
+                "progress": tournament_progress(result, record["progress"]["total_games"]),
             },
             running=True,
         )
 
     try:
-        for player in configs:
-            if player.get("model_id"):
+        paths: dict[str, str] = {}
+        revisions: dict[str, str] = {}
+        for snapshot, player in zip(snapshots, configs):
+            model_id = player.get("model_id")
+            if not model_id:
+                continue
+            if model_id not in paths:
                 from .models import ModelRegistry
 
-                model = ModelRegistry(database.parent / "models").get(player["model_id"])
-                player["model_path"] = model["path"]
+                paths[model_id] = ModelRegistry(database.parent / "models").get(model_id)["path"]
+            player["model_path"] = paths[model_id]
+            if revision := snapshot.get("model", {}).get("checkpoint_sha256"):
+                revisions[model_id] = revision
         config["players"] = configs
-        result = run_tournament(config, report=report, should_stop=stop.is_set)
-        report(result)
+        config["_checkpoint_revisions"] = revisions
+        result = run_tournament(config, report=report, should_stop=stop.is_set, report_interval=1.0)
+        if not stop.is_set() and len(result["games"]) != record["progress"]["total_games"]:
+            raise RuntimeError("Tournament ended before every scheduled game was saved")
         store.update_tournament(
             identifier,
             {"status": "cancelled" if stop.is_set() else "completed", "ended_at": timestamp()},
@@ -445,12 +496,67 @@ def run_worker(database: Path, identifier: str) -> int:
         return 1
 
 
+def run_remote_worker(configuration: Path) -> int:
+    """Write private result deltas for the lease-owning remote supervisor."""
+    from .ai import tournament as run_tournament
+    from .remote_worker import _write_private
+
+    config = json.loads(configuration.read_text())
+    directory = configuration.parent
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    published: set[int] = set()
+    status = "failed"
+    with (directory / "games.jsonl").open("w", encoding="utf-8") as stream:
+
+        def report(result: dict) -> None:
+            for game in result["games"]:
+                index = game["game_index"]
+                if index not in published:
+                    stream.write(
+                        json.dumps(
+                            {
+                                key: game[key]
+                                for key in (
+                                    "game_index",
+                                    "moves",
+                                    "total_decision_time",
+                                    "diagnostics",
+                                )
+                            },
+                            allow_nan=False,
+                        )
+                        + "\n"
+                    )
+                    published.add(index)
+            stream.flush()
+            progress = result["performance"]
+            _write_private(
+                directory / "progress.json", {**progress, "execution": result["execution"]}
+            )
+
+        try:
+            run_tournament(config, report, stop.is_set, report_interval=1.0)
+            status = "cancelled" if stop.is_set() else "completed"
+        except Exception:
+            traceback.print_exc()
+    _write_private(directory / "result.json", {"status": status})
+    return int(status == "failed")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Internal persisted tournament worker")
-    parser.add_argument("--database", required=True, type=Path)
-    parser.add_argument("--id", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--database", type=Path)
+    source.add_argument("--config", type=Path)
+    parser.add_argument("--id")
     args = parser.parse_args()
-    return run_worker(args.database, args.id)
+    if args.config is not None and args.id is None:
+        return run_remote_worker(args.config)
+    if args.database is not None and args.id:
+        return run_worker(args.database, args.id)
+    parser.error("Use --database with --id, or --config on its own.")
 
 
 if __name__ == "__main__":

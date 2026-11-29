@@ -252,21 +252,32 @@ class WorkerAPI:
             return self._response(response)
 
     def download_resume(self, job_id: str, lease: str, path: Path) -> None:
+        self.download_checkpoint(f"/api/worker/jobs/{job_id}/resume", lease, path)
+
+    def download_checkpoint(
+        self, route: str, lease: str, path: Path, *, require_digest: bool = False
+    ) -> None:
         request = urllib.request.Request(
-            f"{self.server}/api/worker/jobs/{job_id}/resume",
+            f"{self.server}{route}",
             headers={"Authorization": f"Bearer {self.token}", "X-Lease-Token": lease},
         )
         temporary = path.with_suffix(".download")
+        digest = hashlib.sha256()
         try:
             with self._request(request) as response, temporary.open("wb") as output:
+                expected = response.headers.get("X-Checkpoint-SHA256") if require_digest else None
                 total = 0
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)
                     if total > MAX_ARTIFACT_BYTES:
-                        raise ValueError("Resume checkpoint exceeds the 128 MiB size limit")
+                        raise ValueError("Checkpoint exceeds the 128 MiB size limit")
+                    if require_digest:
+                        digest.update(chunk)
                     output.write(chunk)
                 if total == 0:
-                    raise ValueError("Resume checkpoint is empty")
+                    raise ValueError("Checkpoint is empty")
+                if require_digest and digest.hexdigest() != expected:
+                    raise ValueError("Tournament checkpoint failed digest validation")
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -587,9 +598,12 @@ class JobRunner:
                 command = Path(f"/proc/{candidate}/cmdline").read_bytes().split(b"\0")
                 config_index = command.index(b"--config")
                 matches = (
-                    b"hnefatafl.cli" in command
-                    and command[config_index + 1] == str(self.directory / "config.json").encode()
-                )
+                    b"hnefatafl.tournaments"
+                    if self.job.get("kind") == "tournament"
+                    else b"hnefatafl.cli"
+                ) in command and command[config_index + 1] == str(
+                    self.directory / "config.json"
+                ).encode()
             except (OSError, ValueError, IndexError):
                 continue
             if not matches:
@@ -758,6 +772,171 @@ class JobRunner:
         return status
 
 
+class TournamentRunner(JobRunner):
+    """Supervise the tournament child within one exclusive worker lease."""
+
+    def _publish_tournament(self) -> tuple[bool, int]:
+        from .remote_tournaments import REPORT_GAMES, TournamentReport
+
+        progress = _read_json(self.directory / "progress.json")
+        offset = self.manifest.get("tournament_offset", 0)
+        spool = self.directory / "games.jsonl"
+        games = []
+        if spool.is_file():
+            with spool.open("rb") as stream:
+                stream.seek(offset)
+                for _ in range(REPORT_GAMES):
+                    line = stream.readline()
+                    if not line.endswith(b"\n"):
+                        break
+                    games.append(json.loads(line))
+                    offset = stream.tell()
+        payload = {
+            **{
+                key: progress[key] for key in TournamentReport.model_fields.keys() & progress.keys()
+            },
+            "lease_token": self.token,
+            "sequence": self.sequence,
+            "games": games,
+        }
+        reply = self.api.request(f"/api/worker/tournaments/{self.job_id}/report", payload)
+        self.last_ack = time.monotonic()
+        self.sequence += 1
+        self._save(sequence=self.sequence, tournament_offset=offset)
+        if reply.get("cancel_requested"):
+            self.cancel.set()
+        return self.cancel.is_set(), len(games)
+
+    def _start_tournament(self, checkpoints: list[Path]) -> bool:
+        from .tournament_execution import execution_settings
+
+        config = dict(self.job["config"])
+        execution_settings(config)
+        directory = self.directory
+        players = []
+        held: dict[str, Path] = {}
+        for player in config["players"]:
+            player = dict(player)
+            if model_id := player.get("model_id"):
+                if not re.fullmatch(r"[0-9a-f]{24}", model_id):
+                    raise ValueError("Invalid tournament model identity")
+                if model_id not in held:
+                    path = directory / f"{model_id}.pt"
+                    checkpoints.append(path)
+                    self._retry(
+                        lambda: self.api.download_checkpoint(
+                            f"/api/worker/tournaments/{self.job_id}/models/{model_id}",
+                            self.token,
+                            path,
+                            require_digest=True,
+                        )
+                    )
+                    held[model_id] = path
+                player["model_path"] = str(held[model_id])
+            players.append(player)
+        if self.stop.is_set() or self._retry(self._publish_tournament)[0]:
+            return False
+        config["players"] = players
+        configuration = directory / "config.json"
+        _write_private(configuration, config)
+        environment = dict(os.environ)
+        environment.pop("HNEFATAFL_WORKER_TOKEN", None)
+        with (directory / "worker.log").open("ab") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "hnefatafl.tournaments", "--config", str(configuration)],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=environment,
+                start_new_session=os.name == "posix",
+            )
+        self._save(pid=self.process.pid, phase="running")
+        return True
+
+    def run(self) -> dict:
+        status = "failed"
+        checkpoints: list[Path] = []
+        try:
+            if self.recover:
+                self._recover_process()
+            if self.manifest.get("phase") == "finishing":
+                status = self.manifest["status"]
+            else:
+                cancelled, _ = self._retry(self._publish_tournament)
+                if (
+                    not self.recover
+                    and not cancelled
+                    and not self.stop.is_set()
+                    and self._start_tournament(checkpoints)
+                ):
+                    next_report = time.monotonic()
+                    assert self.process is not None
+                    while self.process.poll() is None:
+                        if self.cancel.is_set() or self.stop.is_set():
+                            self._signal_child()
+                            self._reap()
+                            break
+                        now = time.monotonic()
+                        if now >= next_report:
+                            try:
+                                self._publish_tournament()
+                            except WorkerAPIError as error:
+                                if not error.retryable or now - self.last_ack >= self.lease_seconds:
+                                    raise
+                            next_report = now + self.progress_interval
+                        self.cancel.wait(0.25)
+                while not self.stop.is_set():
+                    _, count = self._retry(self._publish_tournament)
+                    if count == 0:
+                        break
+                result = _read_json(self.directory / "result.json")
+                if self.stop.is_set() or self.cancel.is_set():
+                    status = "cancelled"
+                elif result.get("status") in {"completed", "cancelled"}:
+                    status = result["status"]
+                self._save(phase="finishing", status=status)
+            reply = self._retry(
+                lambda: self.api.request(
+                    f"/api/worker/tournaments/{self.job_id}/finish",
+                    {"lease_token": self.token, "status": status},
+                )
+            )
+            status = self._finished_status(reply, status)
+            self._save(phase="finished", status=status)
+        except Exception as error:
+            self._signal_child()
+            self._reap()
+            message = self.api.redact(str(error), self.token)
+            permanent = isinstance(error, WorkerAPIError) and error.status in (401, 403, 404, 409)
+            if self.manifest.get("phase") != "finishing" and not permanent:
+                try:
+                    reply = self._retry(
+                        lambda: self.api.request(
+                            f"/api/worker/tournaments/{self.job_id}/finish",
+                            {"lease_token": self.token, "status": "failed"},
+                        )
+                    )
+                    status = self._finished_status(reply, "failed")
+                    self._save(phase="finished", status=status, error=message)
+                    return {"id": self.job_id, "status": status, "error": message}
+                except WorkerAPIError:
+                    pass
+            self._save(
+                phase="abandoned" if permanent else "finishing", status="failed", error=message
+            )
+            return {"id": self.job_id, "status": "failed", "error": message}
+        finally:
+            for checkpoint in checkpoints:
+                checkpoint.unlink(missing_ok=True)
+        return {"id": self.job_id, "status": status}
+
+
+def _runner(
+    api, lease: Lease, directory: Path, stop: threading.Event, *, recover=False
+) -> JobRunner:
+    runner = TournamentRunner if lease.job.get("kind") == "tournament" else JobRunner
+    return runner(api, lease, directory, stop, recover=recover)
+
+
 def run_worker(
     server: str,
     token: str,
@@ -783,6 +962,7 @@ def run_worker(
 
     capabilities = {
         "protocol_version": PROTOCOL_VERSION,
+        "ai_tournaments": True,
         **application_metadata(),
         **device_info(),
         "schedule_free_adamw": schedule_free_available(),
@@ -826,7 +1006,7 @@ def run_worker(
             owned = owned_job_directory(directory, job["id"])
             if path.parent != owned or saved.get("phase") == "finished":
                 continue
-            runner = JobRunner(
+            runner = _runner(
                 api,
                 Lease(job, saved.get("interval", 10), saved.get("lease_seconds", 120)),
                 path.parent,
@@ -881,6 +1061,9 @@ def run_worker(
                 if (
                     not stop.is_set()
                     and len(futures) < limit
+                    and not any(
+                        runner.job.get("kind") == "tournament" for runner in futures.values()
+                    )
                     and (max_jobs is None or count < max_jobs)
                 ):
                     if not claim_id:
@@ -901,7 +1084,7 @@ def run_worker(
                                 not isinstance(job, dict)
                                 or not _IDENTIFIER.fullmatch(str(job.get("id", "")))
                                 or not _TOKEN.fullmatch(str(job.get("lease_token", "")))
-                                or job.get("kind") != "train"
+                                or job.get("kind") not in {"train", "tournament"}
                                 or not isinstance(job.get("config"), dict)
                             ):
                                 raise ValueError("The server returned an invalid training lease")
@@ -922,7 +1105,7 @@ def run_worker(
                                 pending_path.unlink(missing_ok=True)
                                 claim_id = None
                                 continue
-                            runner = JobRunner(
+                            runner = _runner(
                                 api,
                                 Lease(
                                     job,

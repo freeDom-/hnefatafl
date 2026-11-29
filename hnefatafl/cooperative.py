@@ -24,12 +24,12 @@ AdvanceHook = Callable[[int, float, float], None]
 CompleteHook = Callable[[int, Any], None]
 
 
-def single_identity(search: Generator[State, Evaluation, Any]) -> Search:
-    """Adapt a single-model search to the scheduler's ``(identity, state)`` protocol."""
+def single_identity(search: Generator[State, Evaluation, Any], *, identity: int = 0) -> Search:
+    """Route one dependent search through a scheduler model identity."""
     try:
         state = next(search)
         while True:
-            evaluation = yield (0, state)
+            evaluation = yield (identity, state)
             state = search.send(evaluation)
     except StopIteration as finished:
         return finished.value

@@ -34,6 +34,10 @@ import type {
   TournamentResult,
   TournamentPerformance,
 } from './tournamentTypes';
+import TournamentExecutionFields, {
+  TournamentExecutionProgress,
+} from './TournamentExecutionFields';
+import { defaultTournamentExecution } from './tournamentExecution';
 import './features.css';
 import './tournaments.css';
 import './workshopConsolidation.css';
@@ -557,6 +561,13 @@ export default function Tournaments({
       setReplaying(null);
     }
   };
+  const selectedSummary = tournaments.find((entry) => entry.id === selected?.id);
+  const runProgress =
+    selected &&
+    (selectedSummary &&
+    selectedSummary.progress.completed_games >= selected.progress.completed_games
+      ? selectedSummary.progress
+      : selected.progress);
   const completed = tournaments.filter((tournament) => tournament.status === 'completed').length;
   const running = tournaments.some(active);
 
@@ -785,7 +796,9 @@ export default function Tournaments({
                       disabled={busy || detailLoading}
                       onClick={() => void stop()}
                     >
-                      {busy ? t('Stopping…') : t('Stop tournament')}
+                      {busy || selectedSummary?.executor?.stopping
+                        ? t('Stopping…')
+                        : t('Stop tournament')}
                     </button>
                   ) : (
                     <button
@@ -830,7 +843,11 @@ export default function Tournaments({
                   </strong>
                   <span>
                     {active(selected)
-                      ? t('Playing the next match…')
+                      ? t(
+                          selectedSummary?.executor?.queued
+                            ? 'Waiting for the selected worker…'
+                            : 'Tournament running…',
+                        )
                       : `${selected.progress.completed_games === selected.progress.total_games ? t('Series finished') : t('Partial series saved')}`}
                   </span>
                 </div>
@@ -840,6 +857,8 @@ export default function Tournaments({
                   value={selected.progress.completed_games}
                 />
               </div>
+              {selected.executor && <p className="subtle">{selected.executor.worker_name}</p>}
+              {runProgress && <TournamentExecutionProgress progress={runProgress} />}
               {selected.result && modeOf(selected) === 'fixed_roles' && (
                 <div className="tournament-side-stats">
                   <div className="tournament-section-title">
@@ -1122,50 +1141,53 @@ export default function Tournaments({
                   </p>
                 ) : (
                   <div className="tournament-matches">
-                    {selected.result.games.map((match, index) => (
-                      <article className="tournament-match" key={index}>
-                        <span className="tournament-match-number">
-                          {String(index + 1).padStart(2, '0')}
-                        </span>
-                        <div>
-                          <strong>{outcome(match, selected.config.players)}</strong>
-                          <small>
-                            {t(
-                              rulesets.find((rule) => rule.id === match.ruleset)?.name ??
-                                match.ruleset,
-                            )}{' '}
-                            ·{' '}
-                            {t('{moves} moves · {seconds}s / decision', {
-                              moves: match.plies,
-                              seconds: match.average_decision_time.toLocaleString(locale, {
-                                minimumFractionDigits: 3,
-                                maximumFractionDigits: 3,
-                              }),
-                            })}
-                          </small>
-                          <p>
-                            <span className="mini-piece black" aria-hidden="true" />
-                            {seatRune(selected.config.players[match.attacker_player])}
-                            {playerName(selected.config.players[match.attacker_player])}{' '}
-                            <span className="tournament-versus">{t('vs')}</span>{' '}
-                            <span className="mini-piece ivory" aria-hidden="true" />
-                            {seatRune(selected.config.players[defender(match)])}
-                            {playerName(selected.config.players[defender(match)])}
-                          </p>
-                          <small className="tournament-match-reason">
-                            {t(match.reason.replaceAll('_', ' '))}
-                          </small>
-                        </div>
-                        <button
-                          className="button secondary small"
-                          aria-label={t('Replay game {number}', { number: index + 1 })}
-                          disabled={replaying !== null || detailLoading}
-                          onClick={() => void openReplay(index)}
-                        >
-                          {replaying === index ? t('Loading…') : t('Replay ↗')}
-                        </button>
-                      </article>
-                    ))}
+                    {selected.result.games.map((match, index) => {
+                      const gameIndex = match.game_index ?? index;
+                      return (
+                        <article className="tournament-match" key={gameIndex}>
+                          <span className="tournament-match-number">
+                            {String(gameIndex + 1).padStart(2, '0')}
+                          </span>
+                          <div>
+                            <strong>{outcome(match, selected.config.players)}</strong>
+                            <small>
+                              {t(
+                                rulesets.find((rule) => rule.id === match.ruleset)?.name ??
+                                  match.ruleset,
+                              )}{' '}
+                              ·{' '}
+                              {t('{moves} moves · {seconds}s / decision', {
+                                moves: match.plies,
+                                seconds: match.average_decision_time.toLocaleString(locale, {
+                                  minimumFractionDigits: 3,
+                                  maximumFractionDigits: 3,
+                                }),
+                              })}
+                            </small>
+                            <p>
+                              <span className="mini-piece black" aria-hidden="true" />
+                              {seatRune(selected.config.players[match.attacker_player])}
+                              {playerName(selected.config.players[match.attacker_player])}{' '}
+                              <span className="tournament-versus">{t('vs')}</span>{' '}
+                              <span className="mini-piece ivory" aria-hidden="true" />
+                              {seatRune(selected.config.players[defender(match)])}
+                              {playerName(selected.config.players[defender(match)])}
+                            </p>
+                            <small className="tournament-match-reason">
+                              {t(match.reason.replaceAll('_', ' '))}
+                            </small>
+                          </div>
+                          <button
+                            className="button secondary small"
+                            aria-label={t('Replay game {number}', { number: gameIndex + 1 })}
+                            disabled={replaying !== null || detailLoading}
+                            onClick={() => void openReplay(gameIndex)}
+                          >
+                            {replaying === gameIndex ? t('Loading…') : t('Replay ↗')}
+                          </button>
+                        </article>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1193,7 +1215,7 @@ export default function Tournaments({
             setReplay(null);
             setMatchesOpen(false);
             setNewOpen(false);
-            setNotice('Tournament started. Results are saved after every finished game.');
+            setNotice('Tournament scheduled. Finished games are saved as play progresses.');
             void refresh().catch((error) => onError(error.message));
           }}
         />
@@ -1218,7 +1240,7 @@ export default function Tournaments({
             setReplay(null);
             setMatchesOpen(false);
             setFixedOpen(false);
-            setNotice('Tournament started. Results are saved after every finished game.');
+            setNotice('Tournament scheduled. Finished games are saved as play progresses.');
             void refresh().catch((error) => onError(error.message));
           }}
         />
@@ -1538,6 +1560,8 @@ function FixedRoleSetup({
   const [games, setGames] = useState(20);
   const [maxPlies, setMaxPlies] = useState(300);
   const [seed, setSeed] = useState(42);
+  const [execution, setExecution] = useState(defaultTournamentExecution);
+  const [workerId, setWorkerId] = useState('');
   const [busy, setBusy] = useState(false);
   const [importingConfig, setImportingConfig] = useState(false);
   useEffect(() => {
@@ -1579,6 +1603,10 @@ function FixedRoleSetup({
       setGames(imported.config.games);
       setMaxPlies(imported.config.max_plies);
       setSeed(imported.config.seed);
+      setExecution(
+        imported.config.execution ?? { ...defaultTournamentExecution, mode: 'sequential' },
+      );
+      setWorkerId('');
       if (imported.name) setName(imported.name);
       notify.success(t('Tournament configuration imported. Review the values before starting.'));
     } catch (error) {
@@ -1606,6 +1634,8 @@ function FixedRoleSetup({
           max_plies: maxPlies,
           seed,
           randomize_start_positions: randomize,
+          execution,
+          worker_id: workerId || undefined,
           players: players.map(({ profile_id, config }) => ({ profile_id, config })),
         }),
       );
@@ -1796,6 +1826,13 @@ function FixedRoleSetup({
             {t('Choose a compatible trained model and its single matching battlefield.')}
           </p>
         )}
+        <TournamentExecutionFields
+          value={execution}
+          onChange={setExecution}
+          workerId={workerId}
+          onWorker={setWorkerId}
+          disabled={busy}
+        />
         <div className="modal-actions">
           <button type="button" className="button secondary" onClick={onClose} disabled={busy}>
             {t('Cancel')}
@@ -1841,7 +1878,9 @@ function TournamentSetup({
     games: 2,
     max_plies: 150,
     seed: 42,
+    execution: defaultTournamentExecution,
   }));
+  const [workerId, setWorkerId] = useState('');
   const [busy, setBusy] = useState(false);
   const [importingConfig, setImportingConfig] = useState(false);
   useEffect(() => {
@@ -1931,7 +1970,14 @@ function TournamentSetup({
       // Keep every imported opponent until the user edits it; the battlefield
       // recommendation effect must not silently replace participants.
       manualOpponents.current = imported.config.players.map(() => true);
-      setConfig(imported.config);
+      setConfig({
+        ...imported.config,
+        execution: imported.config.execution ?? {
+          ...defaultTournamentExecution,
+          mode: 'sequential',
+        },
+      });
+      setWorkerId('');
       if (imported.name) setName(imported.name);
       notify.success(t('Tournament configuration imported. Review the values before starting.'));
     } catch (error) {
@@ -1954,6 +2000,7 @@ function TournamentSetup({
         await api<Tournament>('/tournaments', {
           name: name.trim(),
           ...config,
+          worker_id: workerId || undefined,
           players: config.players.map(({ profile_id, config: search }) => ({
             profile_id,
             config: search,
@@ -2189,6 +2236,13 @@ function TournamentSetup({
               : t('Choose a compatible trained model and its single matching battlefield.')}
           </p>
         )}
+        <TournamentExecutionFields
+          value={config.execution ?? defaultTournamentExecution}
+          onChange={(execution) => setConfig((previous) => ({ ...previous, execution }))}
+          workerId={workerId}
+          onWorker={setWorkerId}
+          disabled={busy}
+        />
         <div className="modal-actions">
           <button type="button" className="button secondary" onClick={onClose} disabled={busy}>
             {t('Cancel')}

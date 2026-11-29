@@ -481,9 +481,32 @@ test('workshop documentation screenshots use synthetic training records', async 
   const jobs = [completed, workshopFixture('running', 60), workshopFixture('failed', 15, 'failed')];
   await seedWorkshop(page, jobs);
   const tournament = workshopComparisonFixture();
+  tournament.progress = {
+    ...tournament.progress,
+    active_games: 0,
+    pending_games: 0,
+    unfinished_games: 0,
+    elapsed_seconds: 75,
+    games_per_hour: 96,
+    inference_batch_size_average: 1.84,
+    neural_evaluations_per_second: 412,
+    execution: {
+      mode: 'batched',
+      concurrent_games: 2,
+      inference_batch_size: 2,
+      cpu_threads: 2,
+      search_workers: 1,
+      inference_backend: 'pytorch',
+      inference_device: 'cuda:0',
+      precision: 'float32',
+      inference_cache_mode: 'off',
+      shared_time_limits: true,
+    },
+  };
   await page.route('**/api/tournaments**', (route) => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api/, '');
     if (path === '/tournaments') return route.fulfill({ json: [tournament] });
+    if (path === '/tournaments/executors') return route.fulfill({ json: [] });
     return route.fulfill({ json: tournament });
   });
 
@@ -536,4 +559,8 @@ test('workshop documentation screenshots use synthetic training records', async 
     page.getByRole('dialog', { name: 'Fixed-role comparison', exact: true }),
   ).toBeVisible();
   await capture(page, 'training-ai-setup');
+  await page.getByRole('button', { name: 'Advanced execution settings' }).click();
+  await page.getByLabel('Execution mode', { exact: true }).selectOption('batched');
+  await page.getByLabel('Maximum inference batch size', { exact: true }).scrollIntoViewIfNeeded();
+  await capture(page, 'training-ai-execution');
 });
