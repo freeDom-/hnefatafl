@@ -276,7 +276,7 @@ class WorkerAPI:
         try:
             with self._request(request) as response, temporary.open("wb") as output:
                 expected = response.headers.get("X-Checkpoint-SHA256") if require_digest else None
-                length = response.headers.get("Content-Length")
+                length = response.headers.get("Content-Length") if require_digest else None
                 total = 0
                 while True:
                     if should_stop and should_stop():
@@ -544,7 +544,7 @@ class JobRunner:
         should_stop: Callable[[], bool] | None = None,
     ) -> Any:
         delay = 0.5
-        started = time.monotonic()
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while not self.lost.is_set():
             if should_stop and should_stop():
                 raise InterruptedError("Worker operation cancelled")
@@ -553,7 +553,7 @@ class JobRunner:
             except WorkerAPIError as error:
                 if not error.retryable:
                     raise
-                if timeout is not None and time.monotonic() - started >= timeout:
+                if deadline is not None and time.monotonic() >= deadline:
                     raise
                 if time.monotonic() - self.last_ack >= self.lease_seconds:
                     raise WorkerAPIError("The training lease could not be renewed") from None
