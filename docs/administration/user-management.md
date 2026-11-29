@@ -59,7 +59,8 @@ release and verify login, records, progression and model references. See
 [updating and recovery](../installation/updating.md).
 
 Mail-queue/token internals and the exact migration behavior are in
-[account implementation](../development/accounts.md).
+[account implementation](../development/accounts.md); the complete database schema
+and migration conventions are in [database architecture](../development/database.md).
 
 ## Operator choices
 

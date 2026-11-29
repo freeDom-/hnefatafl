@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [Replay guide](../game/replay-and-analysis.md) · [API](api/README.md)
 
+Database tables and relationships are documented in [Database](database.md).
+
 ## Sources
 
 - The moving AI's estimate comes from its actual search and is saved before the

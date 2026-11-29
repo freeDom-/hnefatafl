@@ -201,7 +201,8 @@ under `jobs`, rather than being moved into new artificial directories. To migrat
 an old installation, stop all writers and copy the **complete** data root and
 configuration first; see [backup and relocation](../training/models.md#backup-and-restoration).
 Do not copy only the database or registry. Existing legacy games/players remain
-administrator-only, with no invented account ownership. Schema 8 is additive and
+administrator-only, with no invented account ownership. The current schema, table
+relationships and migration internals are in [the database reference](../development/database.md). Schema 8 is additive and
 transactional; newer unsupported schemas are refused. Schema 9 adds account
 verification/token/mail/limiter state without reassigning owners; run the
 [read-only collision preflight and review rollback constraints](../administration/user-management.md#migration-and-rollback)

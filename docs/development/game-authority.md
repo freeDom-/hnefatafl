@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [Gameplay guide](../game/gameplay.md) · [API](api/README.md) · [Architecture](architecture.md)
 
+Database tables and relationships are documented in [Database](database.md).
+
 ## Rules authority
 
 `hnefatafl/engine.py` is the only rules implementation. It owns legal moves,

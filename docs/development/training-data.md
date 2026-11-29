@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [Models guide](../training/models.md) · [API](api/README.md)
 
+Database tables and relationships are documented in [Database](database.md).
+
 ## Storage
 
 The persistent data root contains the account SQLite database, training jobs,

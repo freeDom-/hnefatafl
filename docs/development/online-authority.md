@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [Online guide](../game/online-play.md) · [Operations](../administration/online-operations.md) · [API](api/README.md)
 
+Database tables and relationships are documented in [Database](database.md).
+
 ## Lifecycle
 
 Online games are durable server records, not browser sessions. The server owns
