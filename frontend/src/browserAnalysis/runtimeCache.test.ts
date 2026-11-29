@@ -71,7 +71,14 @@ describe('persistent runtime Cache Storage', () => {
         bytes: new Uint8Array(payloadBytes),
         headers: new Headers({ 'content-length': String(bytes.byteLength) }),
       });
-    const restored = await cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest });
+    const stored = caches.buckets
+      .get('hnefatafl-analysis-runtime-v1')!
+      .entries.get(new URL(url, 'http://localhost').href)!;
+    expect(stored.bytes.byteLength).toBe(payloadBytes.byteLength);
+    const restored = await cache.getVerified(url, {
+      bytes: payloadBytes.byteLength,
+      sha256: digest,
+    });
     expect(restored).not.toBeNull();
     expect(verifiedBytes).toBe(bytes.byteLength);
   });
