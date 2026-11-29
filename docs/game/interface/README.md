@@ -6,6 +6,10 @@ This guide explains the Arena pages by visible label and route. Each page guide
 follows the same structure: purpose, access, current screenshot, functionality,
 controls/restrictions and links to conceptual documentation.
 
+The Workshop's [AI Testing guide](../../training/interface.md#ai-testing) covers
+computer-opponent comparisons, their execution settings and saved replays.
+
+
 | Surface | Route | Guide |
 | --- | --- | --- |
 | The Great Hall, Battlefield, play screen, Online Play, Watch Hall | `/dashboard`, `/play`, `/games/{id}`, `/online`, `/watch` | [Arena](arena.md) |

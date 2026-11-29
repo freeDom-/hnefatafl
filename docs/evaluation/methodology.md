@@ -44,6 +44,7 @@ do not become current after a documentation edit.
 - [Search benchmarks](benchmarks/search-alpha-beta.md),
   [parallel search](benchmarks/search-parallel.md),
   [MCTS](benchmarks/search/mcts-phase2.md)
+- [AI Testing tournament throughput](benchmarks/ai-tournament-throughput.md)
 - [Training benchmarks](benchmarks/training-job-archives.md) and
   [self-play optimizations](benchmarks/training-selfplay-optimizations.md)
 - [Inference and symmetry/caching](benchmarks/inference/symmetry-and-caching.md),

@@ -173,3 +173,24 @@ games get a fresh random base seed; the server derives each decision from
 `(base + ply) % 2**32`. An explicit API game can supply a top-level `seed`; old
 games retain their original behavior. See [agent evaluation](../evaluation/agents.md)
 and [algorithms](algorithms.md).
+
+## AI Testing execution
+
+These keys live under `execution` in [AI Testing configurations](interface.md#ai-testing).
+Missing execution settings in an older document select `sequential`. New form
+configurations start with the defaults in this table.
+
+| Key | Default | Values | Effect |
+| --- | --- | --- | --- |
+| `mode` | `auto` | `auto`, `sequential`, `batched` | Select the executor's scheduling strategy |
+| `concurrent_games` | 8 | 1–64 | Upper bound on admitted games |
+| `inference_batch_size` | 16 | 1–64 | Upper bound on compatible positions per forward pass |
+| `cpu_threads` | 2 | 1–64 | CPU budget shared by inference threads and classical search processes |
+| `search_workers` | 2 | 0–32 | Maximum spawned processes for classical searches. Zero disables them |
+| `inference_backend` | `pytorch` | `pytorch`, `openvino` | Backend for model-backed opponents. Precision is FP32 |
+| `inference_device` | `cpu` | PyTorch `cpu`, `cuda`, `cuda:N`, `mps`, `auto`. OpenVINO `CPU`, `GPU`, `GPU.N`, `auto` | Select hardware on the executor. OpenVINO `auto` requests its default GPU |
+| `inference_cache_mode` | `off` | `off`, `exact` | Reuse identical encoded positions within the same inference session. The executor bounds the cache across model sessions |
+
+The effective game and batch limits depend on the available work, CPU allocation
+and selected execution strategy. For simultaneous training and comparisons, see
+[tournament performance](performance.md#ai-testing-throughput).

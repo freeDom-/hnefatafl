@@ -25,6 +25,18 @@ sides and paired openings; report unfinished games separately. A win matrix desc
 these matches, not a universal ranking. General rules are in
 [benchmark methodology](methodology.md).
 
+Parallel admission reuses the scheduled game index, seed and legal opening regardless
+of when another game finishes. For fixed-work evaluations, compare replay outcomes
+and completed simulations or depths under the same budgets. Different batch sizes or
+device kernels can change floating-point policy/value output and move selection.
+Compare effective settings with the results and retain separate evidence for each
+numerical path.
+
+A per-move wall-clock deadline continues while a search is waiting for inference.
+Concurrent games compete for resources, so even identical time limits can complete
+different amounts of work. Use sequential runs on the same isolated executor for
+strict timing comparisons. See [throughput measurements](benchmarks/ai-tournament-throughput.md).
+
 ## Results
 
 The saved series shows standings, per-opponent scores, battlefield win matrices,

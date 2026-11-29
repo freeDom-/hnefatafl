@@ -42,3 +42,25 @@ augmentation, Schedule-Free, HyperController state versions and iteration dwell.
 Older workers may omit newer keys; a job requiring an absent capability stays queued
 or is rejected. Server cleanup does not remove worker-local files. See
 [worker troubleshooting](../training/troubleshooting.md#remote-workers).
+
+
+## AI Testing
+
+A protocol-1 worker advertises `ai_tournaments: true` to accept `kind: tournament`
+from the existing claim endpoint. The server checks the selected worker's protocol,
+version, device, backend and cache support. The version override cannot grant a
+missing execution capability. Older workers continue to claim compatible training.
+
+The server drains existing jobs before claiming a compatible series and reserves
+the worker for that series until its lease ends. The claim carries a portable
+execution configuration and resolved search parameters. The worker downloads
+assigned model files with the lease token and checks the SHA-256 response header.
+The child loads these checkpoints through the validated tensor-only loader.
+
+Reports have monotonic sequence numbers and include bounded game deltas and the
+effective execution configuration. A repeated sequence can be acknowledged after
+a lost response. The server validates replays and owns game indices, counters and
+scores. Completion requires all scheduled indices. Cancellation is acknowledged
+after the child stops, and a revoked or expired lease cannot publish. A worker
+restart can flush its retained results before ending the interrupted series. See
+[AI Testing authority](ai-testing.md) and the [worker API](api/README.md#worker-api).
