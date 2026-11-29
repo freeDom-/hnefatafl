@@ -11,7 +11,10 @@
 
 **Main functionality:** **Singleplayer**, **Multiplayer** and **Local 1v1** tabs;
 ruleset filter; outcome distribution plus overall, attacker and defender tables
-(games, wins, losses, draws, win rate, average length). Tabs/filter stay in the URL.
+(games, wins, losses, draws, win rate, average length). Singleplayer adds
+expandable per-AI-opponent breakdowns with the same metrics. Tabs/filter stay in
+the URL. The Local 1v1 tab hides the ruleset filter and shows one account-wide totals
+table; rating history appears on the Multiplayer tab.
 
 **Controls and restrictions:** statistics are account-relative; local 1v1 is never
 mixed with online or account single-player data.
@@ -24,7 +27,8 @@ mixed with online or account single-player data.
 ![Leaderboard standings](../../assets/game/game-leaderboard.jpg)
 
 **Main functionality:** one list per ruleset, qualified/provisional markers,
-pagination and a separate own-rank row when outside the page.
+pagination and a separate own-rank row when outside the page. The last valid ruleset
+choice is remembered per browser; Copenhagen is the default.
 
 **Controls and restrictions:** only rated online/league results count; tournament
 legs and historical casual records do not. Role-specific win rates are shown on the
@@ -63,16 +67,15 @@ Valor**; a selected tournament uses its own URL.
 ![Player tournaments bracket](../../assets/game/iron-ash-player-tournaments.webp)
 
 **Main functionality:** open/upcoming tournaments, registration, entrants and seeds,
-scheduled rounds, winners/losers bracket, match links, results and an accessible
-list alternative. Creators see start/reschedule/moderation actions when permitted.
+round advancement, winners/losers bracket, match links, results and an accessible
+list alternative.
 
-**Controls and restrictions:** tournament legs are unrated. There is no separate
-registration deadline: registration stays open until the tournament fills or starts.
-An optional planned start controls automatic start; a missed start does not close
-registration. Creators can reschedule or manually start eligible tournaments;
-administrator moderation is separate. Settlement/corrections are authoritative and
-audited. See [tournament policy](../tournaments.md).
+**Controls and restrictions:** tournament legs are unrated. Registration, planned
+start, seeding and round advancement follow the [tournament policy](../tournaments.md);
+the page shows waiting, automatic-start-pending, missed-start and manual-start
+states. Start and reschedule controls appear for eligible creators or administrators
+when the tournament state allows; moderation is administrator-only. Settlement and
+corrections are audited.
 Themes: [Kings Table](../../assets/game/kings-table-player-tournaments.webp) ·
 [Saga Hall](../../assets/game/saga-hall-player-tournaments.webp) ·
-[Classic Table](../../assets/game/classic-table-player-tournaments.webp). See
-[player tournaments](../tournaments.md).
+[Classic Table](../../assets/game/classic-table-player-tournaments.webp).

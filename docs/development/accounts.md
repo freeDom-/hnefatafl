@@ -18,11 +18,16 @@ hash, mail and key limits.
 
 ## Profile publication
 
-Optional profile fields are stored on the account. A non-empty field is public;
-clearing it withdraws publication. Previously private legacy values remain private
-until that specific field is edited or explicitly reconfirmed. The server derives
-public age from a complete birth date using UTC; full dates and birth years never
-enter public responses. Display names, cities and biographies are normalized,
+Editable profile fields are `display_name`, `country_code`, `city` and
+`date_of_birth`. The owner response also includes
+read-only username, email, verification status, country catalog, selected portrait
+ID, retained legacy birth year and legacy publication exceptions.
+
+A non-empty display name, country or city is public; clearing it withdraws
+publication. A complete date of birth contributes only the derived integer age
+shown in the detailed leaderboard; full dates and birth years never enter public
+responses. Previously private legacy values remain private until that specific
+field is edited or explicitly reconfirmed. Display names and cities are normalized,
 validate Unicode control/bidirectional characters and enforce code-point limits.
 
 Human seats in new account games store the immutable account ID. Reads resolve the

@@ -18,9 +18,10 @@ semantics. The path tables below are a concise navigation aid; generated OpenAPI
   analyses are resolved through owned IDs. Client filesystem/asset paths are never
   trusted. `accounts` is the administrator permission; `play` is normal authenticated
   play. UI visibility is not authorization.
-- Public routes expose only an allowlisted read-only projection. `/api/profile`
-  returns the owner's private profile fields to that authenticated account; public
-  leaderboard/online/history projections omit private birth dates, email and settings.
+- Public spectator routes expose only an allowlisted read-only projection.
+  `/api/profile` returns the owner's private profile fields to that authenticated
+  account; public leaderboard/online/history projections omit private birth dates,
+  email and settings.
 
 ## Conventions
 
