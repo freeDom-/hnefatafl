@@ -93,7 +93,7 @@ export class RuntimeAssetCache {
     const cache = await this.bucket(true);
     if (!cache) return false;
     try {
-      const response = new Response(bytes.slice(0), {
+      const response = new Response(new Uint8Array(bytes.slice(0)), {
         status: 200,
         headers: {
           'content-Type': 'application/octet-stream',
