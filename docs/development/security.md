@@ -13,9 +13,15 @@ and incident handling are in [administration security](../administration/securit
   default 43200). Session state is server-owned and can be revoked.
 - Unsafe browser requests require the session CSRF token and an allowed `Origin`.
   Worker requests use a scoped bearer token instead.
-- Login, registration availability, verification, reset, health and public spectator
-  routes are the only public surfaces. Account creation and mail delivery are off by
-  default.
+- Routes marked `public` require no session. They are limited to account entry and
+  recovery (login; registration availability and registration; email verification
+  and resend; password reset), `/api/health`, and public spectator reads. The
+  classification is route-level, not a guarantee of availability: registration and
+  mail delivery are off by default and require deployment configuration, including
+  a usable SMTP setup for mail-dependent actions. The
+  [API reference](api/README.md#accounts-profiles-and-security) and
+  [permission inventory](../API_PERMISSIONS.json) are canonical; this page does not
+  repeat the endpoint list.
 
 ## Permissions and ownership
 

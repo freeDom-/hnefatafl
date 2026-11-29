@@ -71,13 +71,11 @@ round advancement, winners/losers bracket, match links, results and an accessibl
 list alternative. Creators see start/reschedule actions when eligible; administrators
 also see moderation controls.
 
-**Controls and restrictions:** tournament legs are unrated. There is no separate
-registration deadline: registration stays open until the tournament fills or starts.
-An optional planned start controls automatic start; a missed start does not close
-registration. Creators can reschedule or manually start eligible tournaments;
-administrator moderation is separate. Settlement/corrections are authoritative and
-audited. See [tournament policy](../tournaments.md).
+**Controls and restrictions:** tournament legs are unrated. Registration, planned
+start, seeding and round advancement follow the [tournament policy](../tournaments.md);
+the page shows waiting, automatic-start-pending, missed-start and manual-start
+states and exposes start/reschedule only to eligible creators. Administrator
+moderation is separate. Settlement and corrections are audited.
 Themes: [Kings Table](../../assets/game/kings-table-player-tournaments.webp) ·
 [Saga Hall](../../assets/game/saga-hall-player-tournaments.webp) ·
-[Classic Table](../../assets/game/classic-table-player-tournaments.webp). See
-[player tournaments](../tournaments.md).
+[Classic Table](../../assets/game/classic-table-player-tournaments.webp).
