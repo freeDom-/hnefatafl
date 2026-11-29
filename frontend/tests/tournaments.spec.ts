@@ -843,7 +843,11 @@ for (const fixed of [false, true]) {
     page,
     request,
   }) => {
-    const model = fixed ? await (await fixtureModel(request)).json() : null;
+    const model = fixed
+      ? await (
+          await fixtureModel(request, { data: { name: 'Collapsed execution settings fixture' } })
+        ).json()
+      : null;
     const viewport = page.viewportSize();
     if (viewport) await page.setViewportSize({ width: viewport.width, height: 650 });
     await page.goto('/tournaments');
