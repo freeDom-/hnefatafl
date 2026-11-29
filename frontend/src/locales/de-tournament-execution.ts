@@ -22,6 +22,8 @@ const german: Record<string, string> = {
   'Automatic device': 'Automatische Gerätewahl',
   'Choose an available inference device or executor.':
     'Wähle ein verfügbares Inferenzgerät oder einen anderen Ausführungsort.',
+  'The selected OpenVINO device is unavailable on the local server.':
+    'Das gewählte OpenVINO-Gerät ist auf dem lokalen Server nicht verfügbar.',
   'Expected execution · {strategy}': 'Voraussichtliche Ausführung · {strategy}',
   'In-process batching': 'Gebündelte Suche im Hauptprozess',
   'Parallel game searches': 'Parallele Spielsuchen',

@@ -215,19 +215,31 @@ class RemoteTournaments:
 
     @staticmethod
     def _devices(capabilities: dict) -> dict:
-        return {
+        result = {
             key: capabilities[key]
             for key in (
                 "inference_backends",
-                "devices",
                 "openvino_devices",
-                "default_device",
-                "cpu_available",
-                "cuda_available",
-                "mps_available",
             )
             if key in capabilities
         }
+        devices = capabilities.get("devices", [])
+        if isinstance(devices, list):
+            result["devices"] = [
+                {"id": entry["id"], "name": entry["name"][:200]}
+                for entry in devices[:64]
+                if isinstance(entry, dict)
+                and isinstance(entry.get("id"), str)
+                and re.fullmatch(r"cuda:\d{1,3}", entry["id"])
+                and isinstance(entry.get("name"), str)
+            ]
+        for key in ("cpu_available", "cuda_available", "mps_available"):
+            if type(capabilities.get(key)) is bool:
+                result[key] = capabilities[key]
+        default = capabilities.get("default_device")
+        if isinstance(default, str) and re.fullmatch(r"cpu|mps|cuda(?::\d{1,3})?", default):
+            result["default_device"] = default
+        return result
 
     def workers(self, include_devices: bool = False) -> list[dict]:
         workers = [
