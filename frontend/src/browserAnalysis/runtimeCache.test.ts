@@ -43,7 +43,8 @@ class FakeCaches implements CacheStorageLike {
   }
 }
 
-const bytes = new TextEncoder().encode('verified-runtime-bytes').buffer;
+const payloadBytes = new TextEncoder().encode('verified-runtime-bytes');
+const bytes = payloadBytes.buffer as ArrayBuffer;
 
 describe('persistent runtime Cache Storage', () => {
   it('stores only bytes that match the declared size and digest', async () => {
@@ -63,7 +64,7 @@ describe('persistent runtime Cache Storage', () => {
     caches.buckets
       .get('hnefatafl-analysis-runtime-v1')!
       .entries.set(new URL(url, 'http://localhost').href, {
-        bytes: new Uint8Array(bytes.slice(0)),
+        bytes: new Uint8Array(payloadBytes),
         headers: new Headers({ 'content-length': String(bytes.byteLength) }),
       });
     const restored = await cache.getVerified(url, { bytes: bytes.byteLength, sha256: digest });
