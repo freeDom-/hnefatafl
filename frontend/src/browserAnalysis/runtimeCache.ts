@@ -87,11 +87,11 @@ export class RuntimeAssetCache {
     bytes: ArrayBuffer,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
   ): Promise<boolean> {
+    const cache = await this.bucket(true);
+    if (!cache) return false;
     if (bytes.byteLength !== file.bytes || (await this.digestFn(bytes)) !== file.sha256) {
       return false;
     }
-    const cache = await this.bucket(true);
-    if (!cache) return false;
     try {
       const payload = new Uint8Array(bytes.slice(0));
       // Stream construction is portable across Cache Storage and test doubles;
