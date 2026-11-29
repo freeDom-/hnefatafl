@@ -93,7 +93,16 @@ export class RuntimeAssetCache {
     const cache = await this.bucket(true);
     if (!cache) return false;
     try {
-      const response = new Response(new Uint8Array(bytes.slice(0)), {
+      const payload = new Uint8Array(bytes.slice(0));
+      // Stream construction is portable across Cache Storage and test doubles;
+      // some Response implementations treat a raw ArrayBuffer as an empty body.
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(payload);
+          controller.close();
+        },
+      });
+      const response = new Response(body, {
         status: 200,
         headers: {
           'content-Type': 'application/octet-stream',
