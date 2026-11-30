@@ -871,6 +871,42 @@ Phase 3 is not complete.
   | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
+- **V01–V07 review corrections:** local execution now takes a durable
+  per-position claim under the same cross-tab lock used by fallback receipt
+  reservation, so a second tab or restarted browser cannot observe "no receipt"
+  and start overlapping local/server work; conflicting fallback admission fails
+  safely and claims expire without ever being treated as retirement. Invalidation
+  has one ingestion/deduplication path and delivers each accepted event to every
+  subscriber exactly once (visible recovery and execution integration together);
+  consuming does not rebroadcast, later distinct revocations are not coalesced by
+  a time window, persisted context reads enforce the account epoch and startup
+  explicit denial clears the cached offline identity. Service-worker registration
+  requests the desired build-specific worker even when an older owned registration
+  exists, update activation reports actual control, and pin inventories are
+  serialized with immutable-conflict rejection, bounded validation and post-write
+  acknowledgment. Recovery readiness stores the warmed mandatory URL set and
+  rechecks it at recovery; shell storage has an aggregate byte budget; the
+  recovery surface rechecks persisted ownership after subscription. Limitations:
+  the seeded outstanding-receipt production probe still does not reproduce after
+  restart; origin unreachable while navigator.onLine is true still falls back to
+  login; two-build worker update/rollback, real quota/eviction, live expiry/
+  revocation restart, concurrent production pin/retirement races and sustained-
+  memory transitions remain open. The shared validation host's filesystem stopped
+  completing Python interpreter startup during the final pass, so the V
+  corrections were not rerun in a production browser; prior Phase 6 production
+  probes remain the latest browser evidence and CI covers software regressions.
+- **V01–V07 resolution matrix:**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | V01 | Durable local claim under the shared retirement lock; fallback admission conflicts fail; record identity validated against storage key | retirement integration/Vitest; seeded production restart probe still not reproduced |
+  | V02 | Single ingestion delivers to all subscribers; no re-broadcast/time coalescing; epoch checks on context reads; startup denial clears cached identity | sessionInvalidation/Auth Vitest; production two-consumer not rerun |
+  | V03 | Desired build-specific registration/update; waiting workers not forced; update success means expected control | source/unit; two-build production upgrade/rollback not rerun |
+  | V04 | Readiness includes warmed mandatory URLs and rechecks them; shell byte/entry budgets | runtime/cache Vitest; quota/eviction production probe open |
+  | V05 | Serialized pin mutation; immutable conflicts rejected; validated bounds; post-write ack | service-worker source; deterministic concurrent production pin test open |
+  | V06 | Not implemented: origin unreachable with onLine=true still shows login | documented limitation |
+  | V07 | Prior cold Jarl/neural/restart probes preserved; no new production rerun | final host filesystem failure; new evidence explicitly not claimed |
+
 - **U01–U10 resilience corrections:** retirement ownership is enforced at the
   shared local-execution boundary (offline recovery cannot start overlapping work
   while an equivalent receipt may be active); invalidation is idempotent and

@@ -99,7 +99,8 @@ payload is strict canonical JSON shared with the Python issuer, and shared
 fixtures exercise both implementations. Logout, account changes, policy changes
 and known revocation clear that account's persisted grants and contexts through a
 transactional authorization epoch; a delayed obsolete write cannot commit.
-Invalidation is idempotent: originating an event commits/broadcasts once, while
+Invalidation has one ingestion path that deduplicates and delivers each accepted
+event to every subscriber (visible recovery and execution integration together);
 consuming another tab's committed event only clears local state. Known grant
 denials stop obsolete work and revoke affected persistent authorization instead of
 being swallowed as optional readiness. Offline recovery also checks equivalent

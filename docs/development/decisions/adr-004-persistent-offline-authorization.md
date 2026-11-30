@@ -64,9 +64,12 @@ an explicit trust boundary.
   from consuming another tab's already committed event: consuming does not
   advance the epoch or rebroadcast. Duplicate and older events are ignored, and
   one logical invalidation advances the epoch once.
-- The recovery surface checks equivalent outstanding server-fallback receipts at
-  the shared local-execution boundary, so it cannot start overlapping local work
-  merely because the browser restarted offline. It is route/account scoped,
+- Local execution takes a durable per-position claim under the same cross-tab lock
+  used by server-fallback receipt reservation, so a second tab or restarted
+  browser cannot start equivalent work while an outstanding receipt exists.
+  Conflicting fallback admission fails safely; claims expire and are never
+  retirement evidence. The recovery surface rechecks persisted ownership after
+  subscription and clears visible content on expiry/revocation. It is route/account scoped,
   validates persisted context, and closes the visible replay/results on expiry or
   cross-tab revocation. Exact absolute deadline and applied-clock honesty are
   preserved; any detectable backward clock movement requires online revalidation.
