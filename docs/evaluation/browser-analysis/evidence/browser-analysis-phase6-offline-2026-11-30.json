@@ -200,5 +200,8 @@
     "real expired/revoked grant from a live server denial (unit fixtures cover modified/expired/forged grants)",
     "sustained-memory profiling of the new lifecycle transitions",
     "competitive checkpoints, physical devices, verified GPU execution and distribution licensing"
-  ]
+  ],
+  "probe_revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+  "pr_head_after_main_merge": "462d8e394450119a412e80597c05d27dc6c39b48",
+  "note": "Probes ran on a46ab84. Current main was merged afterwards with no analysis-code changes; the production build fingerprint is unchanged."
 }

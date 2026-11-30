@@ -871,7 +871,7 @@ Phase 3 is not complete.
   | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
-- **Production validation:** final clean revision `a46ab84`, production build
+- **Production validation:** probe revision `a46ab84` (current main merged afterwards as `462d8e3` with an unchanged production build fingerprint), production build
   fingerprint `0de43a8f…` (599,957 raw / 191,043 gzip bytes), served by FastAPI
   with real CSP, staged 48,106,704-byte runtime, published 47,155-byte structural
   smoke model (`79b3fbaa…`, not competitive), real login/CSRF and a persistent
