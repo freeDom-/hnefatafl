@@ -56,12 +56,29 @@ changes before it publishes the repaired standings and their new revision.
 Administrative audit and League authority participate in compatible restores.
 See [League worker recovery](../installation/updating.md#league-worker-recovery).
 
+## Daily pair quota
+
+Pairing and its quota check share one immediate writer transaction, so concurrent
+workers and simultaneous queue requests cannot both consume the final daily slot.
+The authoritative provenance is the `league_games` row created with the seated
+game. Its sorted `first_account`/`second_account` pair, `ruleset` and UTC
+`paired_at` day define one quota, independent of attacker/defender assignment or
+which account initiated matchmaking. The existing pair/day index bounds the
+check; regular online and player-tournament games are not counted. Rows are
+retained through voids, result corrections and restarts, so a consumed quota is
+not reopened. `PAIR_DAILY_LIMIT` remains the per-quota limit. The global single
+active League game restriction is enforced separately across all rulesets.
+Player-facing policy is in [Leagues](../game/leagues.md#queue-and-games).
+
 ## Acceptance gates
 
 Database tests must prove simultaneous queue joins/cancels, duplicate request IDs,
 self-match exclusion, cross-ruleset isolation, distinct player seats, inactive or
 unverified accounts, window growth/caps, expiry, pair caps, season/grace boundaries,
 result retries/corrections/voids, nonlinear-floor rebuild, restart and restoration.
+Those gates include the per-ruleset unordered-pair daily cap, its reset at the UTC
+day boundary and independent eligibility in the other rulesets while the global
+active-game restriction remains in force.
 Read endpoints remain bounded and account-safe; unknown routes remain denied.
 
 The frontend must show season/tier progress, qualified standings, official match

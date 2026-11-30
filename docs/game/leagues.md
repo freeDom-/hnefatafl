@@ -43,18 +43,19 @@ affects another.
 
 ## Queue and games
 
-League play is entered through the **Leagues** queue. Eligible accounts may have
-one active league game across all rulesets. Games use a fixed 10-minute total clock
-per player with a 5-second increment. Queue entries expire after ten minutes or at
-the season boundary, whichever comes first.
+League play is entered through the **Leagues** queue. Games use a fixed 10-minute
+total clock per player with a 5-second increment. Queue entries expire after ten
+minutes or at the season boundary, whichever comes first.
 
 - Only active, verified human accounts with normal play permission may queue.
 - Administrator accounts are treated as human accounts; admin permission is not an
   eligibility bypass.
-- One active league game per account across all rulesets.
+- Only one active league game per account is permitted across all rulesets.
 - AI opponents and player-tournament games never enter league standings.
-- Pairing is limited to **three league matches per unordered opponent pair per UTC
-  day across all rulesets**; a later void/correction does not reopen the limit.
+- Pairing is limited to **three league matches per unordered opponent pair, ruleset
+  and UTC day**. Brandubh, Tablut and Copenhagen have independent quotas, so reaching
+  the quota in one does not prevent pairing in another. Voids and corrections do not
+  reopen the quota.
 - The acceptable rating difference starts at **200 Elo** and widens by **100 every
   full minute** to a maximum of **600**. A pairing must fit within both players'
   current windows, so a newly queued opponent can narrow the match.
