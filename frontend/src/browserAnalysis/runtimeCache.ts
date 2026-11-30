@@ -5,9 +5,13 @@
  * through the origin HTTP cache, which is optional and evictable without
  * notice. Phase 6 stores the exact verified bytes in a dedicated Cache Storage
  * bucket keyed by their immutable runtime URL and re-verifies size and SHA-256
- * before reuse. A service worker may answer the corresponding same-origin
- * requests from that bucket after a browser restart; without one, the cached
- * bytes still let online initialization skip an unnecessary redownload.
+ * before reuse. The analysis service worker re-verifies the same bytes against
+ * their admitted digest at delivery, so bytes cannot be substituted between
+ * application verification and module/worker/WASM execution.
+ *
+ * Responses carry the correct MIME type for their resource kind. A stored entry
+ * with a missing or wrong type is rewritten from its verified bytes, never
+ * served as `application/octet-stream` to an ES module or WebAssembly loader.
  *
  * Cache Storage is a resilience optimisation, never a correctness dependency.
  * Unavailable, full or evicted storage degrades to a verified network transfer.
@@ -36,6 +40,27 @@ function browserCaches(): CacheStorageLike | null {
   return value ?? null;
 }
 
+/**
+ * Correct delivery type per resource kind. Anything not recognized stays a
+ * binary download; it is never guessed as executable JavaScript.
+ */
+export function runtimeContentType(path: string): string {
+  const clean = path.split('?')[0].toLowerCase();
+  if (clean.endsWith('.mjs') || clean.endsWith('.js')) return 'text/javascript; charset=utf-8';
+  if (clean.endsWith('.wasm')) return 'application/wasm';
+  if (clean.endsWith('.json')) return 'application/json';
+  if (clean.endsWith('.html')) return 'text/html; charset=utf-8';
+  if (clean.endsWith('.css')) return 'text/css; charset=utf-8';
+  if (clean.endsWith('.py') || clean.endsWith('.pyi')) return 'text/x-python; charset=utf-8';
+  if (clean.endsWith('.zip') || clean.endsWith('.whl')) return 'application/zip';
+  if (clean.endsWith('.txt') || clean.endsWith('.md')) return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+export function isExecutableRuntimePath(path: string): boolean {
+  return /\.(?:mjs|js|wasm)$/i.test(path.split('?')[0]);
+}
+
 export class RuntimeAssetCache {
   constructor(
     private readonly caches: CacheStorageLike | null = browserCaches(),
@@ -60,7 +85,28 @@ export class RuntimeAssetCache {
     }
   }
 
-  /** Return verified cached bytes, deleting a corrupted or wrongly sized entry. */
+  private response(url: string, bytes: ArrayBuffer, file: Pick<RuntimeFile, 'bytes' | 'sha256'>) {
+    const payload = new Uint8Array(bytes.slice(0));
+    // Stream construction is portable across Cache Storage and test doubles;
+    // some Response implementations treat a raw ArrayBuffer as an empty body.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(payload);
+        controller.close();
+      },
+    });
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'content-type': runtimeContentType(url),
+        'content-length': String(file.bytes),
+        'x-content-sha256': file.sha256,
+        'cache-control': 'public, max-age=31536000, immutable',
+      },
+    });
+  }
+
+  /** Return verified cached bytes, repairing a wrong MIME entry or deleting corruption. */
   async getVerified(
     url: string,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
@@ -74,6 +120,9 @@ export class RuntimeAssetCache {
       if (bytes.byteLength !== file.bytes || (await this.digestFn(bytes)) !== file.sha256) {
         await cache.delete(url).catch(() => undefined);
         return null;
+      }
+      if ((response.headers.get('content-type') ?? '') !== runtimeContentType(url)) {
+        await cache.put(url, this.response(url, bytes, file));
       }
       return bytes;
     } catch {
@@ -93,25 +142,7 @@ export class RuntimeAssetCache {
       return false;
     }
     try {
-      const payload = new Uint8Array(bytes.slice(0));
-      // Stream construction is portable across Cache Storage and test doubles;
-      // some Response implementations treat a raw ArrayBuffer as an empty body.
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(payload);
-          controller.close();
-        },
-      });
-      const response = new Response(body, {
-        status: 200,
-        headers: {
-          'content-Type': 'application/octet-stream',
-          'content-length': String(file.bytes),
-          'x-content-sha256': file.sha256,
-          'cache-control': 'public, max-age=31536000, immutable',
-        },
-      });
-      await cache.put(url, response);
+      await cache.put(url, this.response(url, bytes, file));
       return true;
     } catch {
       return false;
@@ -129,6 +160,38 @@ export class RuntimeAssetCache {
       }
     } catch {
       // Cleanup of optional storage is best effort.
+    }
+  }
+
+  /**
+   * Drop entries for runtime identities other than the active one, keeping a
+   * bounded number of compatible versions. The active identity is never evicted.
+   */
+  async retainIdentities(activeRuntimeId: string, keep = 1): Promise<number> {
+    const cache = await this.bucket(false);
+    if (!cache) return 0;
+    try {
+      const requests = await cache.keys();
+      const identities = new Map<string, string[]>();
+      for (const request of requests) {
+        const match = /\/browser-analysis\/runtime\/([0-9a-f]{16})\//.exec(request.url);
+        if (!match) continue;
+        const list = identities.get(match[1]) ?? [];
+        list.push(request.url);
+        identities.set(match[1], list);
+      }
+      const retired = [...identities.keys()]
+        .filter((identity) => identity !== activeRuntimeId)
+        .slice(Math.max(0, keep - 1));
+      let removed = 0;
+      for (const identity of retired) {
+        for (const url of identities.get(identity) ?? []) {
+          if (await cache.delete(url).catch(() => false)) removed += 1;
+        }
+      }
+      return removed;
+    } catch {
+      return 0;
     }
   }
 

@@ -35,6 +35,12 @@ const Context = createContext<Authentication>({
 });
 export const useAuth = () => useContext(Context);
 
+const invalidateOfflineAccount = (account: string) =>
+  import('./browserAnalysis/sessionInvalidation').then(
+    (module) => module.invalidateOfflineSession(account),
+    () => undefined,
+  );
+
 export default function Auth({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const generation = useRef(0);
@@ -73,6 +79,12 @@ export default function Auth({ children }: { children: ReactNode }) {
     };
   }, []);
   function accept(session: Session, revision: number) {
+    const previousAccount = acceptedAccount.current?.id ?? null;
+    if (previousAccount && previousAccount !== session.account.id) {
+      // A different account must not inherit the previous account's persisted
+      // offline grants even when no browser-analysis runtime exists yet.
+      invalidateOfflineAccount(previousAccount);
+    }
     let changed =
       acceptedAccount.current !== null && acceptedAccount.current.id !== session.account.id;
     try {
@@ -105,6 +117,12 @@ export default function Auth({ children }: { children: ReactNode }) {
     setAccount(updated);
   }
   function clear(clearPreferences = true) {
+    const previousAccount = acceptedAccount.current?.id ?? null;
+    if (previousAccount) {
+      // Logout/denial invalidates persistent offline authorization even when no
+      // runtime was created in this tab, and coordinates with other tabs.
+      invalidateOfflineAccount(previousAccount);
+    }
     generation.current++;
     acceptedAccount.current = null;
     if (clearPreferences) {

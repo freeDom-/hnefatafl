@@ -4,20 +4,31 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
 from auth_support import AuthenticatedClient
 from hnefatafl import browser_pins, browser_runtime
-from hnefatafl.analysis_grants import GrantAuthority, GrantError, encode_signature
+from hnefatafl.analysis_grants import (
+    GrantAuthority,
+    GrantError,
+    advisor_identity,
+    context_identity,
+    encode_signature,
+    key_id,
+    public_jwk,
+    signature_valid,
+)
 from hnefatafl.server import create_app
 from hnefatafl.versioning import application_metadata
 from record_fixtures import historical_game
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+VECTORS = PROJECT_ROOT / "frontend" / "src" / "browserAnalysis" / "grantVectors.json"
 COOKIE = "hnefatafl_session"
 
 
@@ -82,15 +93,30 @@ def _request(client, game, **overrides):
     return client.post("/api/browser-analysis/offline-grant", json=body)
 
 
+def _payload():
+    return {
+        "account_id": "a",
+        "game_id": "g",
+        "game_version": 1,
+        "base_path": "/games",
+        "ruleset": "brandubh",
+        "advisor_revision": 2,
+        "context_sha256": "0" * 64,
+        "execution": {"mode": "browser_only"},
+        "runtime_id": "0" * 16,
+        "model": None,
+    }
+
+
 def test_grant_binds_account_context_runtime_and_immutable_expiry(client):
     game = _game(client)
     response = _request(client, game)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["schema"] == 1
+    assert body["schema"] == 2
     assert body["offline_seconds"] == 900
     grant = body["grant"]
-    assert grant["v"] == 1
+    assert grant["v"] == 2
     payload = grant["payload"]
     account = client.app.state.auth.session(client.cookies.get(COOKIE))
     assert payload["account_id"] == account["id"]
@@ -101,8 +127,16 @@ def test_grant_binds_account_context_runtime_and_immutable_expiry(client):
     assert payload["expires_at"] - payload["issued_at"] == 900
     assert payload["model"] is None
     assert len(payload["context_sha256"]) == 64
+    assert len(payload["key_id"]) >= 40
     assert "states" not in json.dumps(grant)
     assert "history_keys" not in json.dumps(grant)
+
+    keys = body["keys"]
+    assert keys[0]["key_id"] == payload["key_id"]
+    assert keys[0]["current"] is True
+    assert keys[0]["jwk"]["kty"] == "EC"
+    assert keys[0]["jwk"]["crv"] == "P-256"
+    assert "d" not in keys[0]["jwk"]
 
     authority = client.app.state.analysis_grant_authority
     assert authority.verify(grant, account_id=payload["account_id"]) == payload
@@ -115,6 +149,25 @@ def test_grant_binds_account_context_runtime_and_immutable_expiry(client):
     tampered["payload"]["expires_at"] += 3600
     with pytest.raises(GrantError, match="not authentic"):
         authority.verify(tampered, account_id=payload["account_id"])
+
+    # Both timestamps shifted by the same amount keep the nominal duration but
+    # must still fail: the signed payload is authoritative.
+    shifted = json.loads(json.dumps(grant))
+    shifted["payload"]["issued_at"] += 3600
+    shifted["payload"]["expires_at"] += 3600
+    with pytest.raises(GrantError, match="not authentic"):
+        authority.verify(shifted, account_id=payload["account_id"])
+
+
+def test_grant_public_keys_require_authentication(client):
+    anonymous = TestClient(client.app)
+    assert anonymous.get("/api/browser-analysis/offline-grant/keys").status_code == 401
+    response = client.get("/api/browser-analysis/offline-grant/keys")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["schema"] == 1
+    assert body["keys"][0]["jwk"]["crv"] == "P-256"
+    assert "d" not in body["keys"][0]["jwk"]
 
 
 def test_grant_revalidation_fails_closed_after_the_game_changes(client):
@@ -151,37 +204,88 @@ def test_grant_rejects_a_stale_or_unknown_runtime(client):
     assert stale.json()["code"] == "analysis_runtime_stale"
 
 
-def test_grant_key_is_persistent_and_never_world_readable(tmp_path):
+def test_grant_key_is_persistent_private_and_rotatable(tmp_path):
     first = GrantAuthority.open(tmp_path, 900)
     second = GrantAuthority.open(tmp_path, 900)
-    assert first.key == second.key
-    key_file = tmp_path / "secrets" / "analysis-grant.key"
+    assert key_id(first.current.public_key()) == key_id(second.current.public_key())
+    key_file = tmp_path / "secrets" / "analysis-grant-key.pem"
     assert key_file.stat().st_mode & 0o077 == 0
-    assert len(key_file.read_bytes()) == 32
-    assert os.path.exists(key_file)
+    assert b"PRIVATE KEY" in key_file.read_bytes()
+
+    grant = first.issue(_payload(), issued_at=10_000)
+    old_key_id = grant["payload"]["key_id"]
+    # Rotate: the old key remains published/verifying until its grants expire.
+    (tmp_path / "secrets" / "analysis-grant-key.previous.pem").write_bytes(key_file.read_bytes())
+    key_file.unlink()
+    rotated = GrantAuthority.open(tmp_path, 900)
+    assert rotated.verify(grant, account_id="a", now=10_100) == grant["payload"]
+    published = {entry["key_id"] for entry in rotated.public_keys()}
+    assert old_key_id in published
+    assert rotated.current_key_id in published
+    assert rotated.current_key_id != old_key_id
+    fresh = rotated.issue(_payload(), issued_at=20_000)
+    assert fresh["payload"]["key_id"] == rotated.current_key_id
+    assert rotated.verify(fresh, account_id="a", now=20_100)["key_id"] == rotated.current_key_id
 
 
 def test_grant_rejects_malformed_lifetime_and_clock_rollback(tmp_path):
     authority = GrantAuthority.open(tmp_path, 900)
-    payload = {
-        "account_id": "a",
-        "game_id": "g",
-        "game_version": 1,
-        "base_path": "/games",
-        "ruleset": "brandubh",
-        "advisor_revision": 2,
-        "context_sha256": "0" * 64,
-        "execution": {"mode": "browser_only"},
-        "runtime_id": "0" * 16,
-        "model": None,
-    }
-    grant = authority.issue(payload, issued_at=10_000)
+    grant = authority.issue(_payload(), issued_at=10_000)
     with pytest.raises(GrantError, match="time is inconsistent"):
         authority.verify(grant, account_id="a", now=9_000)
 
     # Re-sign an invalid lifetime so the signature check cannot mask the contract.
     invalid = json.loads(json.dumps(grant))
     invalid["payload"]["expires_at"] = invalid["payload"]["issued_at"] + 1
-    invalid["sig"] = encode_signature(invalid["payload"], authority.key)
+    invalid["sig"] = encode_signature(invalid["payload"], authority.current)
     with pytest.raises(GrantError, match="invalid lifetime"):
         authority.verify(invalid, account_id="a", now=10_001)
+
+
+def test_grant_rejects_unknown_key_identity_and_malformed_signature(tmp_path):
+    authority = GrantAuthority.open(tmp_path, 900)
+    grant = authority.issue(_payload(), issued_at=10_000)
+    unknown = json.loads(json.dumps(grant))
+    unknown["payload"]["key_id"] = "unknown-key-id"
+    with pytest.raises(GrantError, match="unknown signing key"):
+        authority.verify(unknown, account_id="a", now=10_100)
+    malformed = json.loads(json.dumps(grant))
+    malformed["sig"] = "not-hex"
+    with pytest.raises(GrantError, match="malformed"):
+        authority.verify(malformed, account_id="a", now=10_100)
+    # A correctly formatted but fabricated signature is still rejected.
+    fabricated = json.loads(json.dumps(grant))
+    fabricated["sig"] = "A" * 86
+    with pytest.raises(GrantError):
+        authority.verify(fabricated, account_id="a", now=10_100)
+
+
+def test_shared_python_javascript_grant_vectors():
+    fixture = json.loads(VECTORS.read_text())
+    assert fixture["schema"] == 1
+    jwk = fixture["jwk"]
+    assert jwk["kty"] == "EC" and jwk["crv"] == "P-256"
+    nums = jwk
+    import base64
+
+    def decode(value):
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+    public_key = ec.EllipticCurvePublicNumbers(
+        int.from_bytes(decode(nums["x"]), "big"),
+        int.from_bytes(decode(nums["y"]), "big"),
+        ec.SECP256R1(),
+    ).public_key()
+    assert key_id(public_key) == fixture["key_id"]
+    assert public_jwk(public_key) == jwk
+    assert signature_valid(fixture["payload"], fixture["signature"], public_key)
+    assert not signature_valid(fixture["shifted_payload"], fixture["signature"], public_key)
+    assert context_identity(fixture["context"]) == fixture["context_sha256"]
+    assert advisor_identity(fixture["context"]["advisor"]) == fixture["context"]["advisor"]
+
+    # The committed fixture key is test-only and must never become the runtime key.
+    private = serialization.load_pem_private_key(
+        fixture["test_private_key_pem"].encode(), password=None
+    )
+    assert isinstance(private, ec.EllipticCurvePrivateKey)
+    assert key_id(private.public_key()) == fixture["key_id"]

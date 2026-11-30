@@ -51,6 +51,7 @@ import {
 import { ArtifactCache, openArtifactStore, sha256Hex, type DigestFn } from './storage';
 import { AnalysisPersistence } from './persistence';
 import { RuntimeAssetCache, missingOfflineAsset } from './runtimeCache';
+import { pinRuntimeAssets } from './serviceWorker';
 
 type AnyRecord = Record<string, any>;
 
@@ -161,6 +162,23 @@ const REQUIRED_CAPABILITIES: Array<[string, () => boolean]> = [
 
 function now(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/** Wall-clock milliseconds for persisted authorization deadlines. */
+function wallNow(): number {
+  return Date.now();
+}
+
+/**
+ * Convert a persisted wall-clock deadline into a process-local monotonic
+ * deadline. A deadline that is already past, or a non-finite value, maps to an
+ * already-expired monotonic instant. Monotonic time is unaffected by system
+ * clock changes, so a backward wall-clock jump cannot extend authorization.
+ */
+function monotonicDeadline(untilWall: number): number {
+  if (!Number.isFinite(untilWall)) return now() - 1;
+  const remaining = untilWall - wallNow();
+  return remaining > 0 ? now() + remaining : now() - 1;
 }
 
 function isRecord(value: unknown): value is AnyRecord {
@@ -390,7 +408,12 @@ export class BrowserAnalysisRuntime {
   private retirementSequence = 0;
   private terminatedClients = new WeakSet<object>();
   private activeSearch: { op: Operation; promise: Promise<SearchResult> } | null = null;
-  private offlineLease: { accountId: string; until: number; runtimeId: string } | null = null;
+  private offlineLease: {
+    accountId: string;
+    untilWall: number;
+    untilMonotonic: number;
+    runtimeId: string;
+  } | null = null;
   private modelAuthorizations = new Map<string, number>();
   private persistence: AnalysisPersistence;
   private runtimeCache: RuntimeAssetCache;
@@ -808,6 +831,11 @@ export class BrowserAnalysisRuntime {
     if (this.initState && this.initState.context === this.context) {
       return this.awaitCaller(this.initState.promise, options.signal);
     }
+    if (!options.offline && this.offlineRuntime) {
+      // Genuine online initialization returns the runtime to the online
+      // lifecycle; cached restoration is not an online authorization.
+      this.offlineRuntime = false;
+    }
     const promise = this.initializeInternal(options);
     this.initState = { promise, context: this.context };
     promise.then(
@@ -1011,6 +1039,16 @@ export class BrowserAnalysisRuntime {
       await this.runtimeCache.putVerified(url, result.bytes, file);
     }
     this.assertOwned(op, 'Runtime download was superseded');
+    // Bind delivery to the exact bytes that just passed verification and keep
+    // only bounded compatible runtime identities.
+    pinRuntimeAssets(
+      manifest.runtimeId,
+      files.map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes })),
+    );
+    if (typeof this.runtimeCache.retainIdentities === 'function') {
+      await this.runtimeCache.retainIdentities(manifest.runtimeId, 1);
+    }
+    this.assertOwned(op, 'Runtime retention was superseded');
     this.verifiedGroups.add(groupKey);
   }
 
@@ -1163,7 +1201,7 @@ export class BrowserAnalysisRuntime {
       throw new BrowserAnalysisError('superseded', 'Another search is already active');
     }
     const op = this.begin(this.runtimeId, options.signal);
-    const promise = this.executeSearch(op, request, algorithm, offline !== null);
+    const promise = this.executeSearch(op, request, algorithm, offline?.accountId ?? null);
     this.activeSearch = { op, promise };
     promise.then(
       () => {
@@ -1180,13 +1218,18 @@ export class BrowserAnalysisRuntime {
     op: Operation,
     request: SearchRequest,
     algorithm: AnalysisAlgorithm,
-    offline: boolean,
+    offlineAccount: string | null,
   ): Promise<SearchResult> {
     const started = now();
     const model = request.model ?? null;
+    const offline = offlineAccount !== null;
     try {
       await this.waitForCleanup(op);
       this.assertOwned(op);
+      // Queued execution must recheck authorization after any wait: a lease can
+      // expire while this operation was queued behind initialization or another
+      // search, and cache access never renews it.
+      if (offlineAccount) this.assertOfflineLease(offlineAccount);
       this.result = null;
       this.setStateIfOwned(op, 'searching', {
         evidence: null,
@@ -1200,6 +1243,11 @@ export class BrowserAnalysisRuntime {
         result = await this.runNeural(op, request, model as ModelManifest, started, offline);
       }
       this.assertOwned(op, 'Search result was superseded');
+      if (offlineAccount) {
+        // An authorization that expired during the search must not publish a
+        // result as authorized offline work.
+        this.assertOfflineLease(offlineAccount);
+      }
       this.result = result;
       this.setStateIfOwned(op, 'ready', {
         evidence: result.evidence,
@@ -1618,7 +1666,8 @@ export class BrowserAnalysisRuntime {
     const bounded = Math.min(seconds * 1000, LIMITS.maxOfflineAuthorizationMs);
     this.offlineLease = {
       accountId,
-      until: now() + bounded,
+      untilWall: wallNow() + bounded,
+      untilMonotonic: now() + bounded,
       runtimeId: this.runtimeId ?? '',
     };
   }
@@ -1629,7 +1678,8 @@ export class BrowserAnalysisRuntime {
       !lease ||
       lease.accountId !== accountId ||
       lease.runtimeId !== (this.runtimeId ?? '') ||
-      now() > lease.until
+      now() > lease.untilMonotonic ||
+      wallNow() > lease.untilWall
     ) {
       throw new BrowserAnalysisError(
         'unauthorized',
@@ -2099,7 +2149,21 @@ export class BrowserAnalysisRuntime {
         false,
       );
     }
-    this.offlineLease = { accountId, until, runtimeId };
+    this.offlineLease = {
+      accountId,
+      untilWall: until,
+      untilMonotonic: monotonicDeadline(until),
+      runtimeId,
+    };
+  }
+
+  /**
+   * Leave the offline lifecycle after genuine online revalidation. A restored
+   * runtime must return to normal catalogue retrieval and downloading instead of
+   * treating cache restoration as an online authorization.
+   */
+  setOfflineLifecycle(offline: boolean): void {
+    this.offlineRuntime = offline;
   }
 
   clearPersistedAuthorization(): Promise<void> {

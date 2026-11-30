@@ -1,24 +1,40 @@
 /**
  * Client-side contract for persisted, server-issued offline authorization.
  *
- * The browser never mints a grant. It persists the opaque server token, checks
+ * The browser never mints a grant. It persists the signed server token, checks
  * that its structure, account, context identity, policy projection, runtime and
- * model bindings match the local request, and enforces its immutable expiry with
- * conservative clock evidence. Cryptographic authenticity and current server
- * permissions are re-established only by a successful online revalidation; a
- * cached token is never proof of an online session.
+ * model bindings match the local request, verifies the ECDSA P-256 signature
+ * with a public key pinned during an authenticated online response, and enforces
+ * its immutable expiry with conservative clock evidence. Cryptographic
+ * authenticity and current server permissions are re-established only by a
+ * successful online revalidation; a cached token is never proof of an online
+ * session.
  */
 import { api } from '../api';
 import { normalizeExecutionPolicy, type ExecutionPolicy } from '../analysisPolicy';
 import type { Availability, ModelManifest } from './contracts';
 import { sha256Hex } from './storage';
-import type { AnalysisPersistence, PersistedGrant } from './persistence';
+import type { AnalysisPersistence, PersistedGrant, PersistedGrantKey } from './persistence';
 
 export const GRANT_CLOCK_KEY = 'hnefatafl-analysis-clock-v1';
+export const GRANT_ENVELOPE_SCHEMA = 2;
+export const GRANT_PAYLOAD_SCHEMA = 2;
 const CLOCK_TOLERANCE_MS = 5 * 60_000;
+const SIGNATURE_BYTES = 64;
+
+export interface GrantAdvisorIdentity {
+  profile_id: string | null;
+  requested_config: Record<string, unknown> | null;
+  effective_config: Record<string, unknown> | null;
+  time_limit: number | null;
+  show_win_chances: boolean | null;
+  revision: number | null;
+  seed_with_ply: boolean | null;
+}
 
 export interface GrantPayload {
   schema: number;
+  key_id: string;
   account_id: string;
   game_id: string;
   game_version: number;
@@ -53,6 +69,9 @@ export interface OfflineAuthorizationRequest {
   cursor: number;
   revision: number;
   runtimeId: string;
+  seed?: number | null;
+  advisor?: unknown;
+  epoch?: number;
   model?: ModelManifest | null;
 }
 
@@ -62,31 +81,52 @@ export function canonicalJson(value: unknown): string {
     const record = value as Record<string, unknown>;
     return `{${Object.keys(record)
       .sort()
+      .filter((key) => record[key] !== undefined)
       .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
       .join(',')}}`;
   }
-  return JSON.stringify(value);
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** Canonical advisor projection shared byte-for-byte with `advisor_identity()`. */
+export function advisorIdentity(advisor: unknown): GrantAdvisorIdentity | null {
+  const value = record(advisor);
+  if (!value) return null;
+  return {
+    profile_id: typeof value.profile_id === 'string' ? value.profile_id : null,
+    requested_config: record(value.requested_config),
+    effective_config: record(value.effective_config),
+    time_limit: typeof value.time_limit === 'number' ? value.time_limit : null,
+    show_win_chances: typeof value.show_win_chances === 'boolean' ? value.show_win_chances : null,
+    revision: typeof value.revision === 'number' ? value.revision : null,
+    seed_with_ply: typeof value.seed_with_ply === 'boolean' ? value.seed_with_ply : null,
+  };
 }
 
 /**
  * Canonical context identity, byte-for-byte compatible with the Python
  * `context_identity()` projection. The grant binds the ordered position keys,
- * never the serialized boards or repetition history.
+ * the effective advisor configuration and the seed identity, never the
+ * serialized boards or repetition history.
  */
 export async function contextIdentityHash(input: {
   gameId: string;
   version: number;
   ruleset: string;
   revision: number;
+  seed?: number | null;
+  advisor?: unknown;
   positionKeys: string[];
 }): Promise<string> {
   const encoded = new TextEncoder().encode(
     canonicalJson({
-      schema: 1,
+      schema: 2,
       game_id: input.gameId,
       game_version: input.version,
       ruleset: input.ruleset,
       advisor_revision: input.revision,
+      seed: input.seed ?? null,
+      advisor: advisorIdentity(input.advisor),
       position_keys: input.positionKeys,
     }),
   );
@@ -185,7 +225,83 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export function validateGrantEnvelope(
+function base64url(value: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  try {
+    const padded = value.replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function validJwk(value: unknown): value is JsonWebKey {
+  const jwk = record(value);
+  return Boolean(
+    jwk &&
+      jwk.kty === 'EC' &&
+      jwk.crv === 'P-256' &&
+      typeof jwk.x === 'string' &&
+      typeof jwk.y === 'string',
+  );
+}
+
+export function pinnedKeys(raw: unknown): PersistedGrantKey[] {
+  if (!Array.isArray(raw)) return [];
+  const keys: PersistedGrantKey[] = [];
+  for (const entry of raw) {
+    const value = record(entry);
+    if (
+      !value ||
+      typeof value.key_id !== 'string' ||
+      !value.key_id ||
+      !validJwk(value.jwk) ||
+      keys.some((candidate) => candidate.keyId === value.key_id)
+    ) {
+      continue;
+    }
+    keys.push({ keyId: value.key_id, jwk: value.jwk as Record<string, unknown> });
+  }
+  return keys;
+}
+
+async function signatureValid(
+  payload: Record<string, unknown>,
+  signature: string,
+  key: PersistedGrantKey,
+): Promise<boolean> {
+  const bytes = base64url(signature);
+  if (!bytes || bytes.byteLength !== SIGNATURE_BYTES) return false;
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return false;
+  try {
+    const imported = await subtle.importKey(
+      'jwk',
+      key.jwk as JsonWebKey,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+    return await subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      imported,
+      bytes as unknown as BufferSource,
+      new TextEncoder().encode(canonicalJson(payload)),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verify structure, signature, bindings and expiry against pinned public keys.
+ * An unknown key id, a missing pin or a malformed signature fails closed; the
+ * grant can never supply its own trust anchor.
+ */
+export async function validateGrantEnvelope(
   raw: unknown,
   expected: {
     account: string;
@@ -198,23 +314,18 @@ export function validateGrantEnvelope(
     contextSha256: string;
     policy: ExecutionPolicy;
     model: ModelManifest | null;
+    keys: PersistedGrantKey[];
     now?: number;
   },
   clock: OfflineClock = new OfflineClock(),
-): GrantPayload | null {
+): Promise<GrantPayload | null> {
   const envelope = record(raw);
   const payload = record(envelope?.payload);
+  if (!envelope || envelope.v !== GRANT_ENVELOPE_SCHEMA || !payload) return null;
+  if (typeof envelope.sig !== 'string') return null;
   if (
-    !envelope ||
-    envelope.v !== 1 ||
-    typeof envelope.sig !== 'string' ||
-    !/^[0-9a-f]{64}$/.test(envelope.sig) ||
-    !payload
-  ) {
-    return null;
-  }
-  if (
-    payload.schema !== 1 ||
+    payload.schema !== GRANT_PAYLOAD_SCHEMA ||
+    typeof payload.key_id !== 'string' ||
     payload.account_id !== expected.account ||
     payload.game_id !== expected.gameId ||
     payload.base_path !== expected.basePath ||
@@ -232,6 +343,9 @@ export function validateGrantEnvelope(
   ) {
     return null;
   }
+  const key = expected.keys.find((candidate) => candidate.keyId === payload.key_id);
+  if (!key) return null;
+  if (!(await signatureValid(payload, envelope.sig, key))) return null;
   let policy: ExecutionPolicy;
   try {
     policy = grantPolicy(payload as unknown as GrantPayload);
@@ -250,7 +364,8 @@ export function validateGrantEnvelope(
       !model ||
       model.publication_id !== expected.model.publicationId ||
       model.artifact_sha256 !== expected.model.onnxSha256 ||
-      model.ruleset !== expected.ruleset
+      model.ruleset !== expected.ruleset ||
+      model.board_size !== expected.model.boardSize
     ) {
       return null;
     }
@@ -260,11 +375,11 @@ export function validateGrantEnvelope(
   return payload as unknown as GrantPayload;
 }
 
-export function validateGrantRecord(
+export async function validateGrantRecord(
   stored: PersistedGrant,
   expected: Parameters<typeof validateGrantEnvelope>[1],
   clock?: OfflineClock,
-): GrantPayload | null {
+): Promise<GrantPayload | null> {
   if (
     stored.account !== expected.account ||
     stored.gameId !== expected.gameId ||
@@ -277,17 +392,18 @@ export function validateGrantRecord(
   ) {
     return null;
   }
-  const payload = validateGrantEnvelope(stored.grant, expected, clock);
-  return payload;
+  return validateGrantEnvelope(stored.grant, expected, clock);
 }
 
-/** Issue a fresh grant from a genuine online request and persist it. */
+/** Issue a fresh grant from a genuine online request, verify it and persist it. */
 export async function requestOfflineGrant(
   request: OfflineAuthorizationRequest,
   signal: AbortSignal,
   persistence: AnalysisPersistence,
   clock: OfflineClock = new OfflineClock(),
 ): Promise<PersistedGrant | null> {
+  if (!(await persistence.available())) return null;
+  const epoch = request.epoch ?? (await persistence.accountEpoch(request.account));
   const body = {
     game_id: request.gameId,
     version: request.version,
@@ -298,21 +414,26 @@ export async function requestOfflineGrant(
     model_publication_id: request.model?.publicationId ?? null,
     model_artifact_sha256: request.model?.onnxSha256 ?? null,
   };
-  const raw = await api<unknown>('/api/browser-analysis/offline-grant', body, 'POST', signal);
+  const raw = await api<unknown>('/browser-analysis/offline-grant', body, 'POST', signal);
   const response = record(raw);
   const envelope = record(response?.grant);
   const payload = record(envelope?.payload);
+  const keys = pinnedKeys(response?.keys);
   if (
     !response ||
-    response.schema !== 1 ||
+    response.schema !== 2 ||
     !envelope ||
-    envelope.v !== 1 ||
+    envelope.v !== GRANT_ENVELOPE_SCHEMA ||
     !payload ||
     typeof payload.context_sha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(payload.context_sha256) ||
     typeof payload.account_id !== 'string' ||
     typeof payload.issued_at !== 'number' ||
     typeof payload.expires_at !== 'number' ||
+    typeof envelope.sig !== 'string' ||
+    keys.length === 0 ||
+    typeof payload.key_id !== 'string' ||
+    !keys.some((key) => key.keyId === payload.key_id) ||
     !clock.observe()
   ) {
     return null;
@@ -330,7 +451,12 @@ export async function requestOfflineGrant(
   ) {
     return null;
   }
-  const stored: Omit<PersistedGrant, 'savedAt'> = {
+  // Verify the signature before pinning the keys or persisting the grant. A
+  // response that merely looks well-formed is not offline authorization.
+  const key = keys.find((candidate) => candidate.keyId === payload.key_id)!;
+  if (!(await signatureValid(payload, envelope.sig, key))) return null;
+  await persistence.saveGrantKeys(keys);
+  const stored: Omit<PersistedGrant, 'savedAt' | 'epoch'> = {
     key: grantKey(
       request.account,
       request.basePath,
@@ -352,7 +478,9 @@ export async function requestOfflineGrant(
     issuedAt: payload.issued_at as number,
     expiresAt: payload.expires_at as number,
   };
-  return (await persistence.saveGrant(stored)) ? { ...stored, savedAt: Date.now() } : null;
+  return (await persistence.saveGrant(stored, { expectedEpoch: epoch }))
+    ? { ...stored, epoch, savedAt: Date.now() }
+    : null;
 }
 
 export function persistedAvailabilityPolicy(availability: Availability): ExecutionPolicy {

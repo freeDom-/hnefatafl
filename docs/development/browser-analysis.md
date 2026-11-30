@@ -47,6 +47,17 @@ same-origin build assets network-first with a fallback. It never intercepts
 is registered only when browser execution is actually used. A disabled deployment
 never registers or populates it.
 
+Delivered runtime responses carry their real MIME type (ES modules and workers
+`text/javascript`, WebAssembly `application/wasm`, Python `text/x-python`, JSON and
+archives respectively); a stored entry with a wrong or binary type is repaired or
+deleted before execution. The worker hashes the delivered bytes against the digest
+admitted during verification (and the signed-manifest pin posted by the
+application), so bytes substituted between application verification and
+module/worker/WASM execution are rejected. The cached shell response re-attaches
+the original CSP and security headers; a shell captured without a policy is not
+served offline. The worker activates automatically only on first installation and
+leaves updates waiting so an older tab is not switched to incompatible resources.
+
 ### Runtime preparation lifecycle
 
 `missing` → `preparing` → `downloading` / `verifying` → `complete` (verified
@@ -75,16 +86,23 @@ computation. Its signed payload binds:
 - the publication and artifact digest for neural search;
 - genuine server issuance time and immutable expiry.
 
-The token is HMAC-SHA256 signed with a persistent installation key created once in
-the data root (`secrets/analysis-grant.key`, mode 0600). A fully disconnected
-browser can only verify structure, bindings and expiry, not the signature or the
-current server permission set; authenticity and revocation are re-established by
-the next successful online request. Logout, account changes and known revocation
-clear that account's persisted grants and contexts. Reading a cached grant, model,
-context or runtime never renews authorization. Expiry uses
+The token is signed with ECDSA P-256 / SHA-256. Private signing material stays in
+the data root (`secrets/analysis-grant-key.pem`, mode 0600); an optional
+`analysis-grant-key.previous.pem` keeps rotating grants verifiable until they
+expire. Public keys are pinned from the authenticated issuance response and used
+to verify the persisted signature after a restart; a key supplied with a modified
+grant is never trusted by itself, and an unknown key id fails closed. The signed
+payload is strict canonical JSON shared with the Python issuer, and shared
+fixtures exercise both implementations. Logout, account changes, policy changes
+and known revocation clear that account's persisted grants and contexts through a
+transactional authorization epoch; a delayed obsolete write cannot commit.
+Reading a cached grant, model, context or runtime never renews authorization. Expiry uses
 `HNEFATAFL_ANALYSIS_OFFLINE_SECONDS` (default 900, minimum 60, maximum 3,600) and
 conservative persisted clock evidence; a backward clock jump makes expiry
-unreliable and requires online revalidation.
+unreliable and requires online revalidation. The wall-clock expiry is converted
+once to a monotonic deadline, so cache access, clock changes and runtime restart
+cannot extend it. Reconnection returns the runtime to the online lifecycle and
+restores normal catalogue retrieval and downloading.
 
 The exact guarantees against ordinary application misuse, and the limitations
 against a determined user controlling storage and the system clock, are recorded
@@ -103,9 +121,12 @@ replacement search or restore an explicit retry intent.
 ## Status
 
 Phases 0–5 are implemented and software/browser validated within their scope.
-Phase 6 persistence, grant, retirement and S01 work is implemented and covered by
-software tests; production-browser cold-offline/browser-restart evidence and a
-restarted-browser recovery surface remain open. Competitive checkpoints, physical
+Phase 6 persistence, asymmetric grant verification, cache delivery, revocation,
+retirement and S01 work is implemented and covered by software tests. A narrow
+restarted-browser recovery entry (deferred chunk, not a general analysis page)
+restores one previously authorized replay context and reuses the existing
+analysis components. Production-browser cold-offline/browser-restart evidence is
+limited by the validation host described in the roadmap. Competitive checkpoints, physical
 devices, verified GPU execution, sustained memory, distribution licensing and
 production acceptance remain open. Offline application startup, single-tree
 batching, subtree reuse and server-analysis decommissioning are deferred. The

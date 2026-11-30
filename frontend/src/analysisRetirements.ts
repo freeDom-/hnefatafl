@@ -29,24 +29,41 @@ export interface RetirementRecord {
 
 export const MAX_RETIREMENTS = 64;
 export const MAX_GLOBAL_RETIREMENTS = 256;
-const STORAGE_KEY = 'hnefatafl-analysis-retirements-v1';
-const STORAGE_SCHEMA = 1;
+const STORAGE_PREFIX = 'hnefatafl-analysis-retirement-v2:';
+const STORAGE_SCHEMA = 2;
 const records = new Map<string, RetirementRecord>();
 
 /**
  * Outstanding fallback retirement metadata survives a browser restart.
  *
- * Only the bounded receipt/identity metadata below is persisted: no report,
- * evaluation, board snapshot or other analysis content. Records stay
- * account-scoped and are never removed because time elapsed, a tab closed or
- * the browser restarted; only authoritative receipt status, an explicit server
- * epoch change or the existing explicit retry/reconciliation evidence settles
- * them. Persistence is optional: unavailable or restricted storage degrades to
- * the in-memory registry.
+ * Each record is persisted under its own localStorage key, so a tab can never
+ * overwrite another tab's outstanding receipt with a stale whole-registry
+ * snapshot. A write is read back to detect a concurrent writer; a conflicting
+ * receipt is never overwritten. Only bounded receipt/identity metadata is
+ * stored: no report, evaluation, board snapshot or other analysis content.
+ * Records stay account-scoped and are never removed because time elapsed, a tab
+ * closed or the browser restarted; only authoritative receipt status, an
+ * explicit server epoch change or the existing explicit retry/reconciliation
+ * evidence settles them. When durable ownership cannot be persisted the caller
+ * can refuse to submit server work rather than silently degrading to a
+ * restart-unsafe in-memory record.
  */
 function retirementStorage(): Storage | null {
   try {
     return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function storageKey(key: string): string {
+  return `${STORAGE_PREFIX}${encodeURIComponent(key)}`;
+}
+
+function keyFromStorage(name: string): string | null {
+  if (!name.startsWith(STORAGE_PREFIX)) return null;
+  try {
+    return decodeURIComponent(name.slice(STORAGE_PREFIX.length));
   } catch {
     return null;
   }
@@ -89,56 +106,95 @@ function validPersistedRecord(value: unknown): RetirementRecord | null {
   return item as RetirementRecord;
 }
 
+function readPersisted(key: string): RetirementRecord | null {
+  const target = retirementStorage();
+  if (!target) return null;
+  try {
+    const encoded = target.getItem(storageKey(key));
+    if (!encoded) return null;
+    const envelope = JSON.parse(encoded) as { schema?: unknown; record?: unknown } | null;
+    if (!envelope || envelope.schema !== STORAGE_SCHEMA) return null;
+    return validPersistedRecord(envelope.record);
+  } catch {
+    return null;
+  }
+}
+
+/** Persist one exact record and confirm no concurrent writer replaced it. */
+function persistRecord(key: string, record: RetirementRecord): boolean {
+  const target = retirementStorage();
+  if (!target) return false;
+  const name = storageKey(key);
+  try {
+    const existing = target.getItem(name);
+    if (existing) {
+      const parsed = JSON.parse(existing) as { record?: { receipt?: unknown } } | null;
+      if (parsed?.record?.receipt && parsed.record.receipt !== record.receipt) return false;
+    }
+    target.setItem(name, JSON.stringify({ schema: STORAGE_SCHEMA, record }));
+    const confirmed = readPersisted(key);
+    return Boolean(confirmed && confirmed.receipt === record.receipt);
+  } catch {
+    return false;
+  }
+}
+
+function deletePersisted(key: string, receipt: string): void {
+  const target = retirementStorage();
+  if (!target) return;
+  try {
+    const existing = readPersisted(key);
+    if (existing && existing.receipt !== receipt) return;
+    target.removeItem(storageKey(key));
+  } catch {
+    // Storage failure never changes the authoritative in-memory decision.
+  }
+}
+
 /** Restore bounded records written by an earlier browser process. */
 export function restorePersistedRetirements(): number {
   const target = retirementStorage();
   if (!target) return 0;
-  let raw: unknown;
-  try {
-    const encoded = target.getItem(STORAGE_KEY);
-    if (!encoded) return 0;
-    raw = JSON.parse(encoded);
-  } catch {
-    return 0;
-  }
-  const envelope = raw as { schema?: unknown; records?: unknown } | null;
-  if (!envelope || envelope.schema !== STORAGE_SCHEMA || !Array.isArray(envelope.records)) {
-    return 0;
-  }
   let restored = 0;
-  for (const value of envelope.records.slice(0, MAX_GLOBAL_RETIREMENTS)) {
-    const record = validPersistedRecord(value);
-    if (!record || records.size >= MAX_GLOBAL_RETIREMENTS) continue;
-    const key = retirementKey(
-      record.account,
-      record.basePath,
-      record.gameId,
-      record.version,
-      record.cursor,
-      record.revision,
-    );
-    if (records.has(key)) continue;
-    records.set(key, record);
-    restored += 1;
+  try {
+    for (let index = 0; index < target.length; index += 1) {
+      const name = target.key(index);
+      if (!name) continue;
+      const key = keyFromStorage(name);
+      if (key === null) continue;
+      const record = readPersisted(key);
+      if (!record) continue;
+      if (records.has(key)) continue;
+      records.set(key, record);
+      restored += 1;
+    }
+  } catch {
+    return restored;
   }
   return restored;
 }
 
-function persistRetirements(): void {
-  const target = retirementStorage();
-  if (!target) return;
-  try {
-    if (records.size === 0) {
-      target.removeItem(STORAGE_KEY);
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    const key = event.key ? keyFromStorage(event.key) : null;
+    if (key === null) return;
+    if (event.newValue === null) {
+      // Another tab settled this exact record; drop only the same identity.
+      records.delete(key);
       return;
     }
-    target.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ schema: STORAGE_SCHEMA, records: [...records.values()] }),
-    );
-  } catch {
-    // Quota, private-mode or disabled storage never affects correctness.
-  }
+    try {
+      const envelope = JSON.parse(event.newValue) as { schema?: unknown; record?: unknown } | null;
+      if (!envelope || envelope.schema !== STORAGE_SCHEMA) return;
+      const record = validPersistedRecord(envelope.record);
+      if (!record) return;
+      const existing = records.get(key);
+      if (existing && existing.receipt !== record.receipt) return;
+      records.set(key, record);
+    } catch {
+      // Ignore malformed coordination records.
+    }
+  });
 }
 
 restorePersistedRetirements();
@@ -212,18 +268,33 @@ export function retirementFor(key: string): RetirementRecord | undefined {
   return records.get(key);
 }
 
-/** Reserve bounded ownership before any fallback request is submitted. */
-export function addRetirement(key: string, record: RetirementRecord): boolean {
+/**
+ * Reserve bounded ownership before any fallback request is submitted.
+ *
+ * `requireDurable` makes a storage failure or a conflicting writer fail the
+ * reservation instead of silently relying on restart-unsafe in-memory state.
+ */
+export function addRetirement(
+  key: string,
+  record: RetirementRecord,
+  options: { requireDurable?: boolean } = {},
+): boolean {
   const existing = records.get(key);
   if (existing) return existing.receipt === record.receipt;
+  const persisted = readPersisted(key);
+  if (persisted && persisted.receipt !== record.receipt) return false;
   if (records.size >= MAX_GLOBAL_RETIREMENTS) return false;
   let owned = 0;
   for (const item of records.values()) {
     if (item.account === record.account) owned += 1;
   }
   if (owned >= MAX_RETIREMENTS) return false;
+  if (options.requireDurable) {
+    if (!persistRecord(key, record)) return false;
+  } else {
+    persistRecord(key, record);
+  }
   records.set(key, record);
-  persistRetirements();
   return true;
 }
 
@@ -232,7 +303,7 @@ export function settleRetirement(key: string, receipt: string): boolean {
   const existing = records.get(key);
   if (!existing || existing.receipt !== receipt) return false;
   records.delete(key);
-  persistRetirements();
+  deletePersisted(key, receipt);
   return true;
 }
 
@@ -243,7 +314,18 @@ export function retirementCount(): number {
 /** Test-only/reset hook; production callers never clear potentially active work. */
 export function __resetRetirements(): void {
   records.clear();
-  persistRetirements();
+  const target = retirementStorage();
+  if (!target) return;
+  try {
+    const names: string[] = [];
+    for (let index = 0; index < target.length; index += 1) {
+      const name = target.key(index);
+      if (name && keyFromStorage(name) !== null) names.push(name);
+    }
+    for (const name of names) target.removeItem(name);
+  } catch {
+    // Test/reset hook only.
+  }
 }
 
 export interface ReceiptStatus {
@@ -447,7 +529,7 @@ async function createReceipt(
     ply: created.ply,
     turn: created.side_to_move,
   };
-  return addRetirement(request.key, record) ? record : null;
+  return addRetirement(request.key, record, { requireDurable: true }) ? record : null;
 }
 
 type ResultStatus =

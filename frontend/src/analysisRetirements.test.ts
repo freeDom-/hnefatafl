@@ -32,6 +32,17 @@ function record(receipt: string) {
   };
 }
 
+const PREFIX = 'hnefatafl-analysis-retirement-v2:';
+
+function persistedKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(PREFIX)) keys.push(key);
+  }
+  return keys;
+}
+
 beforeEach(() => setCSRF('session-1', 'account-1'));
 afterEach(() => {
   setCSRF('');
@@ -58,26 +69,29 @@ describe('analysis retirement records', () => {
     const key = retirementKey('account-1', '/games', 'g1', 2, 3, 4);
     const stored = { ...record('restart-receipt'), cursor: 3, ply: 3, version: 2, revision: 4 };
     expect(addRetirement(key, stored)).toBe(true);
-    const encoded = localStorage.getItem('hnefatafl-analysis-retirements-v1');
+    const keys = persistedKeys();
+    expect(keys).toHaveLength(1);
+    const encoded = localStorage.getItem(keys[0]);
     expect(encoded).toBeTruthy();
     expect(encoded).not.toContain('evaluations');
     __resetRetirements();
     expect(retirementCount()).toBe(0);
-    localStorage.setItem('hnefatafl-analysis-retirements-v1', encoded!);
+    localStorage.setItem(keys[0], encoded!);
     expect(restorePersistedRetirements()).toBe(1);
     expect(retirementFor(key)?.receipt).toBe('restart-receipt');
     // Reading a persisted record is not evidence that the server work retired.
     expect(settleRetirement(key, 'other')).toBe(false);
     expect(settleRetirement(key, 'restart-receipt')).toBe(true);
-    expect(localStorage.getItem('hnefatafl-analysis-retirements-v1')).toBeNull();
+    expect(persistedKeys()).toHaveLength(0);
   });
 
   it('reconciles a restored retirement only on authoritative receipt evidence', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
     expect(addRetirement(key, record('restored'))).toBe(true);
-    const encoded = localStorage.getItem('hnefatafl-analysis-retirements-v1')!;
+    const keys = persistedKeys();
+    const encoded = localStorage.getItem(keys[0])!;
     __resetRetirements();
-    localStorage.setItem('hnefatafl-analysis-retirements-v1', encoded);
+    localStorage.setItem(keys[0], encoded);
     expect(restorePersistedRetirements()).toBe(1);
 
     vi.stubGlobal(
@@ -113,18 +127,20 @@ describe('analysis retirement records', () => {
   });
 
   it('drops malformed persisted retirement data without failing analysis', () => {
-    localStorage.setItem(
-      'hnefatafl-analysis-retirements-v1',
-      JSON.stringify({
-        schema: 1,
-        records: [
-          { ...record('valid'), cursor: 0, ply: 0, version: 0, revision: 1 },
-          { receipt: 'bad', epoch: '', sequence: 0 },
-          { ...record('bad-path'), basePath: '/api/private', cursor: 0, ply: 0 },
-          { ...record('bad-ply'), cursor: 2, ply: 1, version: 0, revision: 1 },
-        ],
-      }),
-    );
+    const values = [
+      { ...record('valid'), cursor: 0, ply: 0, version: 0, revision: 1 },
+      { receipt: 'bad', epoch: '', sequence: 0 },
+      { ...record('bad-path'), basePath: '/api/private', cursor: 0, ply: 0 },
+      { ...record('bad-ply'), cursor: 2, ply: 1, version: 0, revision: 1 },
+    ];
+    for (const [index, value] of values.entries()) {
+      const name =
+        index === 0 ? retirementKey('account-1', '/games', 'g1', 0, 0, 1) : `malformed-${index}`;
+      localStorage.setItem(
+        `${PREFIX}${encodeURIComponent(name)}`,
+        JSON.stringify({ schema: 2, record: value }),
+      );
+    }
     expect(restorePersistedRetirements()).toBe(1);
     expect(retirementFor(retirementKey('account-1', '/games', 'g1', 0, 0, 1))?.receipt).toBe(
       'valid',
@@ -132,20 +148,69 @@ describe('analysis retirement records', () => {
   });
 
   it('keeps persisted records account-scoped', () => {
-    const storageKey = 'hnefatafl-analysis-retirements-v1';
-    localStorage.setItem(
-      storageKey,
-      JSON.stringify({
-        schema: 1,
-        records: [
-          { ...record('a'), account: 'account-a', cursor: 0, ply: 0, version: 0, revision: 1 },
-          { ...record('b'), account: 'account-b', cursor: 0, ply: 0, version: 0, revision: 1 },
-        ],
-      }),
-    );
+    for (const [account, receipt] of [
+      ['account-a', 'a'],
+      ['account-b', 'b'],
+    ] as const) {
+      const key = retirementKey(account, '/games', 'g1', 0, 0, 1);
+      localStorage.setItem(
+        `${PREFIX}${encodeURIComponent(key)}`,
+        JSON.stringify({
+          schema: 2,
+          record: { ...record(receipt), account, cursor: 0, ply: 0, version: 0, revision: 1 },
+        }),
+      );
+    }
     expect(restorePersistedRetirements()).toBe(2);
     expect(retirementFor(retirementKey('account-a', '/games', 'g1', 0, 0, 1))?.receipt).toBe('a');
     expect(retirementFor(retirementKey('account-b', '/games', 'g1', 0, 0, 1))?.receipt).toBe('b');
+  });
+
+  it('does not overwrite another tab record with a different receipt', () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    localStorage.setItem(
+      `${PREFIX}${encodeURIComponent(key)}`,
+      JSON.stringify({ schema: 2, record: record('other-tab') }),
+    );
+    expect(addRetirement(key, record('mine'), { requireDurable: true })).toBe(false);
+    expect(retirementCount()).toBe(0);
+    const stored = JSON.parse(localStorage.getItem(`${PREFIX}${encodeURIComponent(key)}`)!);
+    expect(stored.record.receipt).toBe('other-tab');
+  });
+
+  it('fails safe when durable ownership cannot be persisted', () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('quota');
+        },
+        removeItem: () => undefined,
+        key: () => null,
+        length: 0,
+      },
+    });
+    try {
+      expect(addRetirement(key, record('receipt'), { requireDurable: true })).toBe(false);
+      expect(retirementCount()).toBe(0);
+    } finally {
+      if (descriptor) Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  });
+
+  it('applies another tab settlement only to the exact record', () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    expect(addRetirement(key, record('receipt'))).toBe(true);
+    const name = `${PREFIX}${encodeURIComponent(key)}`;
+    const other = retirementKey('account-1', '/games', 'g2', 0, 0, 1);
+    expect(addRetirement(other, record('other'))).toBe(true);
+    localStorage.removeItem(name);
+    window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
+    expect(retirementFor(key)).toBeUndefined();
+    expect(retirementFor(other)?.receipt).toBe('other');
   });
 
   it('removes only the exact receipt with explicit evidence', () => {

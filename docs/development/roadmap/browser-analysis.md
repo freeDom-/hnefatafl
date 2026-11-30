@@ -795,63 +795,98 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** In progress. The persistence, runtime-recovery, authorization and
-  retirement foundations are implemented and covered by software tests. A
-  production-browser cold-offline/browser-restart probe and a minimal restarted-
-  browser recovery surface are still open; Phase 6 is not accepted.
+- **Status:** Implementation and software validation complete for T01–T11; real
+  production-browser cold-offline/browser-restart acceptance remains incomplete.
+  Runtime assets and a published smoke model were staged and the production build
+  was served, but the shared validation host was under sustained unrelated CPU
+  contention (load average 10–20 on four cores) and headless Pyodide worker boot
+  repeatedly exceeded the unchanged 30 s initialization deadline. No success is
+  claimed from mocked tests alone.
 - **Delivered:**
-  - Verified runtime assets are retained in a dedicated Cache Storage bucket and
-    re-verified by size and SHA-256 before reuse. Only bytes that already passed
-    the existing download/verification path are admitted; corrupted or wrongly
-    sized entries are deleted. The last verified availability manifest is
-    persisted so initialization can avoid the availability request when the
-    origin is unreachable.
-  - A narrowly scoped service worker (`frontend/public/analysis-sw.js`) serves
-    only `/browser-analysis/runtime/` cache-first, a cached application shell for
-    offline navigations, and same-origin build assets network-first with a
-    fallback. It never intercepts `/api/`, credentials, CSRF tokens, private HTML
-    or gameplay mutations, and it is registered only when browser execution is
-    used.
-  - Canonical contexts are persisted account-scoped (64 entries / 8 MiB, reused
-    Phase 5 contract and validation) rather than duplicated as per-cursor board
-    snapshots. Published model catalogues are retained per account.
+  - Verified runtime assets are retained in a dedicated Cache Storage bucket,
+    re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
+    compatible runtime identities. Only bytes that already passed the existing
+    download/verification path are admitted.
+  - The analysis service worker serves only allowlisted `/browser-analysis/runtime/`
+    URLs with correct MIME types, re-hashes delivered bytes against the admitted
+    digest and the signed-manifest pin, and refuses a shell captured without a CSP.
+    Offline navigation responses re-attach the original security headers. Worker
+    ownership, first-install activation, waiting updates, bounded readiness and
+    own-registration-only retirement are explicit.
+  - Canonical contexts are persisted account-scoped (64 entries / 8 MiB) and reused
+    across authorized historical cursors; a persisted context is validated
+    independently of the network-response cursor.
   - Server-issued offline grants (`POST /api/browser-analysis/offline-grant`) bind
     account, game/replay, version, ruleset, advisor revision, canonical context
-    identity, execution-policy projection, runtime identity and (for neural
-    search) publication/artifact identity. Issuance is a read-only context
-    reconstruction, not server analysis computation, and only a genuine online
-    request can start a new authorization period. The token is HMAC-signed with a
-    persistent installation key stored in the data root; expiry is immutable.
-  - The client validates the grant's bindings, policy projection and expiry with
-    conservative persisted clock evidence before offline execution. Offline
-    neural execution may reconstruct the exact authorized session from verified
-    persistent artifact bytes; it never fetches while genuinely offline and never
-    substitutes another model.
-  - Model bytes remain cache-resident after authorization expiry but never
-    authorize further use by themselves. Logout/account changes/known revocation
-    clear that account's persisted grants and contexts.
-  - P06: outstanding fallback retirement metadata now survives browser restart
-    (bounded, account-scoped metadata only). It is reconciled through the existing
-    receipt status/epoch/sequence contract; elapsed time or a missing local record
-    is still never treated as proof that server work retired.
-  - S01: synchronous waiting timeouts are classified as
-    `analysis_wait_timeout` (HTTP 504, `admitted: true`) instead of the confirmed
-    pre-admission `analysis_admission_unavailable` code. Interrupted admitted work
-    uses `analysis_interrupted`. The client keeps bounded observation but never
-    restores an explicit replacement-retry intent from those failures.
-- **Open:** cold offline Jarl/neural execution from a clean browser profile,
-  complete browser-process-restart recovery through an existing authorized
-  replay/analysis surface, real storage-eviction/quota/version-lifecycle probes,
-  service-worker update/rollback validation, sustained-memory profiling of the
-  new lifecycle transitions, and the production performance/storage
-  measurements. The current implementation does not add a separate recovery
-  page; full offline application startup remains out of scope.
-- **Boundary:** Phase 5 deliberately implements only warm offline execution after
-  successful online initialization. Phase 6 targets states 3 and 4 (cold runtime
-  initialization and recovery after complete browser restart) when every required
-  resource was previously downloaded, verified, persisted and authorized. It does
-  not implement offline login, offline online-game submission, queued gameplay
-  mutations or a full PWA.
+    identity, effective advisor/seed projection, execution-policy projection,
+    runtime identity and exact publication/artifact identity for neural search.
+    They are signed with ECDSA P-256/SHA-256 over strict canonical JSON. Public
+    verification keys are pinned from the authenticated response; private key
+    material stays in the data root; rotation keeps a previous key.
+  - The client verifies structure, signature against a pinned key id, bindings,
+    policy, model identity and immutable expiry before offline execution. Modified
+    issuance/expiry timestamps preserving the nominal duration, changed account,
+    context, model, runtime, advisor settings, policy, key or signature all fail.
+  - A transactional persisted authorization epoch plus tab-scoped invalidation
+    broadcast makes logout, account transitions, policy changes and known denials
+    clear grants/contexts even without a runtime, and prevents delayed obsolete
+    writes from resurrecting authorization. Cross-tab duplicates/older epochs are
+    ignored; ordinary browser shutdown does not clear grants; shared runtime bytes
+    remain.
+  - Reconnection returns the runtime to the online lifecycle and restores normal
+    catalogue retrieval/downloading. Wall-clock grant expiry is converted once to a
+    monotonic deadline; queued execution and result publication recheck it.
+  - Persistent admission is transactional and bounded for contexts/grants, with
+    active-resource protection, model catalogue retention and storage-usage
+    reporting. Failure is classified as optional-readiness degradation, never as a
+    license to claim offline readiness.
+  - P06: outstanding fallback retirement metadata is stored per record (no
+    whole-registry snapshot), bounded and account-scoped, with read-back conflict
+    detection, cross-tab settlement, exact receipt identity and durable ownership
+    required before submission. Elapsed time or a missing local record is never
+    treated as proof that server work retired.
+  - A narrow, deferred restarted-browser recovery entry restores only the newest
+    authorized account's prepared replay context, reuses the existing board and
+    analysis presentation, supports cursor navigation, cancellation/restart and
+    confirms service-worker control plus shell readiness before a cold offline
+    start. It is not a general analysis page or offline login.
+  - S01: synchronous waiting timeouts are classified as `analysis_wait_timeout`
+    (HTTP 504, `admitted: true`) instead of confirmed pre-admission
+    `analysis_admission_unavailable`; interrupted admitted work uses
+    `analysis_interrupted`.
+- **T01–T11 resolution matrix:**
+
+  | Finding | Correction | Evidence |
+  | --- | --- | --- |
+  | T11 merge main | `main@5925f0b` merged into the branch; PR #132 corrections preserved; one troubleshooting conflict resolved toward corrected main content plus the Phase 6 section | `676a147`, `git diff --check` |
+  | T01 grant endpoint | `/api/api/...` corrected to `/browser-analysis/offline-grant`; response signature verified before pinning/saving | frontend unit regression asserts exact URL, CSRF, credentials, persistence and rejection of forged response; production probe exercises real issuance when the host completes initialization |
+  | T02 asymmetric grant | ECDSA P-256/SHA-256, canonically signed payload, pinned public keys, stable key ids, rotation/previous key, unknown-key and malformed-signature rejection | `tests/test_analysis_grants.py`, shared `grantVectors.json` fixture verified by Python and Vitest |
+  | T03 restart recovery | Deferred recovery entry restores newest authorized account/context, new runtime/workers, cursor navigation, cancellation; reconnection returns to Auth | Vitest recovery selection/forgery/expiry/account fixtures; production-browser probe blocked by host CPU |
+  | T04 MIME/integrity/CSP | Correct runtime content types, delivery-time digest/pin verification, repaired legacy entries, shell CSP/security-header reconstruction | runtime-cache Vitest (MIME, repair, corruption, identity retention); service worker source checks; production probe blocked |
+  | T05 revocation/ownership | Transactional account epoch, logout/account/policy/denial invalidation without a runtime, cross-tab ordering, model/game revocation helpers | integration/session/retirement Vitest; persistent-store assertions remain software-level |
+  | T06 reconnection/deadlines | Online/offline lifecycle reset, monotonic deadline conversion, queued/publication rechecks, immutable expiry | integration Vitest lease/reconnection regressions; clock-domain unit coverage |
+  | T07 bounded readiness | Transactional context/grant admission, active protection, runtime identity retention, bounded catalogues, storage usage, optional-failure classification | Vitest storage/runtime-cache capacity tests; production storage-pressure probe blocked |
+  | T08 historical positions | Persisted-context validation separated from network cursor validation; one context reused across cursors; out-of-range rejection | integration warm-navigation Vitest; recovery fixture at a different cursor; production restart probe blocked |
+  | T09 retirement ownership | Per-record persistence, read-back conflict detection, cross-tab settlement, durable ownership before submission | `analysisRetirements` Vitest (multi-record, conflict, storage failure, settlement, account scope) |
+  | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | service-worker source/unit logic and build checks; production update/rollback probe blocked |
+  | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
+
+- **Production validation attempted:** production build served by FastAPI with
+  real CSP, staged 48,106,704-byte runtime, published 47,155-byte structural smoke
+  model, real login/CSRF and a real browser profile. The host repeatedly exceeded
+  the unchanged 30 s Pyodide worker initialization deadline under unrelated load;
+  the probe failed before any offline claim. Exact command and blocker are recorded
+  in the [evidence index](../../evaluation/browser-analysis/README.md).
+- **Open:** production-browser cold-offline Jarl on all three rulesets, cold neural
+  MCTS, complete restart/different-cursor evidence, cancellation/missing-resource/
+  expired/revoked/concurrent-tab/storage-pressure probes, service-worker update and
+  rollback, sustained-memory profiling of the new transitions, and the performance/
+  storage measurements. These remain acceptance gates, not merged-code claims.
+- **Boundary:** Phase 5 implements warm offline execution after online
+  initialization. Phase 6 adds cold runtime initialization and recovery after a
+  complete browser restart when resources were previously downloaded, verified,
+  persisted and authorized. It does not implement offline login, offline online-game
+  submission, queued gameplay mutations or a full PWA.
 
 ## Phase 7 — Production acceptance
 
@@ -1149,6 +1184,7 @@ documented in `spikes/browser_offline/README.md`.
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | Phase 6 T01–T11 correction on PR #135 (`676a147` + working changes): merged `main@5925f0b` preserving PR #132 corrections; corrected the `/api/api/` grant endpoint; replaced HMAC with pinned ECDSA P-256/SHA-256 grants and shared cross-language fixtures; added authenticated public-key delivery and rotation; transactional authorization epochs/cross-tab invalidation; monotonic expiry and online-lifecycle reset; bounded transactional context/grant admission; persisted-context cursor reuse; per-record retirement persistence with durable ownership; MIME/integrity/CSP-preserving runtime delivery; explicit service-worker lifecycle; and a deferred restarted-browser recovery entry. Software/browser bundles pass; production-browser cold-offline/restart acceptance remains blocked by sustained host CPU contention exceeding the unchanged 30 s Pyodide init deadline. |
 | 2026-11-29 | Phase 6 foundation on `feat/browser-analysis-phase6` (base `c04cf0b`): persistent verified Cache Storage runtime assets and manifest, narrow analysis service worker, bounded persistent canonical contexts/model catalogue, server-issued HMAC offline grants, offline session reconstruction from verified model bytes, P06 retirement persistence across restart, and the S01 post-admission timeout classification. Software tests pass; real cold-offline/browser-restart probes and a restarted-browser recovery surface remain open. |
 | 2026-11-19 | Roadmap created; Phase 1A/1B implemented and partially validated (revision 1). |
 | 2026-11-19 | Revision 2: corrected fixed-work gate, custom positions, bounded per-case watchdogs, browser WASM parity, provider reporting, lifecycle, artifact integrity and distinct-position batching. |

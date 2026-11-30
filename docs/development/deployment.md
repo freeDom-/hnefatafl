@@ -53,15 +53,20 @@ commands, warnings and incident procedures use [Updating](../installation/updati
 
 Browser analysis remains opt-in and server-policy controlled. Runtime snapshots and
 published model artifacts live in the persistent data root outside release
-directories; the offline grant key is `secrets/analysis-grant.key` (mode 0600,
-created once). Browser-side caches are optional client storage and never require a
-new server process, database or external service.
+directories; the offline ECDSA signing key is `secrets/analysis-grant-key.pem` (mode
+0600, created once). Rotation renames it to
+`secrets/analysis-grant-key.previous.pem` and restarts; keep both in the data-root
+backup until the previous grants expire. Browser-side caches are optional client
+storage and never require a new server process, database or external service.
 
 - Disabling browser analysis (`server_only`/`disabled`) leaves gameplay, replay and
   server analysis unaffected. The application does not register or populate the
   analysis service worker in those modes; a previously installed worker only serves
-  allowlisted runtime assets and a cached shell, never API responses, so it cannot
-  bypass the policy or intercept gameplay mutations.
+  allowlisted runtime assets with verified bytes and correct MIME types plus a
+  security-header-preserving cached shell, never API responses, so it cannot bypass
+  the policy or intercept gameplay mutations. Worker updates wait instead of
+  replacing resources an older tab may still use, and retirement unregisters only
+  this application's own registration.
 - Runtime identity changes never mix assets. A previous verified snapshot remains
   available for rollback; activation only publishes readiness after all mandatory
   bytes are verified.

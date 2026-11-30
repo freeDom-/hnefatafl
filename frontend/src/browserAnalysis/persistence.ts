@@ -6,11 +6,19 @@
  *  - the published-model catalogue needed to resolve an already authorized model;
  *  - canonical analysis contexts (bounded count/bytes, account scoped);
  *  - server-issued offline grants (bounded count/bytes, account scoped).
+ *  - the public verification keys pinned during a successful online response.
  *
  * Model bytes and runtime assets live elsewhere (IndexedDB artifacts and Cache
  * Storage respectively). Nothing here is authorization by itself: a context or
  * grant is only usable after its own structural, identity, account and expiry
  * checks, and a cached grant never establishes an online session.
+ *
+ * Every account has a persisted authorization epoch. A persistent write carries
+ * the epoch it observed when the online authorization started and commits only
+ * if the epoch is still current, inside the same IndexedDB transaction. Logout,
+ * account transitions and known denials bump the epoch, so a delayed obsolete
+ * write cannot resurrect authorization in this tab or any other tab sharing the
+ * database. Admission (usage check, eviction and insertion) is one transaction.
  */
 import type { Availability } from './contracts';
 import { openAnalysisDatabase, requestResult, waitForTransaction } from './storage';
@@ -20,10 +28,12 @@ export const CONTEXT_PERSIST_BYTES = 8 * 1024 * 1024;
 export const GRANT_PERSIST_LIMIT = 64;
 export const GRANT_PERSIST_BYTES = 256 * 1024;
 export const MODEL_CATALOG_PERSIST_LIMIT = 4;
+export const GRANT_KEY_PERSIST_LIMIT = 4;
 
 const METADATA = 'metadata';
 const CONTEXTS = 'contexts';
 const GRANTS = 'grants';
+const ALL_STORES = [CONTEXTS, GRANTS, METADATA] as const;
 
 export interface PersistedContext {
   key: string;
@@ -36,6 +46,7 @@ export interface PersistedContext {
   positionKey: string;
   payload: unknown;
   bytes: number;
+  epoch: number;
   savedAt: number;
 }
 
@@ -52,6 +63,7 @@ export interface PersistedGrant {
   grant: unknown;
   issuedAt: number;
   expiresAt: number;
+  epoch: number;
   savedAt: number;
 }
 
@@ -68,12 +80,22 @@ export interface PersistedModelCatalog {
   savedAt: number;
 }
 
-function transaction(db: IDBDatabase, store: string, mode: IDBTransactionMode): IDBTransaction {
-  return db.transaction(store, mode);
+export interface PersistedGrantKey {
+  keyId: string;
+  jwk: Record<string, unknown>;
 }
 
-function now(): number {
-  return Date.now();
+interface PinnedKeysRecord {
+  key: 'grant-keys';
+  keys: PersistedGrantKey[];
+  savedAt: number;
+}
+
+interface EpochRecord {
+  key: string;
+  account: string;
+  epoch: number;
+  savedAt: number;
 }
 
 function bytesOf(value: unknown): number {
@@ -84,12 +106,46 @@ function bytesOf(value: unknown): number {
   }
 }
 
+/** Keep a bounded allocation while evicting only records that are not protected. */
+function planEviction<T>(
+  entries: T[],
+  bytes: (entry: T) => number,
+  countLimit: number,
+  byteLimit: number,
+  incomingBytes: number,
+  replacedKey: string | null,
+  protectedKeys: ReadonlySet<string>,
+  keyOf: (entry: T) => string,
+): { evict: T[]; admitted: boolean } {
+  const candidates = entries
+    .filter((entry) => keyOf(entry) !== replacedKey)
+    .sort(
+      (left, right) =>
+        ((left as { savedAt?: number }).savedAt ?? 0) -
+        ((right as { savedAt?: number }).savedAt ?? 0),
+    );
+  let total = candidates.reduce((sum, entry) => sum + bytes(entry), 0);
+  let count = candidates.length;
+  const evict: T[] = [];
+  for (const candidate of candidates) {
+    if (total + incomingBytes <= byteLimit && count < countLimit) break;
+    if (protectedKeys.has(keyOf(candidate))) continue;
+    evict.push(candidate);
+    total -= bytes(candidate);
+    count -= 1;
+  }
+  return {
+    evict,
+    admitted: total + incomingBytes <= byteLimit && count < countLimit,
+  };
+}
+
 export class AnalysisPersistence {
   private opening: Promise<IDBDatabase | null> | null = null;
 
   constructor(
     private readonly open: () => Promise<IDBDatabase> = openAnalysisDatabase,
-    private readonly clock: () => number = now,
+    private readonly clock: () => number = () => Date.now(),
   ) {}
 
   private async db(): Promise<IDBDatabase | null> {
@@ -108,7 +164,7 @@ export class AnalysisPersistence {
     const db = await this.db();
     if (!db) return false;
     try {
-      const tx = transaction(db, store, 'readwrite');
+      const tx = db.transaction(store, 'readwrite');
       tx.objectStore(store).put(value);
       await waitForTransaction(tx);
       return true;
@@ -121,7 +177,7 @@ export class AnalysisPersistence {
     const db = await this.db();
     if (!db) return null;
     try {
-      const tx = transaction(db, store, 'readonly');
+      const tx = db.transaction(store, 'readonly');
       const value = await requestResult<T | undefined>(tx.objectStore(store).get(key));
       return value ?? null;
     } catch {
@@ -133,7 +189,7 @@ export class AnalysisPersistence {
     const db = await this.db();
     if (!db) return [];
     try {
-      const tx = transaction(db, store, 'readonly');
+      const tx = db.transaction(store, 'readonly');
       return await requestResult<T[]>(tx.objectStore(store).getAll());
     } catch {
       return [];
@@ -144,7 +200,7 @@ export class AnalysisPersistence {
     const db = await this.db();
     if (!db) return;
     try {
-      const tx = transaction(db, store, 'readwrite');
+      const tx = db.transaction(store, 'readwrite');
       tx.objectStore(store).delete(key);
       await waitForTransaction(tx);
     } catch {
@@ -156,7 +212,7 @@ export class AnalysisPersistence {
     const db = await this.db();
     if (!db) return;
     try {
-      const tx = transaction(db, store, 'readwrite');
+      const tx = db.transaction(store, 'readwrite');
       tx.objectStore(store).clear();
       await waitForTransaction(tx);
     } catch {
@@ -179,33 +235,91 @@ export class AnalysisPersistence {
     return record;
   }
 
+  // ------------------------------------------------------------- authorization epoch
+  private epochKey(account: string): string {
+    return `epoch:${account}`;
+  }
+
+  /** Current persisted authorization epoch; missing records start at zero. */
+  async accountEpoch(account: string): Promise<number> {
+    const record = await this.get<EpochRecord>(METADATA, this.epochKey(account));
+    return record && Number.isSafeInteger(record.epoch) && record.epoch >= 0 ? record.epoch : 0;
+  }
+
+  /**
+   * Advance the account epoch and remove every grant/context the old epoch
+   * authorized. The bump and the deletes share one transaction, so a concurrent
+   * reader sees either the old complete set or the new empty one.
+   */
+  async invalidateAccount(account: string | null): Promise<number> {
+    const db = await this.db();
+    if (!db) return 0;
+    try {
+      const tx = db.transaction([METADATA, GRANTS, CONTEXTS], 'readwrite');
+      const metadata = tx.objectStore(METADATA);
+      let epoch = 0;
+      if (account) {
+        const current = await requestResult<EpochRecord | undefined>(
+          metadata.get(this.epochKey(account)),
+        );
+        epoch = (current?.epoch ?? 0) + 1;
+        metadata.put({
+          key: this.epochKey(account),
+          account,
+          epoch,
+          savedAt: this.clock(),
+        } satisfies EpochRecord);
+      }
+      for (const store of [tx.objectStore(GRANTS), tx.objectStore(CONTEXTS)]) {
+        const records = await requestResult<Array<Record<string, unknown>>>(
+          store.getAll() as IDBRequest<Array<Record<string, unknown>>>,
+        );
+        for (const record of records) {
+          if ((record.account ?? null) === account) {
+            store.delete(String(record.key));
+          }
+        }
+      }
+      if (account) metadata.delete(`models:${account}`);
+      await waitForTransaction(tx);
+      return epoch;
+    } catch {
+      return -1;
+    }
+  }
+
   // -------------------------------------------------------------- model catalogue
   private catalogKey(account: string): string {
     return `models:${account}`;
   }
 
-  async saveModelCatalog(account: string, models: unknown[]): Promise<void> {
-    if (!account) return;
-    const records = await this.all<PersistedModelCatalog>(METADATA);
-    const existing = records
-      .filter(
-        (record) => record.key.startsWith('models:') && record.key !== this.catalogKey(account),
-      )
-      .sort((left, right) => left.savedAt - right.savedAt);
+  async saveModelCatalog(account: string, models: unknown[]): Promise<boolean> {
+    if (!account) return false;
     const db = await this.db();
-    if (!db) return;
-    // Bounded per-account catalogues; the oldest other-account catalogue is
-    // discarded rather than allowing unbounded growth across accounts.
-    const excess = Math.max(0, existing.length - (MODEL_CATALOG_PERSIST_LIMIT - 1));
-    for (const record of existing.slice(0, excess)) {
-      await this.remove(METADATA, record.key);
+    if (!db) return false;
+    try {
+      const tx = db.transaction(METADATA, 'readwrite');
+      const store = tx.objectStore(METADATA);
+      const records = await requestResult<PersistedModelCatalog[]>(
+        store.getAll() as IDBRequest<PersistedModelCatalog[]>,
+      );
+      const catalogues = records.filter((record) => record.key.startsWith('models:'));
+      const others = catalogues
+        .filter((record) => record.key !== this.catalogKey(account))
+        .sort((left, right) => left.savedAt - right.savedAt);
+      const excess = Math.max(0, others.length - (MODEL_CATALOG_PERSIST_LIMIT - 1));
+      for (const record of others.slice(0, excess)) store.delete(record.key);
+      store.put({
+        key: this.catalogKey(account),
+        account,
+        models,
+        savedAt: this.clock(),
+      } satisfies PersistedModelCatalog);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
     }
-    await this.put(METADATA, {
-      key: this.catalogKey(account),
-      account,
-      models,
-      savedAt: this.clock(),
-    } satisfies PersistedModelCatalog);
   }
 
   async loadModelCatalog(account: string): Promise<unknown[] | null> {
@@ -213,29 +327,85 @@ export class AnalysisPersistence {
     return record && Array.isArray(record.models) ? record.models : null;
   }
 
+  // ------------------------------------------------------------- verification keys
+  /**
+   * Pin public verification keys only from a response whose signature was
+   * already verified over the authenticated online request. The persisted grant
+   * cannot supply its own trust anchor.
+   */
+  async saveGrantKeys(keys: PersistedGrantKey[]): Promise<boolean> {
+    const bounded = keys
+      .filter(
+        (entry) =>
+          typeof entry.keyId === 'string' &&
+          entry.keyId.length > 0 &&
+          entry.jwk &&
+          entry.jwk.kty === 'EC' &&
+          entry.jwk.crv === 'P-256' &&
+          typeof entry.jwk.x === 'string' &&
+          typeof entry.jwk.y === 'string',
+      )
+      .slice(0, GRANT_KEY_PERSIST_LIMIT);
+    if (!bounded.length) return false;
+    return this.put(METADATA, {
+      key: 'grant-keys',
+      keys: bounded,
+      savedAt: this.clock(),
+    } satisfies PinnedKeysRecord);
+  }
+
+  async loadGrantKeys(): Promise<PersistedGrantKey[]> {
+    const record = await this.get<PinnedKeysRecord>(METADATA, 'grant-keys');
+    return record && Array.isArray(record.keys) ? record.keys : [];
+  }
+
   // -------------------------------------------------------------------- contexts
-  async saveContext(record: Omit<PersistedContext, 'bytes' | 'savedAt'>): Promise<boolean> {
+  async saveContext(
+    record: Omit<PersistedContext, 'bytes' | 'savedAt' | 'epoch'>,
+    options: { expectedEpoch?: number; protect?: ReadonlySet<string> } = {},
+  ): Promise<boolean> {
     const bytes = bytesOf(record.payload);
     if (bytes > CONTEXT_PERSIST_BYTES) return false;
-    const stored: PersistedContext = { ...record, bytes, savedAt: this.clock() };
-    const entries = (await this.all<PersistedContext>(CONTEXTS)).sort(
-      (left, right) => left.savedAt - right.savedAt,
-    );
-    const previous = entries.find((entry) => entry.key === record.key);
-    let total = entries.reduce((sum, entry) => sum + entry.bytes, 0) - (previous?.bytes ?? 0);
-    let count = entries.length - (previous ? 1 : 0);
-    const evictable = entries.filter((entry) => entry.key !== record.key);
-    while (
-      (total + bytes > CONTEXT_PERSIST_BYTES || count >= CONTEXT_PERSIST_LIMIT) &&
-      evictable.length
-    ) {
-      const victim = evictable.shift()!;
-      await this.remove(CONTEXTS, victim.key);
-      total -= victim.bytes;
-      count -= 1;
+    const db = await this.db();
+    if (!db) return false;
+    const account = record.account;
+    try {
+      const tx = db.transaction([CONTEXTS, METADATA], 'readwrite');
+      const epoch = account ? await this.currentEpoch(tx, account) : 0;
+      if (options.expectedEpoch !== undefined && epoch !== options.expectedEpoch) {
+        tx.abort();
+        return false;
+      }
+      const store = tx.objectStore(CONTEXTS);
+      const entries = await requestResult<PersistedContext[]>(
+        store.getAll() as IDBRequest<PersistedContext[]>,
+      );
+      const plan = planEviction(
+        entries,
+        (entry) => entry.bytes,
+        CONTEXT_PERSIST_LIMIT,
+        CONTEXT_PERSIST_BYTES,
+        bytes,
+        record.key,
+        options.protect ?? new Set<string>(),
+        (entry) => entry.key,
+      );
+      if (!plan.admitted) {
+        tx.abort();
+        return false;
+      }
+      for (const victim of plan.evict) store.delete(victim.key);
+      store.put({
+        ...record,
+        bytes,
+        epoch,
+        savedAt: this.clock(),
+      } satisfies PersistedContext);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
     }
-    if (total + bytes > CONTEXT_PERSIST_BYTES || count >= CONTEXT_PERSIST_LIMIT) return false;
-    return this.put(CONTEXTS, stored);
   }
 
   async loadContext(
@@ -260,78 +430,175 @@ export class AnalysisPersistence {
     return record;
   }
 
+  /** Every prepared cursor for one authorized game/revision, oldest first. */
+  async listContexts(
+    account: string | null,
+    basePath: string,
+    gameId: string,
+    version: number,
+    revision: number,
+  ): Promise<PersistedContext[]> {
+    return (await this.all<PersistedContext>(CONTEXTS))
+      .filter(
+        (record) =>
+          record.account === account &&
+          record.basePath === basePath &&
+          record.gameId === gameId &&
+          record.version === version &&
+          record.revision === revision,
+      )
+      .sort((left, right) => left.cursor - right.cursor);
+  }
+
   async deleteContext(key: string): Promise<void> {
     await this.remove(CONTEXTS, key);
   }
 
   // ---------------------------------------------------------------------- grants
-  async saveGrant(record: Omit<PersistedGrant, 'savedAt'>): Promise<boolean> {
+  async saveGrant(
+    record: Omit<PersistedGrant, 'savedAt' | 'epoch'>,
+    options: { expectedEpoch?: number; protect?: ReadonlySet<string> } = {},
+  ): Promise<boolean> {
     const bytes = bytesOf(record.grant);
     if (bytes > GRANT_PERSIST_BYTES) return false;
-    const entries = (await this.all<PersistedGrant>(GRANTS)).sort(
-      (left, right) => left.savedAt - right.savedAt,
-    );
-    const previous = entries.find((entry) => entry.key === record.key);
-    let total =
-      entries.reduce((sum, entry) => sum + bytesOf(entry.grant), 0) -
-      (previous ? bytesOf(previous.grant) : 0);
-    let count = entries.length - (previous ? 1 : 0);
-    const evictable = entries.filter((entry) => entry.key !== record.key);
-    while (
-      (total + bytes > GRANT_PERSIST_BYTES || count >= GRANT_PERSIST_LIMIT) &&
-      evictable.length
-    ) {
-      const victim = evictable.shift()!;
-      await this.remove(GRANTS, victim.key);
-      total -= bytesOf(victim.grant);
-      count -= 1;
+    const db = await this.db();
+    if (!db) return false;
+    try {
+      const tx = db.transaction([GRANTS, METADATA], 'readwrite');
+      const epoch = await this.currentEpoch(tx, record.account);
+      if (options.expectedEpoch !== undefined && epoch !== options.expectedEpoch) {
+        tx.abort();
+        return false;
+      }
+      const store = tx.objectStore(GRANTS);
+      const entries = await requestResult<PersistedGrant[]>(
+        store.getAll() as IDBRequest<PersistedGrant[]>,
+      );
+      const plan = planEviction(
+        entries,
+        (entry) => bytesOf(entry.grant),
+        GRANT_PERSIST_LIMIT,
+        GRANT_PERSIST_BYTES,
+        bytes,
+        record.key,
+        options.protect ?? new Set<string>(),
+        (entry) => entry.key,
+      );
+      if (!plan.admitted) {
+        tx.abort();
+        return false;
+      }
+      for (const victim of plan.evict) store.delete(victim.key);
+      store.put({
+        ...record,
+        epoch,
+        savedAt: this.clock(),
+      } satisfies PersistedGrant);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
     }
-    if (total + bytes > GRANT_PERSIST_BYTES || count >= GRANT_PERSIST_LIMIT) return false;
-    return this.put(GRANTS, { ...record, savedAt: this.clock() });
   }
 
   async loadGrant(key: string, account: string): Promise<PersistedGrant | null> {
     const record = await this.get<PersistedGrant>(GRANTS, key);
-    return record && record.account === account ? record : null;
+    if (!record || record.account !== account) return null;
+    const epoch = await this.accountEpoch(account);
+    return record.epoch === epoch ? record : null;
+  }
+
+  /** Every persisted grant, newest first, without requiring a session owner. */
+  async allGrants(): Promise<PersistedGrant[]> {
+    return (await this.all<PersistedGrant>(GRANTS)).sort(
+      (left, right) => right.savedAt - left.savedAt,
+    );
   }
 
   async listGrants(account: string): Promise<PersistedGrant[]> {
-    return (await this.all<PersistedGrant>(GRANTS)).filter((record) => record.account === account);
+    const epoch = await this.accountEpoch(account);
+    return (await this.all<PersistedGrant>(GRANTS)).filter(
+      (record) => record.account === account && record.epoch === epoch,
+    );
   }
 
   async deleteGrant(key: string): Promise<void> {
     await this.remove(GRANTS, key);
   }
 
-  // -------------------------------------------------------------------- lifecycle
-  /** Invalidate every cached authorization/context for one account. */
-  async clearAccount(account: string | null): Promise<void> {
+  /** Invalidate only the grants that authorized one publication. */
+  async deleteGrantsForModel(
+    account: string,
+    publicationId: string,
+    sha256: string,
+  ): Promise<void> {
+    const removed = (await this.all<PersistedGrant>(GRANTS)).filter(
+      (record) =>
+        record.account === account &&
+        record.modelPublicationId === publicationId &&
+        record.modelSha256 === sha256,
+    );
+    for (const record of removed) await this.remove(GRANTS, record.key);
+  }
+
+  /** Invalidate one game/replay after a known access revocation or deletion. */
+  async deleteGame(account: string | null, basePath: string, gameId: string): Promise<void> {
     const contexts = (await this.all<PersistedContext>(CONTEXTS)).filter(
-      (record) => record.account === account,
+      (record) =>
+        record.account === account && record.basePath === basePath && record.gameId === gameId,
     );
     for (const record of contexts) await this.remove(CONTEXTS, record.key);
     const grants = (await this.all<PersistedGrant>(GRANTS)).filter(
-      (record) => record.account === account,
+      (record) =>
+        record.account === account && record.basePath === basePath && record.gameId === gameId,
     );
     for (const record of grants) await this.remove(GRANTS, record.key);
-    if (account) await this.remove(METADATA, this.catalogKey(account));
+  }
+
+  async clearGrants(): Promise<void> {
+    await this.clear(GRANTS);
+  }
+
+  /** Remove expired grants and orphaned contexts in bounded batches. */
+  async prune(nowMs = Date.now(), protectedKeys: ReadonlySet<string> = new Set()): Promise<void> {
+    const expired = (await this.all<PersistedGrant>(GRANTS)).filter(
+      (record) =>
+        !protectedKeys.has(record.key) &&
+        (!Number.isFinite(record.expiresAt) || record.expiresAt * 1000 <= nowMs),
+    );
+    for (const record of expired) await this.remove(GRANTS, record.key);
+  }
+
+  // -------------------------------------------------------------------- lifecycle
+  /** Invalidate every cached authorization/context for one account. */
+  async clearAccount(account: string | null): Promise<void> {
+    await this.invalidateAccount(account);
   }
 
   async clearAll(): Promise<void> {
-    await this.clear(CONTEXTS);
-    await this.clear(GRANTS);
-    await this.clear(METADATA);
+    for (const store of ALL_STORES) await this.clear(store);
   }
 
-  async storageUsage(): Promise<{ contexts: number; grants: number }> {
-    const contexts = (await this.all<PersistedContext>(CONTEXTS)).reduce(
-      (sum, record) => sum + (record.bytes || 0),
-      0,
+  async storageUsage(): Promise<{
+    contexts: number;
+    grants: number;
+    contextCount: number;
+    grantCount: number;
+  }> {
+    const contexts = await this.all<PersistedContext>(CONTEXTS);
+    const grants = await this.all<PersistedGrant>(GRANTS);
+    return {
+      contexts: contexts.reduce((sum, record) => sum + (record.bytes || 0), 0),
+      grants: grants.reduce((sum, record) => sum + bytesOf(record.grant), 0),
+      contextCount: contexts.length,
+      grantCount: grants.length,
+    };
+  }
+
+  private async currentEpoch(tx: IDBTransaction, account: string): Promise<number> {
+    const record = await requestResult<EpochRecord | undefined>(
+      tx.objectStore(METADATA).get(this.epochKey(account)),
     );
-    const grants = (await this.all<PersistedGrant>(GRANTS)).reduce(
-      (sum, record) => sum + bytesOf(record.grant),
-      0,
-    );
-    return { contexts, grants };
+    return record && Number.isSafeInteger(record.epoch) && record.epoch >= 0 ? record.epoch : 0;
   }
 }

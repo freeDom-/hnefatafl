@@ -1786,6 +1786,7 @@ def create_app(
                 "position_keys": position_keys,
                 "history_keys": history_keys,
                 "states": compact_states,
+                "seed": game.get("seed"),
                 "advisor": advisor_metadata,
                 "execution": analysis_policy.public(),
             }
@@ -4322,7 +4323,12 @@ def create_app(
             "execution": analysis_policy.public(),
         }
 
-    from .analysis_grants import GrantAuthority, GrantError, context_identity
+    from .analysis_grants import (
+        GrantAuthority,
+        GrantError,
+        advisor_identity,
+        context_identity,
+    )
 
     def analysis_grant_authority() -> GrantAuthority:
         authority = getattr(app.state, "analysis_grant_authority", None)
@@ -4445,6 +4451,8 @@ def create_app(
                     "game_version": context["version"],
                     "ruleset": context["ruleset"],
                     "advisor_revision": advisor_revision,
+                    "seed": context.get("seed"),
+                    "advisor": advisor_identity(advisor),
                     "position_keys": context["position_keys"],
                 }
             ),
@@ -4453,9 +4461,11 @@ def create_app(
             "model": model_payload,
         }
         try:
+            authority = analysis_grant_authority()
             return {
-                "schema": 1,
-                "grant": analysis_grant_authority().issue(payload),
+                "schema": 2,
+                "grant": authority.issue(payload),
+                "keys": authority.public_keys(),
                 "offline_seconds": analysis_policy.offline_seconds,
             }
         except GrantError as error:
@@ -4464,6 +4474,35 @@ def create_app(
                 code=error.code,
                 status=503,
             ) from error
+
+    @app.get("/api/browser-analysis/offline-grant/keys")
+    def browser_analysis_offline_grant_keys():
+        """Public verification keys with authenticated online provenance.
+
+        A browser pins these keys during a successful online response and uses
+        the matching key id to verify a persisted grant after a restart. The
+        private signing key never leaves the server.
+        """
+        from .security_context import principal
+
+        require_browser_analysis()
+        if principal.get() is None:
+            raise AnalysisPolicyError(
+                "Sign in to authorize offline analysis.",
+                code="analysis_unauthorized",
+                status=401,
+            )
+        try:
+            authority = analysis_grant_authority()
+        except AnalysisPolicyError:
+            raise
+        except GrantError as error:
+            raise AnalysisPolicyError(
+                "Offline analysis authorization is unavailable.",
+                code=error.code,
+                status=503,
+            ) from error
+        return {"schema": 1, "keys": authority.public_keys()}
 
     @app.get("/api/browser-analysis/models")
     def browser_analysis_models():

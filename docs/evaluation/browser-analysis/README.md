@@ -44,12 +44,18 @@ Files retain their original names and revisions; superseded runs are not deleted
   memory acceptance, meaningful playing-strength tournaments, distribution
   licensing and a controlled rollout decision.
 - Deferred: single-tree batching, subtree reuse, server analysis decommissioning.
-- Phase 6 (in progress): persistent verified runtime Cache Storage, narrow service
-  worker, persistent canonical contexts/model catalogue, server-issued offline
-  grants and restart-safe fallback retirement metadata are implemented and covered
-  by software tests. No production-browser cold-offline or complete
-  browser-process-restart evidence has been recorded yet, so this section does not
-  claim Phase 6 acceptance or new offline latency/storage measurements.
+- Phase 6 (in progress): persistent verified runtime Cache Storage, MIME/integrity-
+  checked service-worker delivery with CSP reconstruction, ECDSA-signed offline
+  grants with pinned public keys, transactional revocation epochs, persistent
+  canonical contexts/model catalogue, a narrow restarted-browser recovery entry and
+  restart-safe fallback retirement metadata are implemented and covered by software
+  tests. A staged production attempt is recorded in
+  [`browser-analysis-phase6-validation-2026-11-30.json`](evidence/browser-analysis-phase6-validation-2026-11-30.json):
+  assets and the structural smoke model were served, but sustained unrelated host
+  CPU contention made real Pyodide worker boot exceed the unchanged initialization
+  deadline. No cold-offline or complete browser-process-restart evidence has passed,
+  so this section does not claim Phase 6 acceptance or new offline latency/storage
+  measurements.
 
 Do not convert a software validation into a competitive or production claim. Read
 the roadmap's status table before assigning further work, and check current pull

@@ -125,5 +125,8 @@ Read the checkout's [current validation](../development/testing.md).
   gameplay mutations, and the application does not register or populate it in
   disabled/server-only modes. Clearing site data also removes it.
 - **Grant key or authorization across a restore.** The signing key is
-  `secrets/analysis-grant.key` in the data root. Restoring data without that key
-  invalidates outstanding offline grants; users reconnect and reauthorize.
+  `secrets/analysis-grant-key.pem` in the data root (rotation keeps the previous
+  key in `secrets/analysis-grant-key.previous.pem`). Restoring data without those
+  keys invalidates outstanding offline grants; users reconnect and reauthorize.
+  If a grant is rejected after rotation, keep the previous public key published
+  until the old expiry passes.

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
+import {
+  RuntimeAssetCache,
+  runtimeContentType,
+  type CacheLike,
+  type CacheStorageLike,
+} from './runtimeCache';
 
 class FakeCache implements CacheLike {
   entries = new Map<string, { bytes: Uint8Array; headers: Headers }>();
@@ -58,7 +63,72 @@ function seed(caches: FakeCaches, value = payload) {
     });
 }
 
+describe('runtime MIME types', () => {
+  it('serves ES modules, workers, WASM and Python with their real types', () => {
+    expect(runtimeContentType('/browser-analysis/runtime/x/runtime/pyodide.js')).toBe(
+      'text/javascript; charset=utf-8',
+    );
+    expect(runtimeContentType('/browser-analysis/runtime/x/runtime/worker.mjs')).toBe(
+      'text/javascript; charset=utf-8',
+    );
+    expect(runtimeContentType('/browser-analysis/runtime/x/ort/ort-wasm.wasm')).toBe(
+      'application/wasm',
+    );
+    expect(runtimeContentType('/browser-analysis/runtime/x/bridge.py')).toBe(
+      'text/x-python; charset=utf-8',
+    );
+    expect(runtimeContentType('/browser-analysis/runtime/x/packages.json')).toBe(
+      'application/json',
+    );
+    expect(runtimeContentType('/browser-analysis/runtime/x/blob.bin')).toBe(
+      'application/octet-stream',
+    );
+  });
+});
+
 describe('persistent runtime Cache Storage', () => {
+  it('stores the correct MIME type and repairs a legacy octet-stream entry', async () => {
+    const caches = new FakeCaches();
+    const cache = new RuntimeAssetCache(caches, undefined, async () => digest);
+    await cache.putVerified(url, payload.buffer as ArrayBuffer, {
+      bytes: payload.byteLength,
+      sha256: digest,
+    });
+    const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+    const stored = bucket.entries.get(new URL(url, 'http://localhost').href)!;
+    expect(stored.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    // Rewrite the entry as a legacy binary response; verified reuse repairs it.
+    stored.headers = new Headers({
+      'content-length': String(payload.byteLength),
+      'content-type': 'application/octet-stream',
+    });
+    await expect(
+      cache.getVerified(url, { bytes: payload.byteLength, sha256: digest }),
+    ).resolves.not.toBeNull();
+    expect(
+      bucket.entries.get(new URL(url, 'http://localhost').href)!.headers.get('content-type'),
+    ).toBe('text/javascript; charset=utf-8');
+  });
+
+  it('retains one compatible runtime identity and never the active one', async () => {
+    const caches = new FakeCaches();
+    await caches.open('hnefatafl-analysis-runtime-v1');
+    seed(caches);
+    const other = '/browser-analysis/runtime/fedcba9876543210/runtime/pyodide.js';
+    caches.buckets
+      .get('hnefatafl-analysis-runtime-v1')!
+      .entries.set(new URL(other, 'http://localhost').href, {
+        bytes: payload,
+        headers: new Headers({ 'content-length': String(payload.byteLength) }),
+      });
+    const cache = new RuntimeAssetCache(caches, undefined, async () => digest);
+    await expect(cache.retainIdentities('0123456789abcdef', 1)).resolves.toBe(1);
+    const urls = (await caches.buckets.get('hnefatafl-analysis-runtime-v1')!.keys()).map(
+      (request) => request.url,
+    );
+    expect(urls).toEqual([new URL(url, 'http://localhost').href]);
+  });
+
   it('stores only bytes that match the declared size and digest', async () => {
     const caches = new FakeCaches();
     const cache = new RuntimeAssetCache(caches, undefined, async () => digest);

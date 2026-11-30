@@ -520,6 +520,7 @@ grant(
     "play",
     "GET",
     "/api/browser-analysis/availability",
+    "/api/browser-analysis/offline-grant/keys",
     "/api/browser-analysis/models",
     "/api/browser-analysis/models/{publication_id}",
     "/api/browser-analysis/models/{publication_id}/artifact",

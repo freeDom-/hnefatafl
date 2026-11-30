@@ -74,9 +74,12 @@ Optional browser analysis is deployment-controlled and disabled unless configure
 It adds narrowly scoped CSP sources only when delivery is enabled; disabled
 deployments keep the strict policy. Published models are explicit administrator
 actions and are digest-validated. Offline execution additionally requires a
-server-issued grant signed with `secrets/analysis-grant.key` in the data root
-(mode 0600). Protect and back up that key like other deployment secrets; rotating
-or losing it invalidates outstanding offline grants, not accounts or gameplay.
+server-issued grant signed with the ECDSA P-256 key
+`secrets/analysis-grant-key.pem` in the data root (mode 0600). Protect and back up
+that key like other deployment secrets. Rotation renames it to
+`secrets/analysis-grant-key.previous.pem` before restart and keeps the previous
+public key published until old grants expire; losing both invalidates outstanding
+offline grants, not accounts or gameplay.
 See [browser analysis](../development/browser-analysis.md),
 [offline authorization guarantees](../development/security.md#offline-authorization)
 and [the active roadmap](../development/roadmap/browser-analysis.md).

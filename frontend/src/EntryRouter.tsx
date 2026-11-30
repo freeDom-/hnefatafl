@@ -6,6 +6,7 @@ import { t } from './i18n';
 // leaving the public entry without its CSS (the dev server does not preload).
 const loadPublicEntry = () => import('./PublicArena');
 const loadAuthenticatedEntry = () => import('./AuthenticatedArena');
+const loadRecoveryEntry = () => import('./OfflineRecoveryEntry');
 
 function LoadFailure() {
   return (
@@ -45,7 +46,14 @@ export default function EntryRouter() {
     setFailed(null);
     // Resolve the entry without a Suspense fallback's timed reveal. Frozen
     // advisor/debounce clocks must not prevent session/App initialization.
-    const module = publicRoute ? loadPublicEntry() : loadAuthenticatedEntry();
+    // A complete offline browser restart enters the narrowly scoped recovery
+    // entry, which restores one verified session or falls back to login.
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const module = offline
+      ? loadRecoveryEntry()
+      : publicRoute
+        ? loadPublicEntry()
+        : loadAuthenticatedEntry();
     void module
       .then((value) => {
         if (alive) setLoaded({ publicRoute, component: value.default });

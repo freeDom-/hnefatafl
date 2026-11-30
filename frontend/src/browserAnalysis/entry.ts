@@ -79,6 +79,8 @@ export interface BrowserAnalysisApi {
   noteOnlineAuthorization(accountId: string, seconds: number): void;
   /** Adopt an already validated persistent grant as the offline lease. */
   restoreOfflineAuthorization(accountId: string, until: number, runtimeId: string): void;
+  /** Leave the offline lifecycle after genuine online revalidation. */
+  setOfflineLifecycle(offline: boolean): void;
   clearOfflineAuthorization(accountId?: string): Promise<void>;
   dispose(): Promise<RuntimeDisposalOutcome>;
   status(): RuntimeStatus;
@@ -110,6 +112,7 @@ export async function createBrowserAnalysis(
       runtime.noteOnlineAuthorization(accountId, seconds),
     restoreOfflineAuthorization: (accountId, until, runtimeId) =>
       runtime.restoreOfflineAuthorization(accountId, until, runtimeId),
+    setOfflineLifecycle: (offline) => runtime.setOfflineLifecycle(offline),
     clearOfflineAuthorization: (accountId) => runtime.clearOfflineAuthorization(accountId),
     dispose: () => runtime.dispose(),
     status: () => runtime.getStatus(),

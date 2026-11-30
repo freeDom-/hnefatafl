@@ -97,8 +97,10 @@ flag only enables runtime delivery; an explicit mode wins.
 
 Browser analysis remains opt-in and is not a production acceptance claim. Runtime
 assets and published models live in the persistent data root; the first offline
-grant issuance creates `secrets/analysis-grant.key` there (mode 0600) and reuses it
-across releases and restarts. Back up that key with the data root if outstanding
+grant issuance creates `secrets/analysis-grant-key.pem` there (mode 0600) and reuses
+it across releases and restarts. Rotation moves that file to
+`secrets/analysis-grant-key.previous.pem` before restart; keep the previous key
+until its grants expire. Losing the key invalidates outstanding offline grants. Back up that key with the data root if outstanding
 offline authorization should remain valid across a restore. Browser-side caches
 (Cache Storage for verified runtime assets, IndexedDB for models/contexts/grants)
 are optional client storage and are never required for online analysis. See
