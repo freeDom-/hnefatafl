@@ -391,6 +391,8 @@ def test_list_games_category_filter_preserves_owner_scope(tmp_path):
         ("local-2", "owner-2", "local"),
     ]
     with store.connection() as c:
+        for account_id in ("owner-1", "owner-2"):
+            _insert_account(c, account_id)
         for index, (game_id, account_id, category) in enumerate(records):
             c.execute(
                 "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
@@ -437,7 +439,16 @@ def test_list_games_exclusion_keeps_migrated_legacy_records(tmp_path):
     assert upgraded.list_games(category="local") == []
 
 
+def _insert_account(c, account_id):
+    c.execute(
+        "INSERT OR IGNORE INTO accounts(id,username,email,password_hash,role,active,created_at) "
+        "VALUES(?,?,?,?, 'USER',1,0)",
+        (account_id, account_id, f"{account_id}@example.test", "hash"),
+    )
+
+
 def _insert_game(c, game_id, account_id, category, created_at):
+    _insert_account(c, account_id)
     c.execute(
         "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
         "VALUES(?,0,?,?,?,?)",
@@ -478,17 +489,16 @@ def test_single_player_listing_excludes_future_categories(tmp_path):
     with store.connection() as c:
         _insert_game(c, "solo-1", "owner-1", "account-single-player", "0001")
         _insert_game(c, "local-1", "owner-1", "local", "0002")
-        _insert_game(c, "tournament-1", "owner-1", "player-tournament", "0003")
+        # A future stored category requires an explicit schema/check change; it
+        # cannot silently enter the table through ordinary inserts.
+        with pytest.raises(sqlite3.IntegrityError, match="category"):
+            _insert_game(c, "tournament-1", "owner-1", "player-tournament", "0003")
     token = principal.set(owner)
     try:
         # A future category is never mistaken for a single-player record.
         assert {g["id"] for g in store.list_games(category="account-single-player")} == {"solo-1"}
-        # The generic unfiltered caller still sees every category.
-        assert {g["id"] for g in store.list_games()} == {
-            "solo-1",
-            "local-1",
-            "tournament-1",
-        }
+        # The generic unfiltered caller still sees every supported category.
+        assert {g["id"] for g in store.list_games()} == {"solo-1", "local-1"}
     finally:
         principal.reset(token)
 
