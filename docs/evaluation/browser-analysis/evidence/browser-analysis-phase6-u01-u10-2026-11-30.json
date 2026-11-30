@@ -135,7 +135,8 @@
     "storage quota exhaustion/browser eviction",
     "concurrent production retirement reservation/settlement",
     "sustained-memory Phase 6 lifecycle profiling",
-    "UI screenshot refresh for all themes/scales"
+    "UI screenshot refresh for all themes/scales",
+    "origin unreachable while navigator.onLine remains true still falls back to login (not treated as offline eligibility)"
   ],
   "clean_rebuild": {
     "revision": "9709cb741c29532a6e5c63aa1b3abcc62d489826",
