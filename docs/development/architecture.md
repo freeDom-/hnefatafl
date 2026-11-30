@@ -14,7 +14,7 @@ authoritative engine serves local play, online games, analysis, training and rep
 | `hnefatafl/ai.py`, search modules | Baseline/alpha-beta/MCTS agents, wrappers, transposition/symmetry, analysis |
 | `hnefatafl/models.py`, `training*.py` | Policy/value network, self-play, evaluation, checkpoints, tuning |
 | FastAPI backend | Accounts, games, online lifecycle, ratings, leagues, tournaments, training, models, workers, public API |
-| SQLite storage | Accounts, games, result/rating ledgers, progression, tournaments, jobs/models metadata |
+| [SQLite storage](database/README.md) | Accounts, games, result/rating ledgers, progression, tournaments, jobs/models metadata |
 | React client | Arena/Workshop UI, board rendering, replay, forms, themes and accessibility |
 | Remote worker | Outbound CLI process executing training jobs and uploading validated artifacts |
 | Browser analysis runtime | Opt-in pinned Pyodide/ORT Web execution of the shared engine/search (not a second rules engine); Phase 6 adds verified persistent runtime assets, narrow service-worker delivery and server-issued offline grants |
@@ -86,7 +86,7 @@ authoritative engine serves local play, online games, analysis, training and rep
 | AI Testing authority | [AI Testing](ai-testing.md) |
 | Training monitoring internals | [Training monitoring](training-monitoring.md) |
 | Frontend shell/design system | [Frontend](frontend.md), [UI guidelines](ui-guidelines.md) |
-| Database migrations | Owned by the subsystem; additive migrations preserve existing IDs/data |
+| SQLite database | [Database](database/README.md): engine, tables, relationships, migrations and persistence boundaries |
 
 ## Invariants
 

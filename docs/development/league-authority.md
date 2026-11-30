@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [League guide](../game/leagues.md) · [Online operations](../administration/online-operations.md)
 
+Database tables and relationships are documented in [Database](database/README.md).
+
 This page contains internal League API, worker/recovery and acceptance details.
 Player-facing policy is in [Leagues](../game/leagues.md).
 

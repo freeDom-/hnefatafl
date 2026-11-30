@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [Ratings guide](../game/ratings.md) · [API](api/README.md)
 
+Database tables and relationships are documented in [Database](database/README.md).
+
 Elo policy is versioned (`rating.RATING_POLICY_VERSION`). Initial rating 1500,
 K=32, win/draw/loss 1/0.5/0, separate ruleset pools, provisional threshold 10,
 no inactivity decay. A formula change requires a version bump and a pool rebuild.
@@ -18,14 +20,17 @@ Applied result revisions write:
 
 The result revision, event, applications and running ratings commit in the same
 `BEGIN IMMEDIATE` transaction. A retry/duplicate notification cannot double-apply.
-History is read in sequence order. Start-rating snapshots are immutable rows written
-when a game activates; they are independent of a later pool rebuild and are never
-fabricated for older records.
+History is read in sequence order. Activation-time start-rating snapshots are
+insert-only by application convention; they are independent of a later pool rebuild
+and are never fabricated for older records. No database trigger enforces that
+insert-only rule.
 
-A void/correction writes a new ineligible revision, marks the event withdrawn while
-keeping its sequence, and rebuilds the affected pool by replaying all applied events.
-Rebuilds run in one write transaction; readers see the old or new pool, never a
-partial state. The administrator rebuild endpoint is in the API inventory.
+An eligible correction updates the existing event and rebuilds the pool; a void or
+correction that makes the effective result ineligible marks the applied event
+withdrawn while keeping its sequence. A later eligible revision can reapply the same
+event. Rebuilds replay applied events in one write transaction; readers see the old
+or new pool, never a partial state. The administrator rebuild endpoint is in the API
+inventory.
 
 ## Eligibility and display
 

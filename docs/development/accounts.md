@@ -2,6 +2,8 @@
 
 [Development index](README.md) · [User management](../administration/user-management.md) · [API](api/README.md)
 
+Database tables and relationships are documented in [Database](database/README.md).
+
 ## Registration and verification
 
 Public registration is exposed only when `HNEFATAFL_REGISTRATION_ENABLED=true` and
