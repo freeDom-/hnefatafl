@@ -871,8 +871,8 @@ Phase 3 is not complete.
   | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
-- **Production validation:** probe revision `a46ab84` (current main merged afterwards as `462d8e3` with an unchanged production build fingerprint), production build
-  fingerprint `0de43a8f…` (599,957 raw / 191,043 gzip bytes), served by FastAPI
+- **Production validation:** probe revision `051e97c` (latest main `95c972e` merged after the probes with an unchanged frontend fingerprint), production build
+  fingerprint `71e908bf…` (599,957 raw / 191,031 gzip bytes), served by FastAPI
   with real CSP, staged 48,106,704-byte runtime, published 47,155-byte structural
   smoke model (`79b3fbaa…`, not competitive), real login/CSRF and a persistent
   Chromium profile. Each run authenticated, prepared a replay through the
@@ -880,8 +880,9 @@ Phase 3 is not complete.
   browser, relaunched offline, restored the recovery surface, stepped to a
   different cursor, ran analysis with zero successful `/api/` responses, then
   reconnected and observed no added server computation. Cold analysis: Brandubh
-  3.3 s, Tablut 4.4 s, Copenhagen 4.4 s, neural MCTS 6.9 s; online preparation
-  4.5–8.1 s; 14.1 MB verified runtime cache, 2.2 kB context. Cancellation/restart
+  2.8 s, Tablut 4.4 s, Copenhagen 4.4 s, neural MCTS 4.8 s; online preparation
+  3.5–8.6 s; 14.1 MB verified runtime cache (48.1 MB when neural assets are
+  retained), 2.2–3.3 kB context. Cancellation/restart
   and a deleted `pyodide.asm.wasm` (explicit missing-resource failure) passed. An
   earlier attempt failed under unrelated host load; both raw records are in the
   [evidence index](../../evaluation/browser-analysis/README.md).

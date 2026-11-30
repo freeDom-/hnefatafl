@@ -2,25 +2,25 @@
   "schema": 1,
   "kind": "phase6-production-browser-offline-and-restart",
   "recorded_at": "2026-11-30T11:20:00Z",
-  "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+  "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
   "base_main": "5925f0b93a39bb8e31cf4d2c876e5283d09cf2ab",
   "dirty_working_tree": false,
   "build": {
-    "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
+    "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
     "javascript_raw_bytes": 599957,
-    "javascript_gzip_bytes": 191043,
+    "javascript_gzip_bytes": 191031,
     "css_raw_bytes": 115551,
     "css_gzip_bytes": 24114,
     "javascript_raw_budget": 600000,
     "javascript_gzip_budget": 200000,
-    "note": "unchanged budgets; 43 raw and 8957 gzip bytes remain"
+    "note": "unchanged budgets; 43 raw and 8969 gzip bytes remain"
   },
   "environment": {
     "host": "shared 4-core Proxmox LXC, 8 GiB RAM; probe executed in a systemd scope with high CPU/IO weight to obtain a fair share under unrelated load",
     "node": "22.23.4",
     "python": "3.13.5 (application venv 3.12.7)",
     "chromium": "156.0.8078.4 (Playwright 1248 headless), persistent profile per run",
-    "backend": "FastAPI/uvicorn on 127.0.0.1:8811, HNEFATAFL_ANALYSIS_MODE=browser_only, HNEFATAFL_BROWSER_ANALYSIS_ENABLED=1",
+    "backend": "FastAPI/uvicorn on 127.0.0.1:8811, HNEFATAFL_ANALYSIS_MODE=browser_only, HNEFATAFL_BROWSER_ANALYSIS_ENABLED=1; latest main 95c972e merged after the probes with an unchanged frontend fingerprint",
     "data_root": "/tmp/p6-verify-data (isolated)",
     "timeouts_unchanged": true
   },
@@ -51,25 +51,25 @@
   "runs": {
     "brandubh": {
       "measurements": {
-        "onlinePreparationMs": 4498,
+        "onlinePreparationMs": 3505,
         "runtimeCacheBytes": 14149439,
         "contextBytes": 2175,
-        "storageQuotaBytes": 10752568048,
-        "storageUsageBytes": 15149808,
-        "coldRestartAnalysisMs": 3341
+        "storageQuotaBytes": 10752573689,
+        "storageUsageBytes": 15155449,
+        "coldRestartAnalysisMs": 2837
       },
       "checks": 18,
       "failed_checks": [],
       "browser": "156.0.8078.4",
       "build": {
         "schema": 1,
-        "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
         "dirty": false,
         "git": true,
-        "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
-        "builtAt": "2026-11-30T10:57:56.461Z"
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
       },
-      "online_requests": 131,
+      "online_requests": 133,
       "offline_requests": 118,
       "offline_api_responses": [
         "http://127.0.0.1:8811/api/auth/me",
@@ -77,12 +77,47 @@
         "http://127.0.0.1:8811/api/rulesets",
         "http://127.0.0.1:8811/api/ai/profiles",
         "http://127.0.0.1:8811/api/models",
-        "http://127.0.0.1:8811/api/games/8e3f97a0227740beba044fe43b02de47"
+        "http://127.0.0.1:8811/api/games/33536317d10a4603ba297f9f1ea863d1"
       ]
     },
     "tablut": {
       "measurements": {
-        "onlinePreparationMs": 4522,
+        "onlinePreparationMs": 5575,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2647,
+        "storageQuotaBytes": 10752574063,
+        "storageUsageBytes": 15155823,
+        "coldRestartAnalysisMs": 4352
+      },
+      "checks": 18,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
+      },
+      "online_requests": 132,
+      "offline_requests": 118,
+      "offline_api_responses": [
+        "http://127.0.0.1:8811/api/auth/me",
+        "http://127.0.0.1:8811/api/personal/achievements",
+        "http://127.0.0.1:8811/api/rulesets",
+        "http://127.0.0.1:8811/api/ai/profiles",
+        "http://127.0.0.1:8811/api/models",
+        "http://127.0.0.1:8811/api/games/33dcbb5258b143a787345a3971a39f6f"
+      ]
+    },
+    "copenhagen": {
+      "measurements": {
+        "onlinePreparationMs": 8553,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 3263,
+        "storageQuotaBytes": 10752574566,
+        "storageUsageBytes": 15156326,
         "coldRestartAnalysisMs": 4351
       },
       "checks": 18,
@@ -90,67 +125,44 @@
       "browser": "156.0.8078.4",
       "build": {
         "schema": 1,
-        "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
         "dirty": false,
         "git": true,
-        "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
-        "builtAt": "2026-11-30T10:57:56.461Z"
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
       },
-      "online_requests": 131,
-      "offline_requests": 118,
+      "online_requests": 132,
+      "offline_requests": 130,
       "offline_api_responses": [
         "http://127.0.0.1:8811/api/auth/me",
         "http://127.0.0.1:8811/api/personal/achievements",
         "http://127.0.0.1:8811/api/rulesets",
         "http://127.0.0.1:8811/api/ai/profiles",
         "http://127.0.0.1:8811/api/models",
-        "http://127.0.0.1:8811/api/games/9cfe842cc7de4f9dbb877bd9a941a8b4"
-      ]
-    },
-    "copenhagen": {
-      "measurements": {
-        "onlinePreparationMs": 8047,
-        "coldRestartAnalysisMs": 4357
-      },
-      "checks": 18,
-      "failed_checks": [],
-      "browser": "156.0.8078.4",
-      "build": {
-        "schema": 1,
-        "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
-        "dirty": false,
-        "git": true,
-        "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
-        "builtAt": "2026-11-30T10:57:56.461Z"
-      },
-      "online_requests": 130,
-      "offline_requests": 118,
-      "offline_api_responses": [
-        "http://127.0.0.1:8811/api/auth/me",
-        "http://127.0.0.1:8811/api/personal/achievements",
-        "http://127.0.0.1:8811/api/rulesets",
-        "http://127.0.0.1:8811/api/ai/profiles",
-        "http://127.0.0.1:8811/api/models",
-        "http://127.0.0.1:8811/api/games/37252dbea07446ecbb8732c0da9274c7"
+        "http://127.0.0.1:8811/api/games/d1595f53b9a740519c45756a2d50f4d8"
       ]
     },
     "neural": {
       "measurements": {
-        "onlinePreparationMs": 8079,
-        "coldRestartAnalysisMs": 6895
+        "onlinePreparationMs": 6994,
+        "runtimeCacheBytes": 48106704,
+        "contextBytes": 2305,
+        "storageQuotaBytes": 10786780790,
+        "storageUsageBytes": 49362550,
+        "coldRestartAnalysisMs": 4838
       },
       "checks": 19,
       "failed_checks": [],
       "browser": "156.0.8078.4",
       "build": {
         "schema": 1,
-        "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
         "dirty": false,
         "git": true,
-        "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
-        "builtAt": "2026-11-30T10:57:56.461Z"
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
       },
-      "online_requests": 174,
+      "online_requests": 177,
       "offline_requests": 176,
       "offline_api_responses": [
         "http://127.0.0.1:8811/api/auth/me",
@@ -158,7 +170,7 @@
         "http://127.0.0.1:8811/api/rulesets",
         "http://127.0.0.1:8811/api/ai/profiles",
         "http://127.0.0.1:8811/api/models",
-        "http://127.0.0.1:8811/api/games/df738b0c33e74d829a3727f8b2213068"
+        "http://127.0.0.1:8811/api/games/736291a5167e49e08af77bae25e1f31f"
       ]
     },
     "cross_tab_logout": {
@@ -179,7 +191,8 @@
         "git": true,
         "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
         "builtAt": "2026-11-30T10:57:56.461Z"
-      }
+      },
+      "note": "run on a46ab84; the cross-tab invalidation code is unchanged"
     }
   },
   "guarantees_shown": [
@@ -201,7 +214,7 @@
     "sustained-memory profiling of the new lifecycle transitions",
     "competitive checkpoints, physical devices, verified GPU execution and distribution licensing"
   ],
-  "probe_revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+  "probe_revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
   "pr_head_after_main_merge": "462d8e394450119a412e80597c05d27dc6c39b48",
-  "note": "Probes ran on a46ab84. Current main was merged afterwards with no analysis-code changes; the production build fingerprint is unchanged."
+  "note": "Probes ran on 051e97c. An earlier neural online-UI preparation attempt timed out while waiting for the analysis panel under host load; an immediate identical retry passed with no code change. No timeout or budget was changed."
 }
