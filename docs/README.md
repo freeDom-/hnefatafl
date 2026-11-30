@@ -13,7 +13,7 @@ is explicitly labelled historical.
 | [Game](game/README.md) | Rulesets, game modes, online play, ratings, leagues, tournaments, achievements, replay and the UI |
 | [Training](training/README.md) | Train, evaluate, resume, tune, import and manage neural opponents and workers |
 | [Evaluation](evaluation/README.md) | Benchmark methodology, agent comparisons and preserved measurements |
-| [Development](development/README.md) | Architecture, setup, testing, API, release preparation, UI rules, decisions and active roadmaps |
+| [Development](development/README.md) | Architecture, setup, database, testing, API, release preparation, UI rules, decisions and active roadmaps |
 | [Releases](releases/README.md) | Immutable version-specific release notes and their index only |
 | [Licensing](./LICENSING.md) | PolyForm Noncommercial licence scope, third-party terms and open questions |
 | [Donations](./DONATIONS.md) | Voluntary support policy and the Buy Me a Coffee link |

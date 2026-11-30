@@ -79,6 +79,9 @@ deployment gate returns `503` while writes are paused.
 
 ## Schema
 
+The canonical table reference is in [Database](database/README.md). This section records
+tournament-specific migration and restore semantics.
+
 Schema 18 introduced the tournament, entrant, match, leg and append-only audit
 tables. Schema 19 adds `player_tournament_settlement_queue` and nullable
 `scheduled_start_at`. This additive upgrade preserves games, training jobs,
