@@ -49,8 +49,12 @@ Files retain their original names and revisions; superseded runs are not deleted
   grants with pinned public keys, transactional revocation epochs, persistent
   canonical contexts/model catalogue, a narrow restarted-browser recovery entry and
   restart-safe fallback retirement metadata are implemented and covered by software
-  tests. Production-browser cold-offline and complete-browser-restart runs pass on final
-  revision `a46ab84`: Jarl on Brandubh/Tablut/Copenhagen and neural MCTS with the
+  tests. The U01–U10 resilience probes pass on build `5f82e4dd…` (Jarl all rulesets and
+  neural MCTS, manifest-pin substitution/wrong-pin, route/account scoping,
+  cross-tab revocation, cancellation, missing-resource): see
+  [`browser-analysis-phase6-u01-u10-2026-11-30.json`](evidence/browser-analysis-phase6-u01-u10-2026-11-30.json).
+  Earlier cold-offline and complete-browser-restart runs pass on revision
+  `a46ab84`: Jarl on Brandubh/Tablut/Copenhagen and neural MCTS with the
   exact structural smoke model at a different authorized cursor, with no API
   response during offline work and no added server computation. The raw record is
   [`browser-analysis-phase6-offline-2026-11-30.json`](evidence/browser-analysis-phase6-offline-2026-11-30.json);

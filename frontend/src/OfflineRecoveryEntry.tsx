@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import AuthenticatedArena from './AuthenticatedArena';
 import OfflineRecovery from './OfflineRecovery';
+import { t } from './i18n';
 import type { RecoverySession } from './browserAnalysis/recovery';
 
 /**
@@ -28,7 +29,7 @@ export default function OfflineRecoveryEntry() {
   if (session === undefined) {
     return (
       <main className="auth-screen" role="status">
-        Loading…
+        {t('Loading…')}
       </main>
     );
   }

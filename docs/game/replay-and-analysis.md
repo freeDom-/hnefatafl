@@ -71,6 +71,10 @@ supported.
   incompatible, the UI says that offline analysis is unavailable for that position
   and offers retry after reconnecting. It never silently substitutes a weaker
   search or another model.
+- If a previous online request may still be running, or the offline permission
+  expired or was revoked, the recovery view stops before starting overlapping work
+  and asks you to reconnect. It does not treat a browser restart as proof that
+  earlier server work finished.
 - Reconnecting revalidates the current account, game, settings and model. A revoked
   game, changed advisor, withdrawn model or disabled browser analysis stops
   offline use instead of reusing stale permission.

@@ -76,7 +76,7 @@ export interface BrowserAnalysisApi {
   cancel(reason?: string): Promise<void>;
   invalidateAccountContext(): Promise<void>;
   /** Record a successful online authorization for bounded warm-offline work. */
-  noteOnlineAuthorization(accountId: string, seconds: number): void;
+  noteOnlineAuthorization(accountId: string, seconds: number, deadline?: number): void;
   /** Adopt an already validated persistent grant as the offline lease. */
   restoreOfflineAuthorization(accountId: string, until: number, runtimeId: string): void;
   /** Leave the offline lifecycle after genuine online revalidation. */
@@ -108,8 +108,8 @@ export async function createBrowserAnalysis(
     runSearch: (request, searchOptions) => runtime.runSearch(request, searchOptions),
     cancel: (reason) => runtime.cancel(reason),
     invalidateAccountContext: () => runtime.invalidateAccountContext(),
-    noteOnlineAuthorization: (accountId, seconds) =>
-      runtime.noteOnlineAuthorization(accountId, seconds),
+    noteOnlineAuthorization: (accountId, seconds, deadline) =>
+      runtime.noteOnlineAuthorization(accountId, seconds, deadline),
     restoreOfflineAuthorization: (accountId, until, runtimeId) =>
       runtime.restoreOfflineAuthorization(accountId, until, runtimeId),
     setOfflineLifecycle: (offline) => runtime.setOfflineLifecycle(offline),

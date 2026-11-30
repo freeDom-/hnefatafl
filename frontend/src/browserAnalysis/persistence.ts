@@ -91,6 +91,15 @@ interface PinnedKeysRecord {
   savedAt: number;
 }
 
+interface ReadinessRecord {
+  key: string;
+  runtimeId: string;
+  group: 'base' | 'neural' | 'recovery';
+  complete: boolean;
+  files: number;
+  verifiedAt: number;
+}
+
 interface EpochRecord {
   key: string;
   account: string;
@@ -221,12 +230,34 @@ export class AnalysisPersistence {
   }
 
   // --------------------------------------------------------------- availability
-  async saveAvailability(availability: Availability): Promise<void> {
-    await this.put(METADATA, {
-      key: 'availability',
-      availability,
-      savedAt: this.clock(),
-    } satisfies PersistedAvailability);
+  async saveAvailability(
+    availability: Availability,
+    observedAt: number = this.clock(),
+  ): Promise<boolean> {
+    const db = await this.db();
+    if (!db) return false;
+    try {
+      const tx = db.transaction(METADATA, 'readwrite');
+      const store = tx.objectStore(METADATA);
+      const existing = await requestResult<PersistedAvailability | undefined>(
+        store.get('availability'),
+      );
+      // A delayed older availability response must not overwrite a newer
+      // persisted policy/runtime observation.
+      if (existing && existing.savedAt > observedAt) {
+        tx.abort();
+        return false;
+      }
+      store.put({
+        key: 'availability',
+        availability,
+        savedAt: observedAt,
+      } satisfies PersistedAvailability);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async loadAvailability(): Promise<PersistedAvailability | null> {
@@ -293,13 +324,24 @@ export class AnalysisPersistence {
     return `models:${account}`;
   }
 
-  async saveModelCatalog(account: string, models: unknown[]): Promise<boolean> {
+  async saveModelCatalog(
+    account: string,
+    models: unknown[],
+    options: { expectedEpoch?: number } = {},
+  ): Promise<boolean> {
     if (!account) return false;
     const db = await this.db();
     if (!db) return false;
     try {
       const tx = db.transaction(METADATA, 'readwrite');
       const store = tx.objectStore(METADATA);
+      if (options.expectedEpoch !== undefined) {
+        const epoch = await this.currentEpoch(tx, account);
+        if (epoch !== options.expectedEpoch) {
+          tx.abort();
+          return false;
+        }
+      }
       const records = await requestResult<PersistedModelCatalog[]>(
         store.getAll() as IDBRequest<PersistedModelCatalog[]>,
       );
@@ -333,7 +375,10 @@ export class AnalysisPersistence {
    * already verified over the authenticated online request. The persisted grant
    * cannot supply its own trust anchor.
    */
-  async saveGrantKeys(keys: PersistedGrantKey[]): Promise<boolean> {
+  async saveGrantKeys(
+    keys: PersistedGrantKey[],
+    options: { expectedEpoch?: number; account?: string } = {},
+  ): Promise<boolean> {
     const bounded = keys
       .filter(
         (entry) =>
@@ -347,16 +392,63 @@ export class AnalysisPersistence {
       )
       .slice(0, GRANT_KEY_PERSIST_LIMIT);
     if (!bounded.length) return false;
-    return this.put(METADATA, {
-      key: 'grant-keys',
-      keys: bounded,
-      savedAt: this.clock(),
-    } satisfies PinnedKeysRecord);
+    const db = await this.db();
+    if (!db) return false;
+    try {
+      const tx = db.transaction(METADATA, 'readwrite');
+      if (options.expectedEpoch !== undefined && options.account) {
+        const epoch = await this.currentEpoch(tx, options.account);
+        if (epoch !== options.expectedEpoch) {
+          tx.abort();
+          return false;
+        }
+      }
+      tx.objectStore(METADATA).put({
+        key: 'grant-keys',
+        keys: bounded,
+        savedAt: this.clock(),
+      } satisfies PinnedKeysRecord);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async loadGrantKeys(): Promise<PersistedGrantKey[]> {
     const record = await this.get<PinnedKeysRecord>(METADATA, 'grant-keys');
     return record && Array.isArray(record.keys) ? record.keys : [];
+  }
+
+  // ---------------------------------------------------------- resource readiness
+  private readinessKey(runtimeId: string, group: 'base' | 'neural' | 'recovery'): string {
+    return `ready:${runtimeId}:${group}`;
+  }
+
+  /** Record readiness only after every mandatory resource was stored and pinned. */
+  async saveRuntimeReadiness(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+    files: number,
+    complete: boolean,
+  ): Promise<boolean> {
+    if (!complete) return false;
+    return this.put(METADATA, {
+      key: this.readinessKey(runtimeId, group),
+      runtimeId,
+      group,
+      complete: true,
+      files,
+      verifiedAt: this.clock(),
+    } satisfies ReadinessRecord);
+  }
+
+  async loadRuntimeReadiness(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+  ): Promise<ReadinessRecord | null> {
+    const record = await this.get<ReadinessRecord>(METADATA, this.readinessKey(runtimeId, group));
+    return record && record.complete === true && record.runtimeId === runtimeId ? record : null;
   }
 
   // -------------------------------------------------------------------- contexts

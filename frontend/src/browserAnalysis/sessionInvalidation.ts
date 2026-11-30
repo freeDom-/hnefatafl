@@ -14,7 +14,8 @@
 import { AnalysisPersistence } from './persistence';
 
 const CHANNEL = 'hnefatafl-analysis-invalidation-v1';
-const STORAGE_KEY = 'hnefatafl-analysis-invalidation-v1';
+export const ANALYSIS_INVALIDATION_KEY = 'hnefatafl-analysis-invalidation-v1';
+const STORAGE_KEY = ANALYSIS_INVALIDATION_KEY;
 const STORAGE_SCHEMA = 1;
 
 export interface Invalidation {
@@ -44,6 +45,8 @@ function tabId(): string {
 
 const TAB_ID = tabId();
 const latestApplied = new Map<string, number>();
+const pendingOrigins = new Map<string, { at: number; epoch: number; promise: Promise<number> }>();
+const COALESCE_MS = 1000;
 
 function persistAndBroadcast(account: string, epoch: number): void {
   const message: Invalidation = {
@@ -77,21 +80,40 @@ function persistAndBroadcast(account: string, epoch: number): void {
  * Invalidate one account's persisted grants/contexts and notify other tabs.
  * Resolves after the transactional epoch bump and deletes complete.
  */
-export async function invalidateOfflineSession(account: string): Promise<void> {
-  if (!account) return;
-  let epoch = -1;
-  try {
-    const persistence = new AnalysisPersistence();
-    epoch = await persistence.invalidateAccount(account);
-  } catch {
-    // Storage unavailable is an optional-readiness failure, not a reason to
-    // break logout. No grant can be restored from an unavailable store.
-  }
-  persistAndBroadcast(account, epoch);
+export async function invalidateOfflineSession(account: string): Promise<number> {
+  if (!account) return 0;
+  const now = Date.now();
+  const pending = pendingOrigins.get(account);
+  if (pending && now - pending.at < COALESCE_MS) return pending.promise;
+  // One logical invalidation advances the persisted epoch and broadcasts once.
+  // Concurrent cleanup paths (logout plus a known denial, two components) share
+  // this promise instead of each advancing the epoch.
+  const promise = (async () => {
+    let epoch = -1;
+    try {
+      const persistence = new AnalysisPersistence();
+      epoch = await persistence.invalidateAccount(account);
+    } catch {
+      // Storage unavailable is an optional-readiness failure, not a reason to
+      // break logout. No grant can be restored from an unavailable store.
+    }
+    persistAndBroadcast(account, epoch);
+    return epoch;
+  })();
+  pendingOrigins.set(account, { at: now, epoch: -1, promise });
+  void promise.finally(() => {
+    globalThis.setTimeout(() => {
+      const current = pendingOrigins.get(account);
+      if (current?.promise === promise) pendingOrigins.delete(account);
+    }, COALESCE_MS);
+  });
+  return promise;
 }
 
 /** Subscribe to invalidations from other tabs; returns an unsubscribe hook. */
-export function onOfflineInvalidation(handler: (account: string) => void): () => void {
+export function onOfflineInvalidation(
+  handler: (account: string, epoch: number) => void,
+): () => void {
   const deliver = (message: Partial<Invalidation> | null) => {
     if (
       !message ||
@@ -108,7 +130,7 @@ export function onOfflineInvalidation(handler: (account: string) => void): () =>
     // a newer authorized session established after it was sent.
     if (epoch >= 0 && previous !== undefined && epoch <= previous) return;
     if (epoch >= 0) latestApplied.set(message.account, epoch);
-    handler(message.account);
+    handler(message.account, epoch);
   };
   const cleanups: Array<() => void> = [];
   try {

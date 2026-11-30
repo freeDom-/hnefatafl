@@ -25,6 +25,15 @@ const SHELL_TIMEOUT_MS = 15_000;
 let registration: Promise<boolean> | null = null;
 let shellReady: Promise<boolean> | null = null;
 
+/** Immutable build identity from this lazy chunk's content-hashed URL. */
+const BUILD_ID = (() => {
+  try {
+    return new URL(import.meta.url).pathname.split('/').pop() || 'unknown';
+  } catch {
+    return 'unknown';
+  }
+})();
+
 function available(): boolean {
   return (
     typeof navigator !== 'undefined' &&
@@ -32,6 +41,14 @@ function available(): boolean {
     typeof window !== 'undefined' &&
     (window.isSecureContext || location.hostname === 'localhost')
   );
+}
+
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // A controller/build change invalidates previously confirmed readiness.
+    registration = null;
+    shellReady = null;
+  });
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -65,7 +82,17 @@ async function ownRegistration(): Promise<ServiceWorkerRegistration | null> {
 }
 
 function controlled(): boolean {
-  return Boolean(navigator.serviceWorker.controller);
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return false;
+  try {
+    const url = new URL(controller.scriptURL, location.href);
+    if (url.pathname !== ANALYSIS_SW_URL) return false;
+    // An older build's worker must not be treated as the current build's
+    // delivery boundary. Older tabs keep using it; this page waits/reloads.
+    return url.searchParams.get('build') === BUILD_ID;
+  } catch {
+    return false;
+  }
 }
 
 async function waitForController(ms = CONTROLLER_TIMEOUT_MS): Promise<boolean> {
@@ -103,15 +130,18 @@ export function ensureAnalysisServiceWorker(
     try {
       let worker = await ownRegistration();
       if (!worker) {
-        worker = await navigator.serviceWorker.register(ANALYSIS_SW_URL, {
-          scope: ANALYSIS_SW_SCOPE,
-          updateViaCache: 'none',
-        });
+        worker = await navigator.serviceWorker.register(
+          `${ANALYSIS_SW_URL}?build=${encodeURIComponent(BUILD_ID)}`,
+          {
+            scope: ANALYSIS_SW_SCOPE,
+            updateViaCache: 'none',
+          },
+        );
       }
-      // A first installation has no previous controller, so immediate
-      // activation is safe. An update while this page is already controlled is
-      // left waiting so an older tab can finish with its resources.
-      if (!controlled() && worker.waiting) worker.waiting.postMessage({ type: 'SKIP_WAITING' });
+      // Only a genuine first installation (no active worker at all) may activate
+      // immediately. An update is left waiting even in a new tab, because other
+      // tabs may still be running the previous build/resources.
+      if (!worker.active && worker.waiting) worker.waiting.postMessage({ type: 'SKIP_WAITING' });
       if (
         !(await withTimeout(
           navigator.serviceWorker.ready.then(() => true),
@@ -167,31 +197,65 @@ export function prepareAnalysisShell(options: { timeoutMs?: number } = {}): Prom
  * post is not fatal: the worker still verifies a cached entry against the digest
  * recorded when it was admitted.
  */
-export function pinRuntimeAssets(
+const PIN_TIMEOUT_MS = 5_000;
+
+/**
+ * Publish the verified manifest identity to the controlling worker and wait for
+ * its acknowledgment before dependent module/worker/WASM execution. The worker
+ * merges the inventory (classical and neural) instead of replacing it. Online
+ * delivery without a worker remains usable, but no offline readiness is implied.
+ */
+export async function pinRuntimeAssets(
   runtimeId: string,
   files: Array<{ path: string; sha256: string; bytes: number }>,
-): boolean {
-  if (!available()) return false;
+): Promise<boolean> {
+  if (!available()) return typeof navigator === 'undefined' || navigator.onLine !== false;
   const controller = navigator.serviceWorker.controller;
-  if (!controller) return false;
+  if (!controller) return navigator.onLine !== false;
+  let ownedController = false;
   try {
-    controller.postMessage({
-      type: 'PIN_RUNTIME',
-      runtimeId,
-      files: files
-        .filter(
-          (file) =>
-            typeof file.path === 'string' &&
-            typeof file.sha256 === 'string' &&
-            Number.isSafeInteger(file.bytes) &&
-            file.bytes >= 0,
-        )
-        .map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes })),
-    });
-    return true;
+    ownedController = new URL(controller.scriptURL, location.href).pathname === ANALYSIS_SW_URL;
   } catch {
-    return false;
+    ownedController = false;
   }
+  if (!ownedController) return false;
+  const bounded = files
+    .filter(
+      (file) =>
+        typeof file.path === 'string' &&
+        typeof file.sha256 === 'string' &&
+        /^[0-9a-f]{64}$/.test(file.sha256) &&
+        Number.isSafeInteger(file.bytes) &&
+        file.bytes >= 0,
+    )
+    .map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes }));
+  if (!bounded.length) return false;
+  const requestId =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random()}`;
+  return new Promise<boolean>((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => {
+      channel.port1.close();
+      resolve(false);
+    }, PIN_TIMEOUT_MS);
+    channel.port1.onmessage = (event) => {
+      if (event.data?.type !== 'PIN_RUNTIME_ACK' || event.data?.requestId !== requestId) return;
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(event.data.ok === true);
+    };
+    try {
+      controller.postMessage({ type: 'PIN_RUNTIME', runtimeId, files: bounded, requestId }, [
+        channel.port2,
+      ]);
+    } catch {
+      clearTimeout(timer);
+      channel.port1.close();
+      resolve(false);
+    }
+  });
 }
 
 /** Apply a waiting update only when no active search depends on the old worker. */
@@ -213,8 +277,18 @@ export async function retireAnalysisServiceWorker(): Promise<void> {
   shellReady = null;
   try {
     if (typeof caches !== 'undefined') {
-      await caches.delete(ANALYSIS_SHELL_CACHE);
-      await caches.delete(ANALYSIS_RUNTIME_CACHE_NAME);
+      // Policy retirement removes this feature's shell inventories and verified
+      // runtime bytes so a disabled/server-only deployment cannot retain
+      // obsolete offline execution infrastructure indefinitely.
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter(
+            (name) =>
+              name.startsWith('hnefatafl-analysis-shell-') || name === ANALYSIS_RUNTIME_CACHE_NAME,
+          )
+          .map((name) => caches.delete(name)),
+      );
     }
   } catch {
     // Optional browser storage.

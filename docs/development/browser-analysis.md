@@ -50,13 +50,16 @@ never registers or populates it.
 Delivered runtime responses carry their real MIME type (ES modules and workers
 `text/javascript`, WebAssembly `application/wasm`, Python `text/x-python`, JSON and
 archives respectively); a stored entry with a wrong or binary type is repaired or
-deleted before execution. The worker hashes the delivered bytes against the digest
-admitted during verification (and the signed-manifest pin posted by the
-application), so bytes substituted between application verification and
-module/worker/WASM execution are rejected. The cached shell response re-attaches
-the original CSP and security headers; a shell captured without a policy is not
-served offline. The worker activates automatically only on first installation and
-leaves updates waiting so an older tab is not switched to incompatible resources.
+deleted before execution. The application publishes the trusted manifest pin
+inventory with an acknowledgment before downloading, and the worker checks it for
+cached and network delivery. Missing/wrong pins and bytes whose self-described
+digest was changed with the bytes fail closed; classical and neural inventories
+merge. The cached shell response re-attaches the original CSP and security
+headers; a shell captured without a policy is not served offline. Registration and
+shell caches are bound to the application build; the worker accepts only its own
+matching controller, leaves updates waiting while older tabs may still use the
+previous build, bounds retained shell inventories and retires only its own
+registration.
 
 ### Runtime preparation lifecycle
 
@@ -96,6 +99,11 @@ payload is strict canonical JSON shared with the Python issuer, and shared
 fixtures exercise both implementations. Logout, account changes, policy changes
 and known revocation clear that account's persisted grants and contexts through a
 transactional authorization epoch; a delayed obsolete write cannot commit.
+Invalidation is idempotent: originating an event commits/broadcasts once, while
+consuming another tab's committed event only clears local state. Known grant
+denials stop obsolete work and revoke affected persistent authorization instead of
+being swallowed as optional readiness. Offline recovery also checks equivalent
+outstanding server-fallback receipts and will not start overlapping local work.
 Reading a cached grant, model, context or runtime never renews authorization. Expiry uses
 `HNEFATAFL_ANALYSIS_OFFLINE_SECONDS` (default 900, minimum 60, maximum 3,600) and
 conservative persisted clock evidence; a backward clock jump makes expiry

@@ -99,12 +99,16 @@ function persistence(
 }
 
 const now = (vectors.payload.issued_at + 100) * 1000;
+const ACCOUNT = vectors.payload.account_id;
+const ROUTE = `/games/${vectors.payload.game_id}`;
 
 describe('restarted-browser recovery', () => {
   it('restores the verified canonical context and grant for the newest account', async () => {
     const session = await loadOfflineRecovery({
       online: false,
       now,
+      pathname: ROUTE,
+      accountHint: ACCOUNT,
       persistence: persistence(),
     });
     expect(session?.accountId).toBe(vectors.payload.account_id);
@@ -122,12 +126,20 @@ describe('restarted-browser recovery', () => {
     const tampered = persistedGrant();
     tampered.grant = { ...(tampered.grant as object), sig: 'A'.repeat(86) };
     expect(
-      await loadOfflineRecovery({ online: false, now, persistence: persistence([tampered]) }),
+      await loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: ROUTE,
+        accountHint: ACCOUNT,
+        persistence: persistence([tampered]),
+      }),
     ).toBeNull();
     expect(
       await loadOfflineRecovery({
         online: false,
         now: (vectors.payload.expires_at + 1) * 1000,
+        pathname: ROUTE,
+        accountHint: ACCOUNT,
         persistence: persistence(),
       }),
     ).toBeNull();
@@ -145,6 +157,8 @@ describe('restarted-browser recovery', () => {
       await loadOfflineRecovery({
         online: false,
         now,
+        pathname: ROUTE,
+        accountHint: ACCOUNT,
         persistence: persistence([newest, older]),
       }),
     ).toBeNull();
@@ -154,7 +168,45 @@ describe('restarted-browser recovery', () => {
     const store = persistence();
     (store as unknown as { loadModelCatalog: () => Promise<null> }).loadModelCatalog = async () =>
       null;
-    expect(await loadOfflineRecovery({ online: false, now, persistence: store })).toBeNull();
+    expect(
+      await loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: ROUTE,
+        accountHint: ACCOUNT,
+        persistence: store,
+      }),
+    ).toBeNull();
+  });
+
+  it('never restores a different replay route or another account', async () => {
+    expect(
+      await loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: `/games/${'f'.repeat(32)}`,
+        accountHint: ACCOUNT,
+        persistence: persistence(),
+      }),
+    ).toBeNull();
+    expect(
+      await loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: ROUTE,
+        accountHint: 'another-account',
+        persistence: persistence(),
+      }),
+    ).toBeNull();
+    expect(
+      await loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: '/watch/public',
+        accountHint: ACCOUNT,
+        persistence: persistence(),
+      }),
+    ).toBeNull();
   });
 
   it('rejects a context that no longer matches the granted identity', async () => {
@@ -176,6 +228,14 @@ describe('restarted-browser recovery', () => {
       epoch: 0,
       savedAt: 1000,
     });
-    expect(await loadOfflineRecovery({ online: false, now, persistence: store })).toBeNull();
+    expect(
+      await loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: ROUTE,
+        accountHint: ACCOUNT,
+        persistence: store,
+      }),
+    ).toBeNull();
   });
 });

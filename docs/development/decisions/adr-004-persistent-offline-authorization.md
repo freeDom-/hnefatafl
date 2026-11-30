@@ -38,10 +38,21 @@ an explicit trust boundary.
   grants and requires online revalidation.
 - Verified runtime assets are persisted in Cache Storage and re-verified before
   use. The analysis service worker serves only allowlisted, correctly typed
-  runtime URLs (JavaScript, WASM, JSON, Python, archives), hashes delivered bytes
-  against the admitted digest, and re-attaches the original CSP and security
-  headers to a cached application-shell response. It never caches API responses,
-  credentials, CSRF tokens, private HTML or gameplay mutations.
+  runtime URLs (JavaScript, WASM, JSON, Python, archives). Executable delivery
+  requires the trusted manifest pin inventory published with an acknowledgment
+  before downloads; a missing or wrong pin, or bytes whose self-described digest
+  was modified together with the bytes, fails closed. Classical and neural
+  inventories are merged, and only a genuine online availability response may
+  publish pins. The worker re-attaches the original CSP and security headers to a
+  cached application-shell response. It never caches API responses, credentials,
+  CSRF tokens, private HTML or gameplay mutations.
+- Runtime and recovery readiness is confirmed only after every mandatory resource
+  was stored and pinned. A manifest, grant or attempted write is not readiness.
+  Shell inventory is bounded and the active runtime identity is protected.
+- The worker registration and shell cache are bound to the content-hashed
+  application build. Only a controller with the matching analysis script and build
+  is accepted; updates wait while older tabs may still depend on previous
+  resources, and retirement removes only this application's registration/caches.
 - Reading, restarting, verifying or reusing cached resources never extends an
   authorization period. Expiry is enforced with monotonic deadlines derived from
   the immutable wall-clock expiry; cache access, runtime initialization and
@@ -49,7 +60,16 @@ an explicit trust boundary.
 - Logout, account transitions, policy changes and known denials clear the
   account's persisted grants and contexts through a transactional authorization
   epoch. A delayed obsolete write commits only if its captured epoch is still
-  current; cross-tab invalidation is coordinated by a tab-scoped broadcast.
+  current. Cross-tab invalidation distinguishes originating/committing an event
+  from consuming another tab's already committed event: consuming does not
+  advance the epoch or rebroadcast. Duplicate and older events are ignored, and
+  one logical invalidation advances the epoch once.
+- The recovery surface checks equivalent outstanding server-fallback receipts at
+  the shared local-execution boundary, so it cannot start overlapping local work
+  merely because the browser restarted offline. It is route/account scoped,
+  validates persisted context, and closes the visible replay/results on expiry or
+  cross-tab revocation. Exact absolute deadline and applied-clock honesty are
+  preserved; any detectable backward clock movement requires online revalidation.
 - Phase 6 does not introduce a general browser-analysis page. A narrow
   restarted-browser recovery entry restores only the newest authorized prepared
   replay context; full offline application startup, offline login and queued

@@ -158,6 +158,15 @@ describe('offline authorization contract', () => {
     ).toBeNull();
   });
 
+  it('rejects even a small backward clock jump so expiry cannot be extended', () => {
+    vi.useFakeTimers();
+    const clock = new OfflineClock();
+    vi.setSystemTime(new Date(1_700_000_100_000));
+    expect(clock.observe()).toBe(true);
+    vi.setSystemTime(new Date(1_700_000_040_000));
+    expect(clock.observe()).toBe(false);
+  });
+
   it('treats a backward clock jump as unreliable and requires revalidation', () => {
     vi.useFakeTimers();
     const clock = new OfflineClock();
@@ -287,23 +296,24 @@ describe('frontend-to-backend grant issuance (T01)', () => {
       ),
     );
     const store = persistence();
-    const stored = await requestOfflineGrant(
-      {
-        account: base.account,
-        gameId: base.gameId,
-        basePath: '/games',
-        version: base.version,
-        cursor: 0,
-        revision: base.revision,
-        runtimeId: base.runtimeId,
-        model: base.model,
-        epoch: 3,
-      },
-      new AbortController().signal,
-      store as never,
-      new OfflineClock(),
-    );
-    expect(stored).toBeNull();
+    await expect(
+      requestOfflineGrant(
+        {
+          account: base.account,
+          gameId: base.gameId,
+          basePath: '/games',
+          version: base.version,
+          cursor: 0,
+          revision: base.revision,
+          runtimeId: base.runtimeId,
+          model: base.model,
+          epoch: 3,
+        },
+        new AbortController().signal,
+        store as never,
+        new OfflineClock(),
+      ),
+    ).rejects.toThrow(/not authentic|integrity/i);
     expect(store.saved).toHaveLength(0);
   });
 

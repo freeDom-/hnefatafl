@@ -35,6 +35,19 @@ export interface RecoveryAdvisor {
   seed_with_ply: boolean;
 }
 
+/** Only these routes may restore a prepared replay context. */
+export function recoveryRoute(
+  pathname: string,
+): { gameId: string; basePath: '/games' | '/history/online' } | null {
+  const game = /^\/games\/([^/?#]+)\/?$/.exec(pathname);
+  if (game) return { gameId: decodeURIComponent(game[1]), basePath: '/games' };
+  const history = /^\/history\/online\/([^/?#]+)\/?$/.exec(pathname);
+  if (history) {
+    return { gameId: decodeURIComponent(history[1]), basePath: '/history/online' };
+  }
+  return null;
+}
+
 export interface RecoverySession {
   accountId: string;
   gameId: string;
@@ -192,6 +205,12 @@ async function verifiedSession(
     clock,
   );
   if (!validated) return null;
+  if (
+    typeof persistence.loadRuntimeReadiness === 'function' &&
+    !(await persistence.loadRuntimeReadiness(grant.runtimeId, 'recovery'))
+  ) {
+    return null;
+  }
   return {
     accountId: account,
     gameId: grant.gameId,
@@ -226,6 +245,8 @@ export async function loadOfflineRecovery(
     now?: number;
     online?: boolean;
     persistence?: AnalysisPersistence;
+    pathname?: string;
+    accountHint?: string | null;
   } = {},
 ): Promise<RecoverySession | null> {
   const online = options.online ?? (typeof navigator !== 'undefined' && navigator.onLine !== false);
@@ -235,7 +256,27 @@ export async function loadOfflineRecovery(
   const keys = await persistence.loadGrantKeys();
   if (!keys.length) return null;
   const clock = new OfflineClock();
-  const grants = await persistence.allGrants();
+  const pathname = options.pathname ?? (typeof location !== 'undefined' ? location.pathname : '/');
+  const route = recoveryRoute(pathname);
+  if (!route) return null;
+  // The account cache is written only by genuine authentication and removed on
+  // logout/account transitions. Without it, no account may be selected merely
+  // because its grant is the newest.
+  let accountHint = options.accountHint;
+  if (accountHint === undefined) {
+    try {
+      accountHint = globalThis.localStorage?.getItem('hnefatafl-account-cache') ?? null;
+    } catch {
+      accountHint = null;
+    }
+  }
+  if (!accountHint) return null;
+  const grants = (await persistence.allGrants()).filter(
+    (grant) =>
+      grant.account === accountHint &&
+      grant.gameId === route.gameId &&
+      grant.basePath === route.basePath,
+  );
   const newestAccount = grants[0]?.account;
   if (!newestAccount) return null;
   for (const grant of grants) {

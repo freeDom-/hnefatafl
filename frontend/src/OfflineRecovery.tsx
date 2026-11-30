@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Board from './Board';
 import AgentAnalysis from './AgentAnalysis';
-import { useI18n } from './i18n';
+import { translate, useI18n } from './i18n';
 import type { AnalyticsSettings, Advisor, PositionAnalysis } from './analysisTypes';
 import type { Config } from './types';
 import type { Game, Move, Side } from './types';
 import { loadAnalysisIntegration } from './browserAnalysis/loader';
 import type { LocalAnalysisStage } from './browserAnalysis/integration';
 import type { RecoverySession } from './browserAnalysis/recovery';
+import { recoveryGerman } from './locales/de-recovery';
 import './analysis.css';
 
 function stateAt(session: RecoverySession, cursor: number): Record<string, unknown> {
@@ -63,31 +64,12 @@ function syntheticSettings(session: RecoverySession): AnalyticsSettings {
   };
 }
 
-/** Deferred German strings: recovery-only copy stays out of the initial bundle. */
-const GERMAN: Record<string, string> = {
-  'Offline analysis recovery': 'Offline-Analyse wiederherstellen',
-  'This device restored one previously prepared analysis position. It is not an online session and cannot change the game.':
-    'Dieses Gerät hat eine zuvor vorbereitete Analyse-Stellung wiederhergestellt. Es ist keine Online-Sitzung und kann die Partie nicht verändern.',
-  'A network connection is available again. Reload to resume online authentication.':
-    'Es besteht wieder eine Netzwerkverbindung. Lade neu, um die Online-Anmeldung fortzusetzen.',
-  Reload: 'Neu laden',
-  'Position {cursor} of {total}': 'Stellung {cursor} von {total}',
-  'Previous position': 'Vorherige Stellung',
-  'Next position': 'Nächste Stellung',
-  'Analyze this position': 'Diese Stellung analysieren',
-  'Offline analysis could not run.': 'Die Offline-Analyse konnte nicht ausgeführt werden.',
-  'Offline analysis authorization expires at {time}.':
-    'Die Offline-Analyseberechtigung endet am {time}.',
-};
-
 export default function OfflineRecovery({ session }: { session: RecoverySession }) {
   const { language } = useI18n();
-  const t = (source: string, values: Record<string, string | number> = {}) => {
-    const text = language === 'de' ? (GERMAN[source] ?? source) : source;
-    return text.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
-      Object.hasOwn(values, name) ? String(values[name]) : placeholder,
-    );
-  };
+  // The deferred German copy is interpolated through the existing translator;
+  // it stays out of the eager dictionary.
+  const t = (source: string, values: Record<string, string | number> = {}) =>
+    translate(language === 'de' ? (recoveryGerman[source] ?? source) : source, values, language);
   const [cursor, setCursor] = useState(() => session.preparedCursor);
   const [report, setReport] = useState<PositionAnalysis | null>(null);
   const [pending, setPending] = useState(false);
@@ -95,6 +77,9 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   const [errorCategory, setErrorCategory] = useState<string | null>(null);
   const [stage, setStage] = useState<LocalAnalysisStage | undefined>(undefined);
   const [reconnected, setReconnected] = useState(false);
+  const [terminated, setTerminated] = useState<'expired' | 'revoked' | null>(() =>
+    Date.now() >= session.expiresAt * 1000 ? 'expired' : null,
+  );
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const game = useMemo(() => syntheticGame(session, cursor), [session, cursor]);
@@ -109,8 +94,43 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
     };
   }, []);
 
+  useEffect(() => {
+    // Authorization is rechecked while the surface is visible. Expiry hides the
+    // replay and results; a cross-tab invalidation closes the surface instead of
+    // leaving stale protected content on screen.
+    const remaining = session.expiresAt * 1000 - Date.now();
+    const timer =
+      remaining > 0
+        ? setTimeout(
+            () => {
+              setTerminated('expired');
+              setReport(null);
+              controller.current?.abort();
+            },
+            Math.min(remaining, 2 ** 31 - 1),
+          )
+        : undefined;
+    let alive = true;
+    let unsubscribe: () => void = () => undefined;
+    void import('./browserAnalysis/sessionInvalidation').then((module) => {
+      if (!alive) return;
+      unsubscribe = module.onOfflineInvalidation((accountId) => {
+        if (accountId !== session.accountId) return;
+        setTerminated('revoked');
+        setReport(null);
+        controller.current?.abort();
+      });
+    });
+    return () => {
+      alive = false;
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [session]);
+
   const run = useCallback(
     async (target: number) => {
+      if (terminated) return;
       controller.current?.abort();
       const operation = new AbortController();
       controller.current = operation;
@@ -160,7 +180,7 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
         }
       }
     },
-    [session, settings, language],
+    [session, settings, terminated],
   );
 
   const cancel = () => {
@@ -199,54 +219,66 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
           </button>
         </p>
       )}
-      <p>
-        {t('Position {cursor} of {total}', {
-          cursor: cursor + 1,
-          total: session.positionKeys.length,
-        })}
-      </p>
-      <div className="analysis-recovery-board">
-        <Board game={game} selected={null} onSelect={() => undefined} readOnly />
-      </div>
-      <div className="analysis-controls">
-        <button className="button" onClick={() => move(-1)} disabled={cursor <= 0}>
-          {t('Previous position')}
-        </button>
-        <button
-          className="button"
-          onClick={() => move(1)}
-          disabled={cursor >= session.positionKeys.length - 1}
-        >
-          {t('Next position')}
-        </button>
-      </div>
-      <div className="analysis-controls">
-        <button className="button primary" onClick={() => void run(cursor)} disabled={pending}>
-          {t('Analyze this position')}
-        </button>
-        {pending && (
-          <button className="button" onClick={cancel}>
-            {t('Cancel analysis')}
+      {terminated && (
+        <p role="alert">
+          {t('Offline analysis authorization has ended. Reconnect to revalidate.')}{' '}
+          <button className="button primary" onClick={() => location.reload()}>
+            {t('Reload')}
           </button>
-        )}
-      </div>
-      <AgentAnalysis
-        game={game}
-        report={report}
-        pending={pending}
-        failed={Boolean(error)}
-        retry={() => void run(cursor)}
-        stage={stage}
-        offline
-        analysisError={errorCategory ?? undefined}
-        cancel={cancel}
-        cancelled={false}
-      />
-      <p className="analysis-note">
-        {t('Offline analysis authorization expires at {time}.', {
-          time: new Date(session.expiresAt * 1000).toLocaleString(),
-        })}
-      </p>
+        </p>
+      )}
+      {!terminated && (
+        <>
+          <p>
+            {t('Position {cursor} of {total}', {
+              cursor: cursor + 1,
+              total: session.positionKeys.length,
+            })}
+          </p>
+          <div className="analysis-recovery-board">
+            <Board game={game} selected={null} onSelect={() => undefined} readOnly />
+          </div>
+          <div className="analysis-controls">
+            <button className="button" onClick={() => move(-1)} disabled={cursor <= 0}>
+              {t('Previous position')}
+            </button>
+            <button
+              className="button"
+              onClick={() => move(1)}
+              disabled={cursor >= session.positionKeys.length - 1}
+            >
+              {t('Next position')}
+            </button>
+          </div>
+          <div className="analysis-controls">
+            <button className="button primary" onClick={() => void run(cursor)} disabled={pending}>
+              {t('Analyze this position')}
+            </button>
+            {pending && (
+              <button className="button" onClick={cancel}>
+                {t('Cancel analysis')}
+              </button>
+            )}
+          </div>
+          <AgentAnalysis
+            game={game}
+            report={report}
+            pending={pending}
+            failed={Boolean(error)}
+            retry={() => void run(cursor)}
+            stage={stage}
+            offline
+            analysisError={errorCategory ?? undefined}
+            cancel={cancel}
+            cancelled={false}
+          />
+          <p className="analysis-note">
+            {t('Offline analysis authorization expires at {time}.', {
+              time: new Date(session.expiresAt * 1000).toLocaleString(),
+            })}
+          </p>
+        </>
+      )}
     </main>
   );
 }

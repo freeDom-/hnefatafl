@@ -18,8 +18,19 @@
  * asset is only used when the network request genuinely fails, and the
  * application still classifies further API failures at its own boundary.
  */
-const VERSION = 'v2';
-const SHELL_CACHE = `hnefatafl-analysis-shell-${VERSION}`;
+// Cache names are bound to the application build identity supplied by the
+// registering chunk (`?build=<content-hashed chunk>`), not a manually bumped
+// constant. A new build gets a fresh shell/pin cache; the previous one is
+// retired only after the new worker activates.
+const BUILD = (() => {
+  try {
+    const value = new URL(self.location.href).searchParams.get('build') || '';
+    return /^[A-Za-z0-9._-]{1,120}$/.test(value) ? value : 'unversioned';
+  } catch {
+    return 'unversioned';
+  }
+})();
+const SHELL_CACHE = `hnefatafl-analysis-shell-${BUILD}`;
 const RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 const SHELL = '/index.html';
 const SHELL_META = '/__analysis_shell_policy__';
@@ -79,21 +90,17 @@ async function readPins() {
   try {
     const cache = await caches.open(SHELL_CACHE);
     const value = await readJson(cache, PINS);
-    return value && value.schema === 1 && value.files ? value : null;
+    return value && value.schema === 2 && value.runtimes && typeof value.runtimes === 'object'
+      ? value
+      : null;
   } catch {
     return null;
   }
 }
 
-function b64url(bytes) {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-async function sha256Base64Url(bytes) {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return b64url(new Uint8Array(digest));
+function pinFor(pins, runtimeId, path) {
+  const entry = pins && pins.runtimes ? pins.runtimes[runtimeId] : null;
+  return entry && entry.files ? entry.files[path] || null : null;
 }
 
 function hex(bytes) {
@@ -147,16 +154,14 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const names = await caches.keys();
-      await Promise.all(
-        names
-          .filter(
-            (name) =>
-              name.startsWith('hnefatafl-analysis-shell-') &&
-              name !== SHELL_CACHE &&
-              name !== RUNTIME_CACHE,
-          )
-          .map((name) => caches.delete(name)),
-      );
+      const shells = names.filter((name) => name.startsWith('hnefatafl-analysis-shell-'));
+      // Keep a bounded number of recent shell inventories so older tabs that are
+      // still controlled by a previous build can finish. Never delete the active
+      // runtime cache here.
+      const stale = shells
+        .filter((name) => name !== SHELL_CACHE)
+        .slice(0, Math.max(0, shells.length - 3));
+      await Promise.all(stale.map((name) => caches.delete(name)));
       await self.clients.claim();
     })(),
   );
@@ -187,30 +192,42 @@ self.addEventListener('message', (event) => {
     );
   }
   if (data.type === 'PIN_RUNTIME' && typeof data.runtimeId === 'string') {
+    const port = event.ports && event.ports[0];
     event.waitUntil(
       (async () => {
+        let ok = false;
         try {
           const cache = await caches.open(SHELL_CACHE);
-          const files = {};
+          const existing = await readPins();
+          const runtimes = existing && existing.runtimes ? { ...existing.runtimes } : {};
+          const files = { ...(runtimes[data.runtimeId]?.files || {}) };
           for (const file of Array.isArray(data.files) ? data.files : []) {
             if (
               typeof file.path === 'string' &&
               typeof file.sha256 === 'string' &&
               /^[0-9a-f]{64}$/.test(file.sha256) &&
-              Number.isSafeInteger(file.bytes)
+              Number.isSafeInteger(file.bytes) &&
+              file.bytes >= 0
             ) {
               files[file.path] = { sha256: file.sha256, bytes: file.bytes };
             }
           }
-          await writeJson(cache, PINS, {
-            schema: 1,
-            runtimeId: data.runtimeId,
-            files,
-            savedAt: Date.now(),
-          });
+          if (Object.keys(files).length > 0) {
+            runtimes[data.runtimeId] = { files, updatedAt: Date.now() };
+            // Preserve a bounded set of compatible runtime inventories; never
+            // drop the identity being published.
+            const retained = Object.entries(runtimes)
+              .sort((left, right) => (right[1].updatedAt || 0) - (left[1].updatedAt || 0))
+              .slice(0, 4);
+            const bounded = {};
+            for (const [identity, entry] of retained) bounded[identity] = entry;
+            await writeJson(cache, PINS, { schema: 2, runtimes: bounded, savedAt: Date.now() });
+            ok = true;
+          }
         } catch {
-          /* Pins are an additional check; delivery still hashes the entry. */
+          ok = false;
         }
+        if (port) port.postMessage({ type: 'PIN_RUNTIME_ACK', requestId: data.requestId, ok });
       })(),
     );
   }
@@ -228,28 +245,23 @@ self.addEventListener('message', (event) => {
 async function verifiedRuntimeResponse(request, cached, pins) {
   const url = new URL(request.url);
   if (!RUNTIME_URL.test(url.pathname) || url.pathname.includes('..')) return null;
+  const relative = url.pathname.slice('/browser-analysis/runtime/'.length);
+  const runtime = relative.split('/')[0];
+  const path = relative.slice(runtime.length + 1);
+  // Delivery identity comes from the trusted manifest inventory published by the
+  // application. A digest stored in the cached response is not an independent
+  // trust anchor, so a missing or wrong pin is rejected even if the bytes match
+  // their own self-described digest.
+  const pin = pinFor(pins, runtime, path);
+  if (!pin) return null;
   const bytes = await cached.clone().arrayBuffer();
-  const declared = cached.headers.get('content-length');
-  if (declared !== null && Number(declared) !== bytes.byteLength) {
+  if (bytes.byteLength !== pin.bytes) {
     await (await caches.open(RUNTIME_CACHE)).delete(request);
     return null;
   }
-  const recorded = (cached.headers.get('x-content-sha256') || '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(recorded) || (await sha256Hex(bytes)) !== recorded) {
+  if ((await sha256Hex(bytes)) !== pin.sha256) {
     await (await caches.open(RUNTIME_CACHE)).delete(request);
     return null;
-  }
-  if (pins && pins.files) {
-    const relative = url.pathname.slice('/browser-analysis/runtime/'.length);
-    const runtime = relative.split('/')[0];
-    const path = relative.slice(runtime.length + 1);
-    if (pins.runtimeId === runtime) {
-      const pin = pins.files[path];
-      if (pin && (pin.sha256 !== recorded || pin.bytes !== bytes.byteLength)) {
-        await (await caches.open(RUNTIME_CACHE)).delete(request);
-        return null;
-      }
-    }
   }
   const expectedType = runtimeType(url.pathname);
   const storedType = cached.headers.get('content-type') || '';
@@ -267,18 +279,62 @@ async function verifiedRuntimeResponse(request, cached, pins) {
 }
 
 async function runtimeResponse(request) {
+  const url = new URL(request.url);
+  const relative = url.pathname.slice('/browser-analysis/runtime/'.length);
+  const runtimeId = relative.split('/')[0];
+  const path = relative.slice(runtimeId.length + 1);
+  let pins = null;
+  try {
+    pins = await readPins();
+  } catch {
+    pins = null;
+  }
+  const pin = pinFor(pins, runtimeId, path);
+  // No trusted manifest identity: never deliver executable bytes, even if the
+  // origin network or HTTP cache still has them.
+  if (!pin) {
+    return new Response('Runtime asset is not authorized for delivery', { status: 503 });
+  }
   try {
     const cache = await caches.open(RUNTIME_CACHE);
     const cached = await cache.match(request);
     if (cached) {
-      const pins = await readPins();
       const verified = await verifiedRuntimeResponse(request, cached, pins);
       if (verified) return verified;
     }
   } catch {
-    /* Storage unavailable: fall through to the network. */
+    /* Storage unavailable: fall through to a verified network transfer. */
   }
-  return fetch(request);
+  const response = await fetch(request);
+  if (!response.ok) return response;
+  const bytes = await response.clone().arrayBuffer();
+  if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) {
+    throw new Error('Runtime network response does not match its trusted manifest pin');
+  }
+  const headers = new Headers(response.headers);
+  headers.set('content-type', runtimeType(url.pathname));
+  headers.set('x-hnefatafl-integrity', 'verified');
+  return new Response(bytes, { status: response.status, headers });
+}
+
+const SHELL_MAX_ENTRIES = 96;
+
+async function trimShellCache(cache) {
+  try {
+    const requests = await cache.keys();
+    const protectedKeys = new Set([
+      new URL(SHELL, self.location.origin).href,
+      new URL(SHELL_META, self.location.origin).href,
+      new URL(PINS, self.location.origin).href,
+    ]);
+    const evictable = requests.filter((request) => !protectedKeys.has(request.url));
+    const excess = evictable.length - SHELL_MAX_ENTRIES;
+    for (const request of evictable.slice(0, Math.max(0, excess))) {
+      await cache.delete(request).catch(() => undefined);
+    }
+  } catch {
+    /* Optional storage. */
+  }
 }
 
 async function networkFirst(request, cacheName) {
@@ -288,6 +344,9 @@ async function networkFirst(request, cacheName) {
       try {
         const cache = await caches.open(cacheName);
         await cache.put(request, response.clone());
+        // Application assets are bounded: never retain every historically
+        // visited chunk indefinitely.
+        await trimShellCache(cache);
       } catch {
         /* Optional storage. */
       }

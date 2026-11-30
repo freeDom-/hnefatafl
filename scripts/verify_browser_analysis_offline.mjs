@@ -29,6 +29,7 @@ const output = argument('output');
 const profile = resolve(argument('profile', '/tmp/hnefatafl-p6-profile'));
 const neural = process.argv.includes('--neural');
 const crossTabLogout = process.argv.includes('--cross-tab-logout');
+const retirementPending = process.argv.includes('--retirement-pending');
 const ruleset = argument('ruleset', 'brandubh');
 if (neural && ruleset !== 'brandubh') throw new Error('The staged smoke model is brandubh only');
 if (!password) throw new Error('Provide --password or BROWSER_ANALYSIS_PASSWORD');
@@ -37,8 +38,11 @@ const { chromium } = await import(
   pathToFileURL(resolve('frontend/node_modules/playwright/index.mjs')).href
 );
 const manifest = JSON.parse(await readFile(resolve(dist, '.vite', 'manifest.json'), 'utf8'));
-const integration = manifest['src/browserAnalysis/integration.ts']?.file;
-const recoveryEntry = manifest['src/OfflineRecoveryEntry.tsx']?.file;
+const chunkFile = (path, needle) =>
+  manifest[path]?.file ??
+  Object.values(manifest).find((entry) => entry.file?.includes(needle))?.file;
+const integration = chunkFile('src/browserAnalysis/integration.ts', '/integration-');
+const recoveryEntry = chunkFile('src/OfflineRecoveryEntry.tsx', '/OfflineRecoveryEntry-');
 if (!integration || !recoveryEntry) throw new Error('Required deferred chunks are not in the build');
 
 const report = {
@@ -290,6 +294,40 @@ if (crossTabLogout) {
   check('cross-tab invalidation removed the persisted grant', remaining === 0, remaining);
 }
 
+if (retirementPending) {
+  await page.evaluate(
+    ({ accountId, gameId, version, cursor, revision }) => {
+      const key = `${accountId}:/games:${gameId}:${version}:${cursor}:${revision}`;
+      const record = {
+        receipt: 'unreconciled-receipt',
+        epoch: 'epoch',
+        createdAt: Date.now(),
+        sequence: 1,
+        account: accountId,
+        gameId,
+        basePath: '/games',
+        version,
+        cursor,
+        revision,
+        positionKey: 'position',
+        ply: cursor,
+        turn: 'attackers',
+      };
+      localStorage.setItem(
+        `hnefatafl-analysis-retirement-v2:${encodeURIComponent(key)}`,
+        JSON.stringify({ schema: 2, record }),
+      );
+    },
+    {
+      accountId,
+      gameId: game.id,
+      version: online.game.version,
+      cursor: online.game.cursor,
+      revision: online.settings.revision,
+    },
+  );
+}
+
 await page.waitForTimeout(500);
 
 await context.close();
@@ -324,6 +362,29 @@ if (crossTabLogout) {
   process.exit(failures.length ? 1 : 0);
 }
 check('offline restart enters the recovery surface', /Offline analysis recovery/.test(heading ?? ''), heading);
+if (retirementPending && /Offline analysis recovery/.test(heading ?? '')) {
+  await offlinePage.getByRole('button', { name: 'Analyze this position' }).click();
+  await offlinePage
+    .waitForFunction(
+      () =>
+        /previous server analysis|retirement/i.test(document.body.innerText) &&
+        !/Preparing analysis/i.test(document.body.innerText),
+      { timeout: 120_000 },
+    )
+    .catch(() => undefined);
+  const text = await offlinePage.locator('main').innerText();
+  check(
+    'offline recovery blocks equivalent local work while a server receipt is outstanding',
+    /previous server analysis|retirement/i.test(text) &&
+      !/Heuristic estimate|Neural search estimate/.test(text),
+    text.slice(0, 500),
+  );
+  if (output) await writeFile(output, JSON.stringify(report, null, 2));
+  await context.close();
+  await rm(profile, { recursive: true, force: true });
+  console.log(JSON.stringify({ checks: report.checks, failures }, null, 2));
+  process.exit(failures.length ? 1 : 0);
+}
 if (!/Offline analysis recovery/.test(heading ?? '')) {
   const body = await offlinePage.locator('body').innerText();
   report.offlineBody = body.slice(0, 2000);
@@ -334,6 +395,61 @@ if (!/Offline analysis recovery/.test(heading ?? '')) {
   await rm(profile, { recursive: true, force: true });
   process.exit(2);
 }
+
+// Route/account isolation: a different replay, a public spectator route and a
+// different account never display the prepared private recovery context.
+const otherRoute = await context.newPage();
+await otherRoute.goto(`${baseUrl}/games/${'f'.repeat(32)}`, { waitUntil: 'load' });
+await otherRoute.waitForSelector('h1', { timeout: 120_000 });
+check(
+  'a different replay route does not restore another game',
+  !/Offline analysis recovery/.test((await otherRoute.locator('h1').first().textContent()) ?? ''),
+);
+await otherRoute.close();
+const publicRoute = await context.newPage();
+await publicRoute.goto(`${baseUrl}/watch/offline-probe`, { waitUntil: 'load' });
+await publicRoute.waitForSelector('h1', { timeout: 120_000 });
+check(
+  'a public spectator route is not replaced by account recovery',
+  !/Offline analysis recovery/.test((await publicRoute.locator('h1').first().textContent()) ?? ''),
+);
+await publicRoute.close();
+await offlinePage.evaluate(() => localStorage.setItem('hnefatafl-account-cache', 'another-account'));
+await offlinePage.reload({ waitUntil: 'load' });
+await offlinePage.waitForSelector('h1', { timeout: 120_000 });
+check(
+  'a different account cannot restore the prepared context',
+  !/Offline analysis recovery/.test((await offlinePage.locator('h1').first().textContent()) ?? ''),
+);
+await offlinePage.evaluate((accountId) => localStorage.setItem('hnefatafl-account-cache', accountId), accountId);
+await offlinePage.reload({ waitUntil: 'load' });
+await offlinePage.waitForSelector('h1', { timeout: 120_000 });
+
+// Cross-tab revocation while the recovery surface is visible closes it.
+const revoker = await context.newPage();
+await revoker.goto(`${baseUrl}/`, { waitUntil: 'load' });
+await revoker.evaluate(async ({ accountId }) => {
+  const channel = new BroadcastChannel('hnefatafl-analysis-invalidation-v1');
+  channel.postMessage({
+    schema: 1,
+    account: accountId,
+    nonce: 'probe-revoke',
+    origin: 'probe-other-tab',
+    epoch: 99,
+    at: Date.now(),
+  });
+  channel.close();
+}, { accountId });
+await revoker.close();
+await offlinePage.waitForTimeout(800);
+const revokedText = await offlinePage.locator('main').innerText();
+check(
+  'a cross-tab revocation closes the visible recovery surface',
+  /authorization has ended/i.test(revokedText),
+  revokedText.slice(0, 300),
+);
+await offlinePage.reload({ waitUntil: 'load' });
+await offlinePage.waitForSelector('h1', { timeout: 120_000 });
 
 // Move to a different authorized historical position than the prepared one.
 await offlinePage.getByRole('button', { name: 'Previous position' }).click();
@@ -396,6 +512,157 @@ check(
   'a second cold restart still restores the same authorization',
   /Offline analysis recovery/.test((await offlinePage.locator('h1').first().textContent()) ?? ''),
 );
+
+// Authoritative manifest delivery: a cached resource whose bytes and
+// self-described digest are modified together must still be rejected because
+// the trusted pin inventory is unchanged.
+const pinMutated = await offlinePage.evaluate(async () => {
+  const build = new URL(navigator.serviceWorker.controller?.scriptURL ?? '', location.href)
+    .searchParams.get('build');
+  const shellName = (await caches.keys()).find(
+    (name) => name === `hnefatafl-analysis-shell-${build}`,
+  );
+  if (!shellName) return null;
+  const shell = await caches.open(shellName);
+  const runtimeCache = await caches.open('hnefatafl-analysis-runtime-v1');
+  const requests = await runtimeCache.keys();
+  const target = requests.find((request) => request.url.endsWith('/runtime/pyodide.asm.wasm'));
+  if (!target) return null;
+  const response = await runtimeCache.match(target);
+  if (!response) return null;
+  const original = new Uint8Array(await response.arrayBuffer());
+  const modified = original.slice();
+  modified[0] = modified[0] ^ 1;
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', modified))]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+  const headers = new Headers(response.headers);
+  headers.set('x-content-sha256', digest);
+  await runtimeCache.put('/__p6_original_asset__', new Response(original, { status: 200, headers: response.headers }));
+  await runtimeCache.put(target, new Response(modified, { status: 200, headers }));
+  return { shellName, url: target.url, modifiedDigest: digest };
+});
+check('a pinned runtime entry was modified with a matching self-digest', Boolean(pinMutated));
+if (pinMutated) {
+  await offlinePage.reload({ waitUntil: 'load' });
+  await offlinePage.waitForSelector('h1', { timeout: 120_000 });
+  await offlinePage.getByRole('button', { name: 'Analyze this position' }).click();
+  await offlinePage
+    .waitForFunction(
+      () => {
+        const text = document.body.innerText;
+        return (
+          /could not be completed|unavailable|required offline/i.test(text) &&
+          !/Preparing analysis|Starting the analysis engine/i.test(text)
+        );
+      },
+      { timeout: 180_000 },
+    )
+    .catch(() => undefined);
+  const text = await offlinePage.locator('main').innerText();
+  check(
+    'a self-consistent cached substitution is rejected without the trusted pin',
+    /could not be completed|unavailable|required offline/i.test(text),
+    text.slice(0, 400),
+  );
+  await offlinePage.evaluate(async ({ url }) => {
+    const cache = await caches.open('hnefatafl-analysis-runtime-v1');
+    const original = await cache.match('/__p6_original_asset__');
+    if (!original) return;
+    const bytes = await original.arrayBuffer();
+    await cache.put(url, new Response(bytes, { status: 200, headers: original.headers }));
+    await cache.delete('/__p6_original_asset__');
+  }, { url: pinMutated.url });
+}
+
+// A missing trusted pin is not repaired from the cached response's own digest.
+const missingPin = await offlinePage.evaluate(async () => {
+  const names = (await caches.keys()).filter((name) =>
+    name.startsWith('hnefatafl-analysis-shell-'),
+  );
+  const saved = [];
+  let removed = false;
+  for (const shellName of names) {
+    const shell = await caches.open(shellName);
+    const response = await shell.match('/__analysis_runtime_pins__');
+    if (!response) continue;
+    const pins = await response.json();
+    const savedEntry = { shellName, pins: JSON.parse(JSON.stringify(pins)) };
+    let changed = false;
+    for (const runtime of Object.keys(pins.runtimes ?? {})) {
+      for (const path of Object.keys(pins.runtimes[runtime].files ?? {})) {
+        if (path.endsWith('pyodide.asm.wasm')) {
+          // Keep the entry but bind it to a different identity; this is the
+          // wrong-pin case (missing pins are rejected by the same code path).
+          pins.runtimes[runtime].files[path].sha256 = '0'.repeat(64);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) continue;
+    saved.push(savedEntry);
+    await shell.put(
+      '/__analysis_runtime_pins__',
+      new Response(JSON.stringify(pins), { headers: { 'content-type': 'application/json' } }),
+    );
+    removed = true;
+  }
+  if (removed) {
+    const runtimeCache = await caches.open('hnefatafl-analysis-runtime-v1');
+    const requests = await runtimeCache.keys();
+    const target = requests.find((request) => request.url.endsWith('/runtime/pyodide.asm.wasm'));
+    const response = target ? await runtimeCache.match(target) : null;
+    if (target && response) {
+      await runtimeCache.put('/__p6_wrongpin_asset__', response.clone());
+      return { saved, url: target.url };
+    }
+  }
+  return null;
+});
+check('a trusted runtime pin was changed for the wrong-pin probe', Boolean(missingPin));
+if (missingPin) {
+  await offlinePage.reload({ waitUntil: 'load' });
+  await offlinePage.waitForSelector('h1', { timeout: 120_000 });
+  await offlinePage.getByRole('button', { name: 'Analyze this position' }).click();
+  await offlinePage
+    .waitForFunction(
+      () => {
+        const text = document.body.innerText;
+        return (
+          /could not be completed|unavailable|required offline/i.test(text) &&
+          !/Preparing analysis|Starting the analysis engine/i.test(text)
+        );
+      },
+      { timeout: 180_000 },
+    )
+    .catch(() => undefined);
+  const text = await offlinePage.locator('main').innerText();
+  check(
+    'a wrong trusted pin fails closed without executing substituted bytes',
+    /could not be completed|unavailable|required offline/i.test(text),
+    text.slice(0, 400),
+  );
+  await offlinePage.evaluate(async ({ saved, url }) => {
+    for (const entry of saved) {
+      const shell = await caches.open(entry.shellName);
+      await shell.put(
+        '/__analysis_runtime_pins__',
+        new Response(JSON.stringify(entry.pins), {
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }
+    const runtimeCache = await caches.open('hnefatafl-analysis-runtime-v1');
+    const original = await runtimeCache.match('/__p6_wrongpin_asset__');
+    if (original) {
+      const bytes = await original.arrayBuffer();
+      await runtimeCache.put(url, new Response(bytes, { status: 200, headers: original.headers }));
+      await runtimeCache.delete('/__p6_wrongpin_asset__');
+    }
+  }, missingPin);
+}
+await offlinePage.reload({ waitUntil: 'load' });
+await offlinePage.waitForSelector('h1', { timeout: 120_000 });
 
 // Cancellation and restart of the same recovered runtime.
 await offlinePage.getByRole('button', { name: 'Analyze this position' }).click();

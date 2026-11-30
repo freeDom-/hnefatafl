@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "kind": "phase6-u01-u10-production-resilience",
+  "recorded_at": "2026-11-30T18:00:00Z",
+  "probe_revision": "08487e6e4bb48b0d3b098a1195721cb79f3f7da5",
+  "probe_worktree_dirty": true,
+  "build": {
+    "fingerprint": "5f82e4dd96a1d4c61c893749bfb60a65a4c470be95f2814e07338cce04123d22",
+    "javascript_raw_bytes": 599943,
+    "javascript_gzip_bytes": 191043,
+    "css_raw_bytes": 115551,
+    "css_gzip_bytes": 24114,
+    "javascript_raw_budget": 600000,
+    "javascript_gzip_budget": 200000,
+    "note": "budgets unchanged; 57 raw bytes remain"
+  },
+  "environment": {
+    "host": "shared 4-core Proxmox LXC under variable unrelated load; probes run in a high-priority systemd scope",
+    "chromium": "156.0.8078.4",
+    "backend": "FastAPI browser_only on 127.0.0.1:8811",
+    "data_root": "/tmp/p6-verify-data",
+    "runtime_id": "6a47df4522aa6003",
+    "runtime_bytes": 48106704,
+    "model": "structural smoke model 79b3fbaa\u2026 (not competitive)",
+    "timeouts_unchanged": true
+  },
+  "runs": {
+    "brandubh": {
+      "checks": 26,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 3939,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2172,
+        "storageQuotaBytes": 10752588150,
+        "storageUsageBytes": 15169910,
+        "coldRestartAnalysisMs": 2828
+      },
+      "build": {
+        "schema": 1,
+        "revision": "08487e6e4bb48b0d3b098a1195721cb79f3f7da5",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "5f82e4dd96a1d4c61c893749bfb60a65a4c470be95f2814e07338cce04123d22",
+        "builtAt": "2026-11-30T16:43:56.872Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "tablut": {
+      "checks": 26,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 5535,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2647,
+        "storageQuotaBytes": 10752588533,
+        "storageUsageBytes": 15170293,
+        "coldRestartAnalysisMs": 4363
+      },
+      "build": {
+        "schema": 1,
+        "revision": "08487e6e4bb48b0d3b098a1195721cb79f3f7da5",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "5f82e4dd96a1d4c61c893749bfb60a65a4c470be95f2814e07338cce04123d22",
+        "builtAt": "2026-11-30T16:43:56.872Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "copenhagen": {
+      "checks": 26,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 8150,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 3263,
+        "storageQuotaBytes": 10752589036,
+        "storageUsageBytes": 15170796,
+        "coldRestartAnalysisMs": 4343
+      },
+      "build": {
+        "schema": 1,
+        "revision": "08487e6e4bb48b0d3b098a1195721cb79f3f7da5",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "5f82e4dd96a1d4c61c893749bfb60a65a4c470be95f2814e07338cce04123d22",
+        "builtAt": "2026-11-30T16:43:56.872Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "neural": {
+      "checks": 27,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 6460,
+        "runtimeCacheBytes": 48106704,
+        "contextBytes": 2305,
+        "storageQuotaBytes": 10786797744,
+        "storageUsageBytes": 49379504,
+        "coldRestartAnalysisMs": 5342
+      },
+      "build": {
+        "schema": 1,
+        "revision": "08487e6e4bb48b0d3b098a1195721cb79f3f7da5",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "5f82e4dd96a1d4c61c893749bfb60a65a4c470be95f2814e07338cce04123d22",
+        "builtAt": "2026-11-30T16:43:56.872Z"
+      },
+      "browser": "156.0.8078.4"
+    }
+  },
+  "u_probes": {
+    "retirement_pending": {
+      "checks": 11,
+      "failed": [
+        "offline recovery blocks equivalent local work while a server receipt is outstanding"
+      ],
+      "result": "seeded receipt was not reproduced after restart; not claimed. Shared-boundary unit regression covers the block."
+    }
+  },
+  "guarantees_shown": [
+    "cold offline Jarl on Brandubh/Tablut/Copenhagen after complete browser restart at a different cursor",
+    "cold offline neural MCTS with the exact authorized smoke model",
+    "wrong trusted manifest pin fails closed; self-consistent cached substitution is rejected",
+    "different replay route, public spectator route and other account do not restore the prepared context",
+    "cross-tab revocation closes the visible recovery surface",
+    "cancellation/restart and missing runtime resource failure",
+    "reconnection to normal auth and zero added server computation",
+    "14,149,439-byte classical runtime cache; 48,106,704-byte neural cache"
+  ],
+  "open_gates": [
+    "service-worker update/rollback with multiple older tabs",
+    "live expiry during preparation/search and live server revocation followed by offline restart in this probe set",
+    "storage quota exhaustion/browser eviction",
+    "concurrent production retirement reservation/settlement",
+    "sustained-memory Phase 6 lifecycle profiling",
+    "UI screenshot refresh for all themes/scales"
+  ]
+}

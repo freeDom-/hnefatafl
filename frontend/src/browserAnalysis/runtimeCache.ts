@@ -21,6 +21,7 @@ import { sha256Hex, type DigestFn } from './storage';
 
 export const ANALYSIS_RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 export const ANALYSIS_RUNTIME_PREFIX = '/browser-analysis/runtime/';
+export const ANALYSIS_RUNTIME_TOTAL_BYTES = 64 * 1024 * 1024;
 
 export interface CacheStorageLike {
   open(name: string): Promise<CacheLike>;
@@ -167,25 +168,39 @@ export class RuntimeAssetCache {
    * Drop entries for runtime identities other than the active one, keeping a
    * bounded number of compatible versions. The active identity is never evicted.
    */
-  async retainIdentities(activeRuntimeId: string, keep = 1): Promise<number> {
+  async retainIdentities(
+    activeRuntimeId: string,
+    keep = 2,
+    maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
+  ): Promise<number> {
     const cache = await this.bucket(false);
     if (!cache) return 0;
     try {
       const requests = await cache.keys();
-      const identities = new Map<string, string[]>();
+      const identities = new Map<string, { urls: string[]; bytes: number }>();
       for (const request of requests) {
         const match = /\/browser-analysis\/runtime\/([0-9a-f]{16})\//.exec(request.url);
         if (!match) continue;
-        const list = identities.get(match[1]) ?? [];
-        list.push(request.url);
-        identities.set(match[1], list);
+        const response = await cache.match(request.url);
+        const bytes = Number(response?.headers.get('content-length') ?? 0);
+        const entry = identities.get(match[1]) ?? { urls: [], bytes: 0 };
+        entry.urls.push(request.url);
+        entry.bytes += bytes;
+        identities.set(match[1], entry);
       }
-      const retired = [...identities.keys()]
-        .filter((identity) => identity !== activeRuntimeId)
-        .slice(Math.max(0, keep - 1));
+      const retained = new Set<string>([activeRuntimeId]);
+      let total = identities.get(activeRuntimeId)?.bytes ?? 0;
+      for (const [identity, entry] of identities) {
+        if (retained.has(identity)) continue;
+        if (retained.size >= keep) break;
+        if (total + entry.bytes > maxBytes) continue;
+        retained.add(identity);
+        total += entry.bytes;
+      }
       let removed = 0;
-      for (const identity of retired) {
-        for (const url of identities.get(identity) ?? []) {
+      for (const [identity, entry] of identities) {
+        if (retained.has(identity)) continue;
+        for (const url of entry.urls) {
           if (await cache.delete(url).catch(() => false)) removed += 1;
         }
       }

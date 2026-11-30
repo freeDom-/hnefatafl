@@ -22,6 +22,17 @@ export const GRANT_PAYLOAD_SCHEMA = 2;
 const CLOCK_TOLERANCE_MS = 5 * 60_000;
 const SIGNATURE_BYTES = 64;
 
+/** The authenticated grant response could not be trusted or matched locally. */
+export class OfflineGrantVerificationError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string = 'offline-grant-integrity',
+  ) {
+    super(message);
+    this.name = 'OfflineGrantVerificationError';
+  }
+}
+
 export interface GrantAdvisorIdentity {
   profile_id: string | null;
   requested_config: Record<string, unknown> | null;
@@ -163,10 +174,14 @@ export class OfflineClock {
     }
   }
 
-  /** Returns false after a backward jump large enough to make expiry unreliable. */
+  /**
+   * Returns false on any detectable backward movement. A user-controlled clock
+   * must not be able to extend the effective authorization deadline, even by
+   * less than the old tolerance; expiry is re-established online instead.
+   */
   observe(now = Date.now()): boolean {
     const maximum = this.read();
-    if (maximum && now < maximum - CLOCK_TOLERANCE_MS) return false;
+    if (maximum && now < maximum) return false;
     try {
       if (now > maximum) this.storage?.setItem(GRANT_CLOCK_KEY, String(now));
     } catch {
@@ -419,24 +434,31 @@ export async function requestOfflineGrant(
   const envelope = record(response?.grant);
   const payload = record(envelope?.payload);
   const keys = pinnedKeys(response?.keys);
+  if (!response || response.schema !== 2) {
+    throw new OfflineGrantVerificationError('Offline authorization response is malformed');
+  }
+  if (!envelope || envelope.v !== GRANT_ENVELOPE_SCHEMA || !payload) {
+    throw new OfflineGrantVerificationError('Offline authorization is malformed');
+  }
+  if (typeof envelope.sig !== 'string' || keys.length === 0) {
+    throw new OfflineGrantVerificationError('Offline authorization has no verifiable signature');
+  }
   if (
-    !response ||
-    response.schema !== 2 ||
-    !envelope ||
-    envelope.v !== GRANT_ENVELOPE_SCHEMA ||
-    !payload ||
     typeof payload.context_sha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(payload.context_sha256) ||
     typeof payload.account_id !== 'string' ||
     typeof payload.issued_at !== 'number' ||
     typeof payload.expires_at !== 'number' ||
-    typeof envelope.sig !== 'string' ||
-    keys.length === 0 ||
     typeof payload.key_id !== 'string' ||
-    !keys.some((key) => key.keyId === payload.key_id) ||
-    !clock.observe()
+    !keys.some((key) => key.keyId === payload.key_id)
   ) {
-    return null;
+    throw new OfflineGrantVerificationError('Offline authorization is incomplete');
+  }
+  if (!clock.observe()) {
+    throw new OfflineGrantVerificationError(
+      'The system clock moved backwards; reconnect to revalidate offline authorization',
+      'offline-grant-clock-invalid',
+    );
   }
   if (
     payload.account_id !== request.account ||
@@ -449,13 +471,18 @@ export async function requestOfflineGrant(
         record(payload.model)?.artifact_sha256 !== request.model.onnxSha256
       : payload.model !== null)
   ) {
-    return null;
+    throw new OfflineGrantVerificationError(
+      'Offline authorization does not match this request',
+      'offline-grant-binding-mismatch',
+    );
   }
   // Verify the signature before pinning the keys or persisting the grant. A
   // response that merely looks well-formed is not offline authorization.
   const key = keys.find((candidate) => candidate.keyId === payload.key_id)!;
-  if (!(await signatureValid(payload, envelope.sig, key))) return null;
-  await persistence.saveGrantKeys(keys);
+  if (!(await signatureValid(payload, envelope.sig, key))) {
+    throw new OfflineGrantVerificationError('Offline authorization is not authentic');
+  }
+  await persistence.saveGrantKeys(keys, { expectedEpoch: epoch, account: request.account });
   const stored: Omit<PersistedGrant, 'savedAt' | 'epoch'> = {
     key: grantKey(
       request.account,

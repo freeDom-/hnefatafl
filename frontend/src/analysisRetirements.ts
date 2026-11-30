@@ -60,12 +60,77 @@ function storageKey(key: string): string {
   return `${STORAGE_PREFIX}${encodeURIComponent(key)}`;
 }
 
-function keyFromStorage(name: string): string | null {
+function settledKey(key: string): string {
+  return `${storageKey(key)}:settled`;
+}
+
+function keyFromStorage(name: string, { settled = false } = {}): string | null {
   if (!name.startsWith(STORAGE_PREFIX)) return null;
+  const suffix = ':settled';
+  if (settled !== name.endsWith(suffix)) return null;
+  const body = settled ? name.slice(0, -suffix.length) : name;
   try {
-    return decodeURIComponent(name.slice(STORAGE_PREFIX.length));
+    return decodeURIComponent(body.slice(STORAGE_PREFIX.length));
   } catch {
     return null;
+  }
+}
+
+/** Serialize ownership transitions across tabs when the browser supports it. */
+async function withRetirementLock<T>(task: () => Promise<T> | T): Promise<T> {
+  const locks = (navigator as { locks?: { request?: unknown } } | undefined)?.locks as
+    | {
+        request: <R>(name: string, callback: () => Promise<R> | R) => Promise<R>;
+      }
+    | undefined;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request('hnefatafl-analysis-retirements-v2', task);
+  }
+  return task();
+}
+
+function persistedRecords(): RetirementRecord[] {
+  const target = retirementStorage();
+  if (!target) return [];
+  const result: RetirementRecord[] = [];
+  try {
+    for (let index = 0; index < target.length; index += 1) {
+      const name = target.key(index);
+      if (!name) continue;
+      const key = keyFromStorage(name);
+      if (key === null) continue;
+      const record = readPersisted(key);
+      if (record) result.push(record);
+    }
+  } catch {
+    return result;
+  }
+  return result;
+}
+
+function writeSettlement(key: string, receipt: string): void {
+  const target = retirementStorage();
+  if (!target) return;
+  try {
+    target.setItem(
+      settledKey(key),
+      JSON.stringify({ schema: STORAGE_SCHEMA, receipt, settledAt: Date.now() }),
+    );
+  } catch {
+    // The record deletion itself still conveys settlement to this tab.
+  }
+}
+
+function settlementMatches(key: string, receipt: string): boolean {
+  const target = retirementStorage();
+  if (!target) return false;
+  try {
+    const encoded = target.getItem(settledKey(key));
+    if (!encoded) return false;
+    const value = JSON.parse(encoded) as { receipt?: unknown } | null;
+    return value?.receipt === receipt;
+  } catch {
+    return false;
   }
 }
 
@@ -176,11 +241,14 @@ export function restorePersistedRetirements(): number {
 
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    const key = event.key ? keyFromStorage(event.key) : null;
+    if (!event.key) return;
+    const key = keyFromStorage(event.key);
     if (key === null) return;
     if (event.newValue === null) {
-      // Another tab settled this exact record; drop only the same identity.
-      records.delete(key);
+      // A deletion is not by itself proof of retirement. Remove only when the
+      // durable tombstone names the exact receipt this tab holds.
+      const existing = records.get(key);
+      if (existing && settlementMatches(key, existing.receipt)) records.delete(key);
       return;
     }
     try {
@@ -274,37 +342,47 @@ export function retirementFor(key: string): RetirementRecord | undefined {
  * `requireDurable` makes a storage failure or a conflicting writer fail the
  * reservation instead of silently relying on restart-unsafe in-memory state.
  */
-export function addRetirement(
+export async function addRetirement(
   key: string,
   record: RetirementRecord,
   options: { requireDurable?: boolean } = {},
-): boolean {
-  const existing = records.get(key);
-  if (existing) return existing.receipt === record.receipt;
-  const persisted = readPersisted(key);
-  if (persisted && persisted.receipt !== record.receipt) return false;
-  if (records.size >= MAX_GLOBAL_RETIREMENTS) return false;
-  let owned = 0;
-  for (const item of records.values()) {
-    if (item.account === record.account) owned += 1;
-  }
-  if (owned >= MAX_RETIREMENTS) return false;
-  if (options.requireDurable) {
-    if (!persistRecord(key, record)) return false;
-  } else {
-    persistRecord(key, record);
-  }
-  records.set(key, record);
-  return true;
+): Promise<boolean> {
+  return withRetirementLock(() => {
+    const existing = records.get(key);
+    if (existing) return existing.receipt === record.receipt;
+    const persisted = readPersisted(key);
+    if (persisted && persisted.receipt !== record.receipt) return false;
+    // Capacity is decided from durable ownership, not only this tab's cache, so
+    // concurrent tabs cannot jointly exceed the bounds.
+    const shared = persistedRecords();
+    if (shared.length >= MAX_GLOBAL_RETIREMENTS) return false;
+    let owned = 0;
+    for (const item of shared) if (item.account === record.account) owned += 1;
+    if (owned >= MAX_RETIREMENTS) return false;
+    if (options.requireDurable) {
+      if (!persistRecord(key, record)) return false;
+    } else {
+      persistRecord(key, record);
+    }
+    records.set(key, record);
+    return true;
+  });
 }
 
 /** Remove only the exact receipt that explicit evidence retired. */
-export function settleRetirement(key: string, receipt: string): boolean {
-  const existing = records.get(key);
-  if (!existing || existing.receipt !== receipt) return false;
-  records.delete(key);
-  deletePersisted(key, receipt);
-  return true;
+export async function settleRetirement(key: string, receipt: string): Promise<boolean> {
+  return withRetirementLock(() => {
+    const persisted = readPersisted(key);
+    if (persisted && persisted.receipt !== receipt) return false;
+    const existing = records.get(key);
+    if (!persisted && (!existing || existing.receipt !== receipt)) return false;
+    // Write the durable tombstone before removing the record so a delayed
+    // deletion event can be matched to this exact receipt.
+    writeSettlement(key, receipt);
+    records.delete(key);
+    deletePersisted(key, receipt);
+    return true;
+  });
 }
 
 export function retirementCount(): number {
@@ -320,7 +398,12 @@ export function __resetRetirements(): void {
     const names: string[] = [];
     for (let index = 0; index < target.length; index += 1) {
       const name = target.key(index);
-      if (name && keyFromStorage(name) !== null) names.push(name);
+      if (
+        name &&
+        (keyFromStorage(name) !== null || keyFromStorage(name, { settled: true }) !== null)
+      ) {
+        names.push(name);
+      }
     }
     for (const name of names) target.removeItem(name);
   } catch {
@@ -414,7 +497,7 @@ async function runReconciliation(account: string, signal: AbortSignal): Promise<
     try {
       const raw = await api<unknown>(receiptPath(record.receipt), undefined, undefined, signal);
       if (!signal.aborted && receiptOutcome(raw, record) === 'terminal') {
-        if (settleRetirement(key, record.receipt)) removed += 1;
+        if (await settleRetirement(key, record.receipt)) removed += 1;
       }
     } catch {
       // Another record may still have readable evidence within this pass.
@@ -511,7 +594,7 @@ async function createReceipt(
     // This response describes the shared registry. Only consider receipts
     // known before the request, so a late response cannot clear a newer epoch.
     if (old.epoch !== created.epoch || old.sequence <= created.reconciled_before_sequence) {
-      settleRetirement(key, old.receipt);
+      await settleRetirement(key, old.receipt);
     }
   }
   const record: RetirementRecord = {
@@ -529,7 +612,7 @@ async function createReceipt(
     ply: created.ply,
     turn: created.side_to_move,
   };
-  return addRetirement(request.key, record, { requireDurable: true }) ? record : null;
+  return (await addRetirement(request.key, record, { requireDurable: true })) ? record : null;
 }
 
 type ResultStatus =
@@ -711,7 +794,7 @@ export async function runServerFallback(
         hooks.onStage('searching'),
       );
       if (signal.aborted) return null;
-      if (result?.retired) settleRetirement(request.key, record.receipt);
+      if (result?.retired) await settleRetirement(request.key, record.receipt);
       return result;
     };
     let record = retirementFor(request.key);
@@ -790,7 +873,7 @@ export async function resumeServerFallback(
   return withDeadline(AbortSignal.any([session.signal, signal]), 30_000, async (owned) => {
     const result = await observeResult(record, owned, retryWait(owned), false);
     if (!result || owned.aborted) return serverFailure(true);
-    settleRetirement(key, record.receipt);
+    await settleRetirement(key, record.receipt);
     if (result.status === 'unknown' || result.status === 'expired') return { kind: 'retired' };
     return observedOutcome(result, owned);
   });

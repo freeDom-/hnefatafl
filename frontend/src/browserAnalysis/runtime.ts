@@ -682,6 +682,7 @@ export class BrowserAnalysisRuntime {
 
   private async loadAvailability(op: Operation): Promise<Availability> {
     const sequence = ++this.availabilitySequence;
+    const observedAt = Date.now();
     const payload = await this.fetchJson(
       op,
       '/api/browser-analysis/availability',
@@ -696,8 +697,10 @@ export class BrowserAnalysisRuntime {
     if (sequence > this.availabilityApplied) {
       this.applyAvailability(availability);
       this.availabilityApplied = sequence;
+      // Only the latest applied observation is persisted; a delayed older
+      // response cannot overwrite newer policy/runtime state.
+      void this.persistence.saveAvailability(availability, observedAt).catch(() => undefined);
     }
-    void this.persistence.saveAvailability(availability).catch(() => undefined);
     return availability;
   }
 
@@ -789,6 +792,10 @@ export class BrowserAnalysisRuntime {
       return models;
     }
     const op = this.begin(this.runtimeId, options.signal);
+    const catalogEpoch =
+      options.account && typeof this.persistence.accountEpoch === 'function'
+        ? await this.persistence.accountEpoch(options.account)
+        : undefined;
     try {
       const payload = await this.fetchJson(op, '/api/browser-analysis/models', (raw) => {
         if (!isRecord(raw) || raw.schema !== 1 || !Array.isArray(raw.models)) {
@@ -806,7 +813,9 @@ export class BrowserAnalysisRuntime {
         // Persist the validated server wire records so offline loading can run
         // the same fail-closed manifest validation instead of trusting a
         // client-shaped object.
-        void this.persistence.saveModelCatalog(options.account, payload.models as unknown[]);
+        void this.persistence.saveModelCatalog(options.account, payload.models as unknown[], {
+          expectedEpoch: catalogEpoch,
+        });
       }
       return models;
     } finally {
@@ -1015,6 +1024,38 @@ export class BrowserAnalysisRuntime {
     if (!manifest) throw new BrowserAnalysisError('runtime-missing', 'Runtime manifest is missing');
     const groupKey = `${manifest.runtimeId}:${group}`;
     if (this.verifiedGroups.has(groupKey)) return;
+    if (
+      this.offlineRuntime &&
+      typeof this.persistence.loadRuntimeReadiness === 'function' &&
+      !(await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group))
+    ) {
+      throw new BrowserAnalysisError(
+        'runtime-missing',
+        'The offline runtime resource set was not confirmed complete',
+        false,
+      );
+    }
+    // Publish the trusted manifest identity before any runtime fetch. The
+    // delivery worker requires the pin even for an online network transfer, so
+    // verification cannot race the download it is about to verify.
+    if (!this.offlineRuntime) {
+      const pinned = await pinRuntimeAssets(
+        manifest.runtimeId,
+        manifest.files.map((file) => ({
+          path: file.path,
+          sha256: file.sha256,
+          bytes: file.bytes,
+        })),
+      );
+      this.assertOwned(op, 'Runtime pin publication was superseded');
+      if (!pinned) {
+        throw new BrowserAnalysisError(
+          'runtime-integrity',
+          'Verified runtime manifest pins could not be published to the delivery worker',
+        );
+      }
+    }
+    let complete = true;
     const files = manifest.files.filter((file) =>
       group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
     );
@@ -1036,19 +1077,27 @@ export class BrowserAnalysisRuntime {
       const result = await this.downloads.download(spec, { signal: op.controller.signal });
       this.assertOwned(op, 'Runtime download was superseded');
       // Retain only bytes that the download manager already size/digest-verified.
-      await this.runtimeCache.putVerified(url, result.bytes, file);
+      if (!(await this.runtimeCache.putVerified(url, result.bytes, file))) complete = false;
     }
     this.assertOwned(op, 'Runtime download was superseded');
     // Bind delivery to the exact bytes that just passed verification and keep
     // only bounded compatible runtime identities.
-    pinRuntimeAssets(
-      manifest.runtimeId,
-      files.map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes })),
-    );
     if (typeof this.runtimeCache.retainIdentities === 'function') {
-      await this.runtimeCache.retainIdentities(manifest.runtimeId, 1);
+      await this.runtimeCache.retainIdentities(manifest.runtimeId, 2);
     }
     this.assertOwned(op, 'Runtime retention was superseded');
+    if (!complete) {
+      if (this.offlineRuntime) throw missingOfflineAsset(files[0]);
+      // Online analysis continues with the verified transfer, but this resource
+      // set is not persisted and therefore not ready offline. The in-process
+      // verification still completes so repeated searches do not refetch it.
+      this.verifiedGroups.add(groupKey);
+      return;
+    }
+    if (typeof this.persistence.saveRuntimeReadiness === 'function') {
+      await this.persistence.saveRuntimeReadiness(manifest.runtimeId, group, files.length, true);
+      this.assertOwned(op, 'Runtime readiness publication was superseded');
+    }
     this.verifiedGroups.add(groupKey);
   }
 
@@ -1660,14 +1709,20 @@ export class BrowserAnalysisRuntime {
    * server-verifiable proof of permission. Model identity is still checked by
    * the normal session/manifest contract on every offline search.
    */
-  noteOnlineAuthorization(accountId: string, seconds: number): void {
+  noteOnlineAuthorization(accountId: string, seconds: number, deadline?: number): void {
     if (this.disposed || typeof accountId !== 'string' || accountId.length === 0) return;
     if (!Number.isFinite(seconds) || seconds <= 0) return;
     const bounded = Math.min(seconds * 1000, LIMITS.maxOfflineAuthorizationMs);
+    // The original genuine authorization time owns the deadline. A later grant
+    // issuance or recovery-asset warming must not start a fresh relative window.
+    const untilWall =
+      typeof deadline === 'number' && Number.isFinite(deadline) && deadline > 0
+        ? Math.min(deadline, wallNow() + bounded)
+        : wallNow() + bounded;
     this.offlineLease = {
       accountId,
-      untilWall: wallNow() + bounded,
-      untilMonotonic: now() + bounded,
+      untilWall,
+      untilMonotonic: monotonicDeadline(untilWall),
       runtimeId: this.runtimeId ?? '',
     };
   }

@@ -24,6 +24,8 @@ import {
   setAnalysisPolicy,
   type LocalAnalysisInput,
 } from './integration';
+import { __resetRetirements, addRetirement, retirementKey } from '../analysisRetirements';
+import { AnalysisPersistence } from './persistence';
 
 const state = {
   ruleset: 'brandubh',
@@ -405,6 +407,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  __resetRetirements();
   await disposeLocalAnalysis();
   delete (navigator as { gpu?: unknown }).gpu;
   vi.unstubAllGlobals();
@@ -412,6 +415,60 @@ afterEach(async () => {
 });
 
 describe('transparent local analysis integration', () => {
+  it('does not swallow an explicit grant denial as optional offline readiness', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(0);
+    vi.spyOn(AnalysisPersistence.prototype, 'saveGrantKeys').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'saveGrant').mockResolvedValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('offline-grant')) {
+          return new Response(JSON.stringify({ detail: 'denied', code: 'analysis_unauthorized' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return contextFetch()(url);
+      }),
+    );
+    const failure = await runLocalAnalysis(input()).catch((error) => error);
+    expect(failure.category).toBe('unauthorized');
+    expect(failure.fallbackEligible).toBe(false);
+    expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
+  it('does not start equivalent local work while an equivalent receipt may still be active', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    const current = game();
+    await addRetirement(
+      retirementKey('account-1', '/games', current.id, current.version, current.cursor, 2),
+      {
+        receipt: 'pending-receipt',
+        epoch: 'epoch-1',
+        createdAt: Date.now(),
+        sequence: 3,
+        account: 'account-1',
+        gameId: current.id,
+        basePath: '/games',
+        version: current.version,
+        cursor: current.cursor,
+        revision: 2,
+        positionKey: 'a'.repeat(64),
+        ply: current.cursor,
+        turn: current.turn,
+      },
+      { requireDurable: true },
+    );
+    const failure = await runLocalAnalysis(input()).catch((error) => error);
+    expect(failure.category).toBe('retirement-pending');
+    expect(failure.fallbackEligible).toBe(false);
+    expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
   it('executes Jarl locally and adapts the advisory result without a model', async () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);

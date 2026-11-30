@@ -87,17 +87,22 @@ Guarantees against ordinary application misuse:
 - Browser restart, cache verification, reading a context/model, completing a
   search or repeated offline use never renews the authorization window.
 - Logout, account changes and known server denials clear that account's persisted
-  grants and contexts even when no runtime exists in the tab; cross-tab
-  invalidation is ordered by a persisted authorization epoch so a delayed
-  obsolete write cannot resurrect authorization.
+  grants and contexts even when no runtime exists in the tab. Cross-tab
+  invalidation is ordered by a persisted authorization epoch and is idempotent:
+  consuming another tab's committed event does not advance the epoch or
+  rebroadcast, and a delayed obsolete write cannot resurrect authorization.
+  Known grant denials are security boundaries, not optional readiness failures.
 - Expired, tampered-structure, forged-signature, wrong-account, wrong-context,
   wrong-runtime, wrong-advisor-settings or wrong-model grants fail closed. A
   detected backward clock jump requires online revalidation.
 - The service worker never caches `/api/` responses, credentials, CSRF tokens or
   gameplay mutations. It serves only allowlisted runtime URLs with correct MIME
-  types, re-hashes delivered bytes against the admitted digest, and re-attaches
-  the original CSP and security headers to an offline application-shell response.
-  A shell without a captured policy is not served.
+  types and requires the trusted manifest pin inventory for cached and network
+  delivery; missing/wrong pins and self-consistent substituted bytes fail closed.
+  Readiness is confirmed only after every mandatory resource was stored/pinned.
+  Registration/caches are bound to the application build, only its own controller
+  is accepted, updates wait for older tabs, and an offline shell is served only
+  with the original CSP/security headers.
 - Runtime resources are retained in a bounded Cache Storage identity set; model
   bytes, contexts and grants are separately bounded. Storage pressure degrades to
   online analysis rather than silently claiming offline readiness.

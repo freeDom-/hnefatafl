@@ -38,7 +38,7 @@ function persistedKeys(): string[] {
   const keys: string[] = [];
   for (let index = 0; index < localStorage.length; index += 1) {
     const key = localStorage.key(index);
-    if (key?.startsWith(PREFIX)) keys.push(key);
+    if (key?.startsWith(PREFIX) && !key.endsWith(':settled')) keys.push(key);
   }
   return keys;
 }
@@ -47,28 +47,32 @@ beforeEach(() => setCSRF('session-1', 'account-1'));
 afterEach(() => {
   setCSRF('');
   __resetRetirements();
+  delete (navigator as { locks?: unknown }).locks;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe('analysis retirement records', () => {
-  it('are bounded without evicting older potentially active work', () => {
+  it('are bounded without evicting older potentially active work', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
       expect(
-        addRetirement(retirementKey('a', '/games', `g${index}`, 0, 0, 1), record(`r${index}`)),
+        await addRetirement(
+          retirementKey('a', '/games', `g${index}`, 0, 0, 1),
+          record(`r${index}`),
+        ),
       ).toBe(true);
     }
     expect(
-      addRetirement(retirementKey('a', '/games', 'overflow', 0, 0, 1), record('overflow')),
+      await addRetirement(retirementKey('a', '/games', 'overflow', 0, 0, 1), record('overflow')),
     ).toBe(false);
     expect(retirementCount()).toBe(MAX_RETIREMENTS);
     expect(retirementFor(retirementKey('a', '/games', 'g0', 0, 0, 1))?.receipt).toBe('r0');
   });
 
-  it('persists bounded metadata across a simulated browser restart', () => {
+  it('persists bounded metadata across a simulated browser restart', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 2, 3, 4);
     const stored = { ...record('restart-receipt'), cursor: 3, ply: 3, version: 2, revision: 4 };
-    expect(addRetirement(key, stored)).toBe(true);
+    expect(await addRetirement(key, stored)).toBe(true);
     const keys = persistedKeys();
     expect(keys).toHaveLength(1);
     const encoded = localStorage.getItem(keys[0]);
@@ -80,14 +84,14 @@ describe('analysis retirement records', () => {
     expect(restorePersistedRetirements()).toBe(1);
     expect(retirementFor(key)?.receipt).toBe('restart-receipt');
     // Reading a persisted record is not evidence that the server work retired.
-    expect(settleRetirement(key, 'other')).toBe(false);
-    expect(settleRetirement(key, 'restart-receipt')).toBe(true);
+    expect(await settleRetirement(key, 'other')).toBe(false);
+    expect(await settleRetirement(key, 'restart-receipt')).toBe(true);
     expect(persistedKeys()).toHaveLength(0);
   });
 
   it('reconciles a restored retirement only on authoritative receipt evidence', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
-    expect(addRetirement(key, record('restored'))).toBe(true);
+    expect(await addRetirement(key, record('restored'))).toBe(true);
     const keys = persistedKeys();
     const encoded = localStorage.getItem(keys[0])!;
     __resetRetirements();
@@ -126,7 +130,7 @@ describe('analysis retirement records', () => {
     expect(localStorage.getItem('hnefatafl-analysis-retirements-v1')).toBeNull();
   });
 
-  it('drops malformed persisted retirement data without failing analysis', () => {
+  it('drops malformed persisted retirement data without failing analysis', async () => {
     const values = [
       { ...record('valid'), cursor: 0, ply: 0, version: 0, revision: 1 },
       { receipt: 'bad', epoch: '', sequence: 0 },
@@ -147,7 +151,7 @@ describe('analysis retirement records', () => {
     );
   });
 
-  it('keeps persisted records account-scoped', () => {
+  it('keeps persisted records account-scoped', async () => {
     for (const [account, receipt] of [
       ['account-a', 'a'],
       ['account-b', 'b'],
@@ -166,19 +170,19 @@ describe('analysis retirement records', () => {
     expect(retirementFor(retirementKey('account-b', '/games', 'g1', 0, 0, 1))?.receipt).toBe('b');
   });
 
-  it('does not overwrite another tab record with a different receipt', () => {
+  it('does not overwrite another tab record with a different receipt', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
     localStorage.setItem(
       `${PREFIX}${encodeURIComponent(key)}`,
       JSON.stringify({ schema: 2, record: record('other-tab') }),
     );
-    expect(addRetirement(key, record('mine'), { requireDurable: true })).toBe(false);
+    expect(await addRetirement(key, record('mine'), { requireDurable: true })).toBe(false);
     expect(retirementCount()).toBe(0);
     const stored = JSON.parse(localStorage.getItem(`${PREFIX}${encodeURIComponent(key)}`)!);
     expect(stored.record.receipt).toBe('other-tab');
   });
 
-  it('fails safe when durable ownership cannot be persisted', () => {
+  it('fails safe when durable ownership cannot be persisted', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
     const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
     Object.defineProperty(window, 'localStorage', {
@@ -194,39 +198,83 @@ describe('analysis retirement records', () => {
       },
     });
     try {
-      expect(addRetirement(key, record('receipt'), { requireDurable: true })).toBe(false);
+      expect(await addRetirement(key, record('receipt'), { requireDurable: true })).toBe(false);
       expect(retirementCount()).toBe(0);
     } finally {
       if (descriptor) Object.defineProperty(window, 'localStorage', descriptor);
     }
   });
 
-  it('applies another tab settlement only to the exact record', () => {
+  it('applies another tab settlement only to the exact record', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
-    expect(addRetirement(key, record('receipt'))).toBe(true);
+    expect(await addRetirement(key, record('receipt'))).toBe(true);
     const name = `${PREFIX}${encodeURIComponent(key)}`;
     const other = retirementKey('account-1', '/games', 'g2', 0, 0, 1);
-    expect(addRetirement(other, record('other'))).toBe(true);
+    expect(await addRetirement(other, record('other'))).toBe(true);
+    localStorage.setItem(
+      `${name}:settled`,
+      JSON.stringify({ schema: 2, receipt: 'receipt', settledAt: Date.now() }),
+    );
     localStorage.removeItem(name);
     window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
     expect(retirementFor(key)).toBeUndefined();
     expect(retirementFor(other)?.receipt).toBe('other');
   });
 
-  it('removes only the exact receipt with explicit evidence', () => {
+  it('serializes concurrent same-key reservations across tabs', async () => {
+    let held = false;
+    const waiters: Array<() => void> = [];
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async <T>(_name: string, task: () => Promise<T> | T): Promise<T> => {
+          while (held) await new Promise<void>((resolve) => waiters.push(resolve));
+          held = true;
+          try {
+            return await task();
+          } finally {
+            held = false;
+            waiters.splice(0).forEach((resolve) => resolve());
+          }
+        },
+      },
+    });
+    const key = retirementKey('account-1', '/games', 'race', 0, 0, 1);
+    const [first, second] = await Promise.all([
+      addRetirement(key, record('first'), { requireDurable: true }),
+      addRetirement(key, record('second'), { requireDurable: true }),
+    ]);
+    expect([first, second].filter(Boolean)).toHaveLength(1);
+    expect(retirementFor(key)?.receipt).toBe('first');
+  });
+
+  it('does not settle on a stale deletion without a matching tombstone', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    await addRetirement(key, record('current'));
+    const name = `${PREFIX}${encodeURIComponent(key)}`;
+    localStorage.setItem(
+      `${name}:settled`,
+      JSON.stringify({ schema: 2, receipt: 'older-receipt', settledAt: Date.now() }),
+    );
+    localStorage.removeItem(name);
+    window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
+    expect(retirementFor(key)?.receipt).toBe('current');
+  });
+
+  it('removes only the exact receipt with explicit evidence', async () => {
     const key = retirementKey('a', '/games', 'g1', 0, 0, 1);
-    addRetirement(key, record('receipt'));
-    expect(settleRetirement(key, 'other')).toBe(false);
+    await addRetirement(key, record('receipt'));
+    expect(await settleRetirement(key, 'other')).toBe(false);
     expect(retirementCount()).toBe(1);
-    expect(settleRetirement(key, 'receipt')).toBe(true);
+    expect(await settleRetirement(key, 'receipt')).toBe(true);
     expect(retirementCount()).toBe(0);
   });
 
-  it('keeps records independent per account and position identity', () => {
+  it('keeps records independent per account and position identity', async () => {
     const first = retirementKey('a', '/games', 'g1', 0, 0, 1);
     const second = retirementKey('b', '/games', 'g1', 0, 0, 1);
-    expect(addRetirement(first, record('first'))).toBe(true);
-    expect(addRetirement(second, record('second'))).toBe(true);
+    expect(await addRetirement(first, record('first'))).toBe(true);
+    expect(await addRetirement(second, record('second'))).toBe(true);
     expect(retirementFor(first)?.receipt).toBe('first');
     expect(retirementFor(second)?.receipt).toBe('second');
   });
@@ -236,10 +284,10 @@ describe('analysis retirement records', () => {
     const floorKey = retirementKey('account-1', '/games', 'g2', 0, 0, 1);
     const epochKey = retirementKey('account-1', '/games', 'g3', 0, 0, 1);
     const activeKey = retirementKey('account-1', '/games', 'g4', 0, 0, 1);
-    addRetirement(terminalKey, record('terminal'));
-    addRetirement(floorKey, { ...record('floor'), createdAt: 500, sequence: 2 });
-    addRetirement(epochKey, { ...record('epoch'), epoch: 'old-epoch' });
-    addRetirement(activeKey, record('active'));
+    await addRetirement(terminalKey, record('terminal'));
+    await addRetirement(floorKey, { ...record('floor'), createdAt: 500, sequence: 2 });
+    await addRetirement(epochKey, { ...record('epoch'), epoch: 'old-epoch' });
+    await addRetirement(activeKey, record('active'));
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
@@ -274,8 +322,8 @@ describe('analysis retirement records', () => {
   it('does not treat malformed status or another account as terminal evidence', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
     const other = retirementKey('account-2', '/games', 'g2', 0, 0, 1);
-    addRetirement(key, record('receipt'));
-    addRetirement(other, { ...record('foreign'), account: 'account-2' });
+    await addRetirement(key, record('receipt'));
+    await addRetirement(other, { ...record('foreign'), account: 'account-2' });
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -292,17 +340,17 @@ describe('analysis retirement records', () => {
     vi.unstubAllGlobals();
   });
 
-  it('does not let a previous account consume the current account capacity', () => {
+  it('does not let a previous account consume the current account capacity', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
       expect(
-        addRetirement(retirementKey('previous', '/games', `g${index}`, 0, 0, 1), {
+        await addRetirement(retirementKey('previous', '/games', `g${index}`, 0, 0, 1), {
           ...record(`previous-${index}`),
           account: 'previous',
         }),
       ).toBe(true);
     }
     expect(
-      addRetirement(retirementKey('current', '/games', 'new', 0, 0, 1), {
+      await addRetirement(retirementKey('current', '/games', 'new', 0, 0, 1), {
         ...record('current'),
         account: 'current',
       }),
@@ -329,7 +377,7 @@ describe('analysis retirement records', () => {
       }),
     );
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
-      addRetirement(
+      await addRetirement(
         retirementKey('account-1', '/games', `g${index}`, 0, 0, 1),
         record(`r${index}`),
       );
@@ -337,9 +385,9 @@ describe('analysis retirement records', () => {
     expect(retirementCount()).toBe(MAX_RETIREMENTS);
     await reconcileRetirements('account-1');
     expect(retirementCount()).toBe(0);
-    expect(addRetirement(retirementKey('account-1', '/games', 'new', 0, 0, 1), record('new'))).toBe(
-      true,
-    );
+    expect(
+      await addRetirement(retirementKey('account-1', '/games', 'new', 0, 0, 1), record('new')),
+    ).toBe(true);
     vi.unstubAllGlobals();
   });
 });
@@ -672,7 +720,7 @@ describe('reconciliation ownership', () => {
   it.each(['', 'another-session'])(
     'ignores late evidence after session changes to %s',
     async (token) => {
-      addRetirement(key, record('receipt'));
+      await addRetirement(key, record('receipt'));
       let deliver!: (data: Response) => void;
       const fetcher = vi.fn(
         (_url, _options: RequestInit) =>
@@ -691,7 +739,7 @@ describe('reconciliation ownership', () => {
   );
 
   it('coalesces consumers and cancels only the caller who leaves', async () => {
-    addRetirement(key, record('receipt'));
+    await addRetirement(key, record('receipt'));
     let deliver!: (data: Response) => void;
     const fetcher = vi.fn(
       (_url, _options: RequestInit) =>
@@ -714,7 +762,7 @@ describe('reconciliation ownership', () => {
 
   it('reconciles the current account before creating a receipt at its capacity', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
-      addRetirement(
+      await addRetirement(
         retirementKey('account-1', '/games', `old-game-${index}`, 0, 0, 1),
         record(`old-${index}`),
       );
@@ -740,7 +788,7 @@ describe('reconciliation ownership', () => {
     for (let index = 0; index < MAX_GLOBAL_RETIREMENTS; index += 1) {
       const account = `previous-${Math.floor(index / MAX_RETIREMENTS)}`;
       expect(
-        addRetirement(retirementKey(account, '/games', `g${index}`, 0, 0, 1), {
+        await addRetirement(retirementKey(account, '/games', `g${index}`, 0, 0, 1), {
           ...record(`old-${index}`),
           account,
           sequence: index + 1,

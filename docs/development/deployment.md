@@ -62,11 +62,13 @@ storage and never require a new server process, database or external service.
 - Disabling browser analysis (`server_only`/`disabled`) leaves gameplay, replay and
   server analysis unaffected. The application does not register or populate the
   analysis service worker in those modes; a previously installed worker only serves
-  allowlisted runtime assets with verified bytes and correct MIME types plus a
-  security-header-preserving cached shell, never API responses, so it cannot bypass
-  the policy or intercept gameplay mutations. Worker updates wait instead of
-  replacing resources an older tab may still use, and retirement unregisters only
-  this application's own registration.
+  allowlisted runtime assets with manifest-pinned verified bytes and correct MIME
+  types plus a security-header-preserving cached shell, never API responses, so it
+  cannot bypass the policy or intercept gameplay mutations. Registration, shell and
+  pin caches are bound to the content-hashed build; only its own matching controller
+  is accepted. Updates wait instead of replacing resources an older tab may still
+  use, bounded recent shell inventories are retained, and retirement removes only
+  this application's own registration and caches.
 - Runtime identity changes never mix assets. A previous verified snapshot remains
   available for rollback; activation only publishes readiness after all mandatory
   bytes are verified.

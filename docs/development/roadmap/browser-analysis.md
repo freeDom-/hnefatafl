@@ -871,6 +871,42 @@ Phase 3 is not complete.
   | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
+- **U01–U10 resilience corrections:** retirement ownership is enforced at the
+  shared local-execution boundary (offline recovery cannot start overlapping work
+  while an equivalent receipt may be active); invalidation is idempotent and
+  separates originating/committing from consuming another tab's event; known grant
+  denials stop obsolete work and revoke persistent authorization instead of being
+  swallowed as optional readiness; executable delivery requires the trusted
+  manifest pin inventory (missing/wrong pins and self-consistent cached
+  substitutions fail closed); recovery is route/account scoped and closes on expiry
+  or cross-tab revocation; retirement reservation uses serialized Web Locks with
+  durable read-back and tombstone-matched settlement; runtime/shell readiness is
+  confirmed and bounded; service-worker caches are build-bound with waiting
+  updates and own-registration retirement; authorization deadlines keep the
+  original absolute issuance window with strict backward-clock rejection; UI copy
+  uses the existing translator with a deferred German resource.
+  Unit/software regressions cover these; production probes pass for Jarl on all
+  rulesets and neural MCTS including wrong-pin/self-consistent substitution,
+  different-route/account recovery rejection, cross-tab revocation while visible,
+  cancellation and missing-resource failure. The production outstanding-retirement
+  probe did not reproduce the seeded receipt and is not claimed; that path is
+  covered by the shared-boundary unit regression. Service-worker update/rollback
+  with older tabs, live expiry/revocation and quota/eviction remain open.
+- **U01–U10 resolution matrix:**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | U01 retirement in recovery | Shared `runLocalAnalysis` boundary rejects `retirement-pending` when an equivalent receipt exists; no server call offline | integration Vitest; production seeded-receipt probe did not reproduce the seed, so not claimed |
+  | U02 invalidation/denial | Coalesced originating invalidation, apply-without-rebroadcast, ordered epochs; typed grant denial revokes account/game/model and is not fallback-eligible; authorization generation guards async boundaries | sessionInvalidation/integration Vitest; production cross-tab revocation passed |
+  | U03 manifest integrity | SW requires a trusted pin for cached **and** network runtime delivery, rejects missing/wrong pins, merges classical/neural inventories, acknowledged publication barrier, pins published before downloads | runtime/serviceWorker code; production self-consistent substitution and wrong-pin probes fail closed |
+  | U04 recovery scope | Recovery only for non-public account routes and matching game/base path; account cache required; expiry timer and cross-tab invalidation clear visible replay/results | recovery Vitest; production different replay/public route/other account rejected and visible revocation closed the surface |
+  | U05 atomic retirement | Web Locks serialization with durable read-back, shared capacity, exact-receipt settlement and tombstone matching; stale deletion ignored | 41 retirement Vitest including concurrent reservation and stale deletion; production multi-tab retirement not run |
+  | U06 readiness/budgets | Persisted runtime/recovery readiness records; transactional context/grant admission; bounded runtime identities, shell entries and model catalogue; optional storage failure never claims readiness | runtime/cache Vitest; production measured 14.1 MB classical / 48.1 MB neural cache; quota/eviction probe open |
+  | U07 worker lifecycle | Build-hashed registration/caches, owned-controller+build check, waiting updates, bounded shell retention, prepared-recovery requirement, own-registration retirement | source/unit and production registration/control/offline delivery; update/rollback with older tabs remains open |
+  | U08 deadlines/metadata | Absolute authorization deadline retained through grant/warming, monotonic enforcement, strict backward-clock rejection, queued/publication rechecks, ordered availability and epoch-guarded catalogue/key writes | integration/authorization Vitest; suspend/resume and live expiry probe not run |
+  | U09 evidence | Four final production runs on build `5f82e4dd…` (26 checks Jarl per ruleset, 27 neural) plus route/account/pin/revocation checks | evidence index; U01 seeded probe and update/rollback not claimed |
+  | U10 UI/i18n | Deferred German resource through existing translator, existing controls/tokens, expired/revoked/retirement/missing-resource states, keyboard board/buttons | component/UI regressions; screenshot refresh dependent on documentation workflow |
+
 - **Production validation:** probe revision `051e97c` (latest main `95c972e` merged after the probes with an unchanged frontend fingerprint), production build
   fingerprint `71e908bf…` (599,957 raw / 191,031 gzip bytes), served by FastAPI
   with real CSP, staged 48,106,704-byte runtime, published 47,155-byte structural
@@ -1196,6 +1232,7 @@ documented in `spikes/browser_offline/README.md`.
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | Phase 6 U01–U10 resilience correction on PR #135: idempotent invalidation/denial ownership, manifest-pinned executable delivery, route/account-scoped recovery, serialized retirement ownership, readiness/budget confirmation, build-bound worker lifecycle, absolute deadlines and deferred i18n. Soft 9; production Jarl all rulesets and neural probes pass; update/rollback, live expiry, quota/eviction and the U01 seeded production probe remain open. |
 | 2026-11-30 | Phase 6 T01–T11 correction on PR #135 (`a46ab84`): merged `main@5925f0b` preserving PR #132 corrections; corrected the `/api/api/` grant endpoint; replaced HMAC with pinned ECDSA P-256/SHA-256 grants and shared cross-language fixtures; added authenticated public-key delivery and rotation; transactional authorization epochs/cross-tab invalidation; monotonic expiry and online-lifecycle reset; bounded transactional context/grant admission; persisted-context cursor reuse; per-record retirement persistence with durable ownership; MIME/integrity/CSP-preserving runtime delivery; explicit service-worker lifecycle; and a deferred restarted-browser recovery entry. All software checks and bundles pass; production-browser cold offline Jarl (Brandubh/Tablut/Copenhagen) and neural MCTS pass after a complete browser-process restart at a different cursor with zero API responses or added server computation. An earlier attempt under unrelated host contention failed and is preserved. Storage-pressure, concurrent-tab, service-worker update/rollback, live-revocation and sustained-memory gates remain open. |
 | 2026-11-29 | Phase 6 foundation on `feat/browser-analysis-phase6` (base `c04cf0b`): persistent verified Cache Storage runtime assets and manifest, narrow analysis service worker, bounded persistent canonical contexts/model catalogue, server-issued HMAC offline grants, offline session reconstruction from verified model bytes, P06 retirement persistence across restart, and the S01 post-admission timeout classification. Software tests pass; real cold-offline/browser-restart probes and a restarted-browser recovery surface remain open. |
 | 2026-11-19 | Roadmap created; Phase 1A/1B implemented and partially validated (revision 1). |
