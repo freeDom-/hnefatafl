@@ -12,16 +12,16 @@ The entity diagrams use actual table names and show declared/application
 relationships. Cardinality is read left-to-right: `||` = exactly one, `|o` = zero or
 one, `}o` = zero or many. Where one line represents two seat columns (for example
 attacker/defender or first/second account), the declared foreign-key table lists
-each column separately. Because general connections do not enforce foreign keys,
-diagrams describe the implemented schema contract; the application and tests enforce
-the remaining integrity. Logical associations without a declared foreign key are
-listed separately below.
+each column separately. Every application connection enables and verifies SQLite
+foreign-key enforcement, so the declared relationships below are runtime
+constraints. Logical associations without a declared foreign key are listed
+separately below.
 
 ### Domain map
 
 | Domain | Tables | Canonical behaviour |
 | --- | --- | --- |
-| Accounts, sessions and access | `accounts`, `sessions`, `auth_meta`, `login_attempts`, `account_tokens`, `account_mail`, `account_limits`, `game_participants` | [Accounts](../accounts.md), [Security](../security.md) |
+| Accounts, sessions and access | `accounts`, `sessions`, `auth_meta`, `login_attempts`, `account_tokens`, `account_mail`, `account_limits` | [Accounts](../accounts.md), [Security](../security.md) |
 | Local play, players and analysis | `games`, `players`, `game_analysis`, `game_analytics`, `advisor_analysis`, `replay_analysis_completions` | [Game authority](../game-authority.md), [Analysis](../analysis.md) |
 | Progression | `achievement_catalog`, `achievement_awards`, `portrait_catalog`, `account_portraits`, `account_portrait_selection` | [Progression authority](../progression-authority.md) |
 | Online play | `online_matches`, `online_games`, `online_moves`, `online_results`, `online_game_start_ratings`, `online_creation_metrics`, `online_void_audit`, `online_timeout_gate`, `online_gate_audit` | [Online authority](../online-authority.md) |
@@ -126,8 +126,10 @@ erDiagram
 
 Profiles are columns on `accounts` (display name, country/city, birth metadata,
 publication flags and private-field exceptions); there is no separate profile table.
-`account_tokens` and `account_mail` have no declared foreign key to `accounts`; their
-rows are cleaned by account/registration code. `auth_meta` currently holds the
+`account_tokens.account_id` and `account_mail.account_id` reference `accounts.id`
+with `ON DELETE CASCADE`; both are short-lived operational state rather than
+historical records. Registration code still prunes expired and completed rows.
+`auth_meta` currently holds the
 one-time bootstrap marker and is also checked by deployment tooling. `entity_runes`
 is a global sequence of non-recycled presentation runes keyed by an application
 identity such as `player:<id>` or `model:<id>`; it has no foreign keys.
@@ -138,8 +140,6 @@ identity such as `player:<id>` or `model:<id>`; it has no foreign keys.
 erDiagram
   accounts |o--o{ games : "owns account games"
   accounts |o--o{ players : "may own historical players"
-  games ||--o{ game_participants : "declares seats"
-  accounts ||--o{ game_participants : "account seat"
   games ||--o{ game_analysis : "position reports"
   games ||--o| game_analytics : "advisor preferences"
   games ||--o{ advisor_analysis : "revision reports"
@@ -158,11 +158,6 @@ erDiagram
     TEXT name
     TEXT deleted_at
     TEXT owner_account_id FK
-  }
-  game_participants {
-    TEXT game_id PK
-    TEXT side PK
-    TEXT account_id FK
   }
   game_analysis {
     TEXT game_id PK
@@ -192,10 +187,10 @@ initial state, move history, cursor, seed, terminal record and related settings)
 `category` is `account-single-player` or `local` for stored rows; `online` is a
 projection of `online_games`, not a `games` row. `players` is the saved historical
 local-player directory; `players.deleted_at` is a soft-delete marker for legacy
-players. `game_participants` is currently created and declared but has no application
-reader or writer; see [application-managed associations](#application-managed-associations). Personal statistics and
-record projections are derived from these game tables and `player_ratings`; no
-per-account statistics summary table is persisted.
+players. The seat mapping lives only in `games.data`; the former inert
+`game_participants` table was removed in schema 27. Personal statistics and record
+projections are derived from these game tables and `player_ratings`; no per-account
+statistics summary table is persisted.
 
 Analysis reports are position-keyed JSON. `game_analysis` retains the first report for
 a position; `advisor_analysis` adds the advisor revision; `game_analytics` stores
@@ -559,15 +554,15 @@ not inferred by the validator.
 
 | Child column(s) | Parent column(s) | Schema nullability | Application requirement | On delete |
 | --- | --- | --- | --- | --- |
+| `account_mail.account_id` | `accounts.id` | NOT NULL | Required (PK) | CASCADE |
 | `account_portrait_selection.portrait_id` | `portrait_catalog.id` | NOT NULL | Required | NO ACTION |
 | `account_portrait_selection.account_id` | `accounts.id` | NULL | Required (PK) | NO ACTION |
 | `account_portraits.source_achievement_id` | `achievement_catalog.id` | NULL | Optional | NO ACTION |
+| `account_tokens.account_id` | `accounts.id` | NOT NULL | Required (PK) | CASCADE |
 | `account_portraits.portrait_id` | `portrait_catalog.id` | NOT NULL | Required (PK) | NO ACTION |
 | `account_portraits.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
 | `achievement_awards.achievement_id` | `achievement_catalog.id` | NOT NULL | Required (PK) | NO ACTION |
 | `achievement_awards.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
-| `game_participants.account_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
-| `game_participants.game_id` | `games.id` | NOT NULL | Required (PK) | NO ACTION |
 | `games.owner_account_id` | `accounts.id` | NULL | Optional | NO ACTION |
 | `league_achievement_evidence.season_id` | `league_seasons.id` | NOT NULL | Required (PK) | NO ACTION |
 | `league_achievement_evidence.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
@@ -664,10 +659,6 @@ without the other can leave orphaned or misleading data.
 | `games.data` player/model IDs | `players.id`, model registry IDs | JSON references plus resolved display metadata | Historical records may retain names/IDs after a player/model is deleted; no FK. |
 | `entity_runes.entity_key` | polymorphic `player:<id>` / `model:<id>` keys | Presentation identity allocation | Rows are not deleted by the target entity lifecycle. |
 
-`game_participants` is a special case: it has declared foreign keys but is currently
-not read or written by application code. It is an inactive schema entity, not the
-authoritative seat source.
-
 ## Table reference
 
 Columns show the primary key, important foreign keys and the constraints/indexes
@@ -684,20 +675,19 @@ shown.
 | `sessions` | Opaque login sessions; only token/CSRF hashes retained | `token_hash` | `account_id → accounts.id`; index `session_account`; `expires` bounds validity. |
 | `auth_meta` | Small durable authentication metadata | `key` | `bootstrapped` records the one-time initial administrator; no relationships. |
 | `login_attempts` | Rate-limit bucket state | `key` | `started, attempts`; cleaned when older than the login window. |
-| `account_tokens` | One active verification/reset token per account/purpose | `account_id, purpose` | `token_hash` unique; expiry index; `purpose` check; no declared account FK. |
-| `account_mail` | Durable queued verification/reset mail with lease/retry state | `account_id, purpose` | `purpose` check; index `account_mail_due(status,next_attempt)`; no declared account FK. |
+| `account_tokens` | One active verification/reset token per account/purpose | `account_id, purpose` | `account_id → accounts.id ON DELETE CASCADE`; `token_hash` unique; expiry index; `purpose` check. |
+| `account_mail` | Durable queued verification/reset mail with lease/retry state | `account_id, purpose` | `account_id → accounts.id ON DELETE CASCADE`; `purpose` check; index `account_mail_due(status,next_attempt)`. |
 | `account_limits` | Durable registration/mail/hash/request budgets | `key` | Index `account_limit_expiry(started)`; old buckets are pruned by registration code. |
-| `game_participants` | Declared local-game seat mapping | `game_id, side` | `game_id → games.id`; `account_id → accounts.id`; currently no application reader/writer. |
 
 ### Local games, players and analysis
 
 | Table | Purpose | Primary key | Relationships and notable constraints |
 | --- | --- | --- | --- |
-| `games` | Authoritative account/local game record | `id` | `version` optimistic guard; `data` JSON; `owner_account_id → accounts.id` nullable for legacy/admin-only rows; `category` is `account-single-player` or `local` in stored rows; indexes `games_owner` and `games_category_owner(category,owner_account_id,created_at DESC)`. |
+| `games` | Authoritative account/local game record | `id` | `version` optimistic guard; `data` JSON object enforced by `CHECK`; `owner_account_id → accounts.id` nullable for legacy/admin-only rows; `category` is `account-single-player` or `local` enforced by `CHECK`; indexes `games_owner` and `games_category_owner(category,owner_account_id,created_at DESC)`. |
 | `players` | Saved historical local-player directory | `id` | `name`, `created_at`, nullable `deleted_at` soft-delete marker; `owner_account_id → accounts.id`; index `players_owner`. |
-| `game_analysis` | First retained position analysis report | `game_id, position_key` | `data` JSON; no declared game FK; cleanup is application-managed in `discard_games`. |
-| `game_analytics` | Advisor preferences and revision for a game | `game_id` | `data` JSON includes `revision`; no declared game FK. |
-| `advisor_analysis` | Advisor report keyed by game/position/revision | `game_id, position_key, revision` | `data` JSON; `revision` is part of the key. |
+| `game_analysis` | First retained position analysis report | `game_id, position_key` | `data` JSON object enforced by DB trigger; no declared game FK; cleanup is application-managed in `discard_games`. |
+| `game_analytics` | Advisor preferences and revision for a game | `game_id` | `data` JSON object enforced by DB trigger, includes `revision`; no declared game FK. |
+| `advisor_analysis` | Advisor report keyed by game/position/revision | `game_id, position_key, revision` | `data` JSON object enforced by DB trigger; `revision` is part of the key. |
 | `replay_analysis_completions` | Append-only replay-analysis achievement evidence | `account_id, category, game_id` | `account_id → accounts.id`; immutable update/delete triggers. |
 | `entity_runes` | Non-recycled globally unique presentation runes | `entity_key` | `ordinal` unique; `rune` unique; rows are only inserted (no delete path). |
 
@@ -763,17 +753,17 @@ shown.
 | `league_achievement_evidence` | Recorded evidence generation per account/season/ruleset | `account_id, season_id, ruleset` | Account/season FKs; non-negative generation. |
 | `league_achievement_reconciliation` | Durable reconciliation cursor/retry state | `account_id, season_id, ruleset` | Account/season FKs; candidate/progress tier checks; cursor/standing fields; due and season indexes; tier triggers. |
 | `league_settlement_queue` | Durable league settlement outbox | `game_id` | `game_id → league_games.game_id`; season FK; due/attempts/pending; due/season/pending indexes. |
-| `league_audit` | Append-only administrator audit | `sequence` autoincrement | Optional actor/season FKs; immutable update/delete triggers. |
+| `league_audit` | Append-only administrator audit | `sequence` autoincrement | Optional actor/season FKs; immutable update/delete triggers; `details` JSON enforced by DB trigger. |
 | `league_rebuild_jobs` | Durable staged season rebuild | `season_id` | Season FK; stage/attempt/cursor fields; due index. |
 
 ### Training, models, workers and legacy AI tournaments
 
 | Table | Purpose | Primary key | Relationships and notable constraints |
 | --- | --- | --- | --- |
-| `jobs` | Training/optimization job metadata and retained progress/result document | `id` | `created_at`; `data` JSON; index `jobs_status` on `json_extract(data,'$.status')`. Filesystem output is separate. |
-| `model_history` | Historical model metadata for references after registry deletion/pre-snapshot games | `id` | `data` JSON only; never stores weights; no delete/update path in normal operation. |
-| `training_workers` | Remote-worker registration, capabilities and leases | `id` | `token_hash` unique; `data` JSON; credential hash only. |
-| `tournaments` | Headless AI-vs-AI tournament run documents | `id` | `created_at`; `data` JSON; separate from `player_tournaments`; `delete_tournament` removes only this row. |
+| `jobs` | Training/optimization job metadata and retained progress/result document | `id` | `created_at`; `data` JSON object enforced by DB trigger; index `jobs_status` on `json_extract(data,'$.status')`. Filesystem output is separate. |
+| `model_history` | Historical model metadata for references after registry deletion/pre-snapshot games | `id` | `data` JSON object enforced by DB trigger; never stores weights; no delete/update path in normal operation. |
+| `training_workers` | Remote-worker registration, capabilities and leases | `id` | `token_hash` unique; `data` JSON object enforced by DB trigger; credential hash only. |
+| `tournaments` | Headless AI-vs-AI tournament run documents | `id` | `created_at`; `data` JSON object enforced by DB trigger; separate from `player_tournaments`; `delete_tournament` removes only this row. |
 
 ## Data integrity and lifecycle
 
@@ -799,6 +789,12 @@ five distinct classes:
 - Online transition/configuration/clock triggers and League rating-copy triggers.
 - `online_results` revision chain and deferred current-result relationship; result
   payload/position JSON validity checks.
+- Foreign keys on every application connection, including `account_tokens` and
+  `account_mail` to `accounts` with `ON DELETE CASCADE`.
+- `games.category` and `games.data` `CHECK` constraints, plus JSON validity triggers
+  on `jobs`, `model_history`, `tournaments`, `training_workers`, `game_analysis`,
+  `game_analytics`, `advisor_analysis`, `league_audit` and
+  `player_tournament_audit` documents.
 - Unique index for the single non-retired default portrait and partial indexes for
   active/due/live rows.
 
@@ -810,8 +806,8 @@ five distinct classes:
   League/tournament settlement state.
 - Multi-row game/analysis deletion, job/model filesystem coordination, tournament
   bracket linkage, League queue/rebuild ordering and rating idempotency.
-- JSON payload shape and semantic rules; only selected JSON fields have database
-  `json_valid`/expression checks.
+- JSON payload shape and semantic rules beyond syntax and the expected top-level
+  JSON type enforced by the database.
 - No generic account deletion path exists: administrators deactivate or demote an
   account and sessions are removed. Historical account-owned rows remain. Do not
   infer that a missing account row implies deletion.
@@ -825,8 +821,8 @@ five distinct classes:
 - **Local games:** creation inserts a `games` row; every mutation uses the expected
   version in an immediate transaction; deletion removes the game and its
   `game_analysis`, `game_analytics` and `advisor_analysis` rows in the same
-  transaction. `game_participants` is not cleaned by that path because nothing
-  currently writes it.
+  transaction. Seat information remains in `games.data`; there is no separate
+  participant table to clean.
 - **Online games:** moves/results/audit are append-only; corrections create result
   revisions and voids create audit records rather than deleting history. Timeout
   finalization is gated by `online_timeout_gate`; restore pauses it with an audit
@@ -864,9 +860,11 @@ five distinct classes:
 ### Deleting and changing rows safely
 
 1. Determine whether the row is referenced by declared FKs, JSON references or
-   application-only relationships. Do not assume `PRAGMA foreign_keys` is on.
+   application-only relationships. Application connections enable foreign keys;
+   offline inspection and repair tools may not.
 2. Use an immediate transaction and update/delete dependent rows explicitly unless
-   the table has a verified cascade and the connection has foreign keys enabled.
+   the table has a verified cascade. Do not disable foreign-key enforcement to avoid
+   ordering work.
 3. Preserve append-only tables; corrections belong in a new revision/audit row.
 4. Preserve optimistic versions on gameplay/tournament/League rows.
 5. Update the owning domain's tests and the table reference when lifecycle changes.

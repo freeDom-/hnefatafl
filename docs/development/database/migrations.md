@@ -25,19 +25,24 @@ application startup. A new `Store`:
    `migrate_leagues`; `migrate_leagues` calls `migrate_league_recovery`. Catalog
    seeding and bounded historical backfills run inside this hierarchy, not as a
    separate migration phase.
-5. Writes the current schema version to `PRAGMA user_version` last and commits. Any exception inside the
+5. When `user_version` is older than 27, runs `migrate_database_integrity`: the
+   integrity/JSON/category/orphan preflight, narrowly scoped table reconstruction,
+   index and trigger recreation, and post-migration verification described below.
+6. Writes the current schema version to `PRAGMA user_version` last and commits. Any exception inside the
    versioned migration transaction rolls that transaction back; SQLite DDL is
    transactional. WAL mode itself is a persistent database property and is not
    rolled back, and base bootstrap tables created before the transaction can remain
    without a version advance.
-6. In a separate connection after the migration commit, reserves runes for existing
+7. In a separate connection after the migration commit, reserves runes for existing
    historical players and returns the store. A failure at this post-commit step does
    not undo the schema migration.
 
 `python -m hnefatafl.accounts migrate --data-dir <absolute-data-root>` opens the same
 `Store`, runs the same migration path and prints the ready schema version. It is
 useful for an explicit pre-start migration and uses the same code as service
-startup. `check-collisions` is read-only and does not create a missing database.
+startup. Stop writers and take a consistent data-root backup before running it
+manually; the updater performs its own verified pre-deployment snapshot. The
+`check-collisions` command is read-only and does not create a missing database.
 
 ### During application updates
 
@@ -47,6 +52,51 @@ performs the schema migration during startup, before routes serve requests. Ther
 no separate online migration daemon and no server-side database migration service.
 Compatibility preflight, snapshot retention and recovery are operational procedures;
 follow [Updating](../../installation/updating.md), not a hand-written SQL sequence.
+
+### Schema-27 integrity preflight and reconstruction
+
+Schema 27 enables foreign-key enforcement on every application connection and adds
+the constraints that `ALTER TABLE` cannot introduce. The migration in
+`hnefatafl/database_integrity.py` is version-gated; a database already at the current
+version is not rewritten or rechecked on ordinary startup.
+
+Before changing the schema it runs, inside the existing immediate transaction:
+
+1. `PRAGMA integrity_check`, JSON1 availability, and `PRAGMA foreign_keys` activation
+   verification.
+2. JSON syntax and expected-top-level-type checks for every constrained document
+   column, and the `games.category` allowlist check.
+3. A non-destructive `game_participants` check: an empty table is removed, while any
+   populated table blocks the upgrade so its rows are never discarded.
+4. Deterministic removal of unusable orphaned sessions, verification/reset tokens and
+   queued account mail. These rows cannot authenticate, reset or deliver mail because
+   their account is absent; the migration logs table/count diagnostics without
+   message content, addresses or token material.
+5. `PRAGMA foreign_key_check`. Remaining violations identify the table, rowid and
+   missing parent and block the migration for operator resolution.
+
+It then rebuilds only `games`, `account_tokens` and `account_mail`, preserving primary
+keys, values, indexes and foreign-key actions while adding:
+
+- `games.category IN ('account-single-player','local')` and a JSON-object check on
+  `games.data`;
+- `account_tokens.account_id → accounts.id ON DELETE CASCADE` and
+  `account_mail.account_id → accounts.id ON DELETE CASCADE`;
+- JSON insert/update triggers for the other document columns, preserving their
+  tables and indexes.
+
+The rebuild follows SQLite's supported create/copy/drop/rename sequence. Dropping
+`game_participants` first removes the only child relationship to `games`. After the
+rebuild it rechecks row counts, `PRAGMA foreign_key_check`, `PRAGMA integrity_check`,
+required indexes/FKs/checks and the absence of `game_participants`, then publishes
+the schema version. A failure rolls the whole transaction back, including table
+reconstruction.
+
+Diagnostics name tables, columns, record identifiers and allowed values only. They
+never include token hashes, addresses, password material or full malformed payloads.
+An operator must correct or export the affected rows, restart the service, and verify
+the schema version; the [update guide](../../installation/updating.md) describes the
+snapshot/recovery boundary.
 
 ### Versioning and compatibility
 
@@ -65,6 +115,11 @@ follow [Updating](../../installation/updating.md), not a hand-written SQL sequen
   deployment cases in `tests/test_deployment_cross_version.py`. Domain tests
   (`test_local_games.py`, `test_profile.py`, `test_progression.py`, etc.) verify
   current writes rather than every legacy version.
+- `tests/test_database_integrity.py` builds a representative populated schema-26
+  database, upgrades it, and compares the result with a fresh installation. It also
+  covers orphaned account state, unresolved foreign keys, invalid categories,
+  malformed JSON, populated `game_participants`, failed-migration rollback,
+  connection reuse and repeated startup.
 - Automatic restore retains authoritative online/league state only when live and
   restored schemas and column sets match exactly (`retain_online_on_restore`).
   It clears retained tables child-first, inserts them parent-first and reinstates
@@ -104,6 +159,7 @@ derived/cache tables must not silently become authority.
 | Area | Primary files |
 | --- | --- |
 | Core store, connection/transaction lifecycle, base tables, game/analysis/job/tournament/worker access | `hnefatafl/storage.py` |
+| Connection integrity settings, schema-27 preflight/reconstruction and JSON guards | `hnefatafl/database_integrity.py` |
 | Global schema version, online/rating/progression/tournament/league migration orchestration, triggers, retained restore | `hnefatafl/online_migrations.py` |
 | Account security migration and normalization collision preflight | `hnefatafl/account_migrations.py` |
 | Profile columns/publication exceptions | `hnefatafl/profile_migrations.py` |
@@ -153,8 +209,9 @@ point development commands at production data.
 2. Add typed columns for identity, ownership, status, ordering/uniqueness and
    values used in queries. Keep large/evolving payloads in validated JSON rather
    than unconstrained visible columns.
-3. Declare foreign keys and `ON DELETE` behaviour in the schema **and** implement
-   explicit dependent cleanup because general connections do not enforce FKs.
+3. Declare foreign keys and `ON DELETE` behaviour in the schema. Application
+   connections enforce them, so a parent cannot be deleted while a child remains;
+   implement explicit child-first cleanup or a reviewed cascade.
 4. Add indexes for every new high-volume lookup/order; use partial indexes for
    active/due/live subsets. Update `ONLINE_TABLES`/`LEAGUE_TABLES` when the table
    belongs to retained authoritative online/league state.
@@ -168,6 +225,9 @@ point development commands at production data.
    lifecycle changes.
 8. Add tests for fresh creation, a legacy/upgrade fixture, invalid data, dependent
    deletion, restore compatibility and any append-only/trigger semantics.
+9. If a relationship or value needs a table rebuild, add it to the version-gated
+   integrity migration, preserve indexes/rows and verify fresh versus migrated
+   schema equivalence. Do not disable foreign keys globally to make a test pass.
 
 ### Testing migrations and isolation
 

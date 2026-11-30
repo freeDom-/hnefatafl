@@ -26,7 +26,7 @@ migrations, retention and testing are in [Migrations and testing](migrations.md)
 
 ### Schema version
 
-Current schema version: `26` (`PRAGMA user_version`; exported as
+Current schema version: `27` (`PRAGMA user_version`; exported as
 `hnefatafl.storage.SCHEMA_VERSION` from `hnefatafl/online_migrations.py`). This is
 the single current-version reference for the Database subchapter; the
 [migration reference](migrations.md) links here rather than repeating it. Historical
@@ -37,19 +37,24 @@ The application deliberately stores variable domain documents as JSON in a small
 number of columns (`games.data`, `jobs.data`, `tournaments.data`,
 `training_workers.data`, analysis payloads) while promoting fields needed for
 identity, ownership, status, ordering, uniqueness and integrity into typed columns.
-This keeps ruleset/search payloads compatible across additive changes without an ORM,
-but it means JSON properties are not generally queryable/constrained unless the
-schema explicitly adds a generated expression, index or `CHECK`.
+This keeps ruleset/search payloads compatible across additive changes without an ORM.
+The database now validates that the main document columns contain a syntactically
+valid JSON object (or the documented nullable shape); arbitrary nested properties
+remain application-validated and are not generally queryable unless the schema adds
+an expression index.
 
 ### Connection and transaction lifecycle
 
 `Store.connection()` is the single connection context manager. On normal exit it
-commits; on an exception it attempts a rollback and re-raises. A general-purpose
-lease opens a fresh connection, sets `sqlite3.Row` and the `public_account_name` SQL
-function, and closes the connection afterwards.
+commits; on an exception it attempts a rollback and re-raises. Every lease applies
+and verifies `PRAGMA foreign_keys=ON` before yielding; a SQLite build that cannot
+enable enforcement fails closed. A general-purpose lease opens a fresh connection,
+sets `sqlite3.Row` and the `public_account_name` SQL function, and closes the
+connection afterwards.
 
 Online gameplay uses `reuse_writer=True`: the connection is leased from a bounded
-idle pool, `PRAGMA foreign_keys=ON` and the busy timeout are applied on every lease.
+idle pool, and the foreign-key and busy-timeout settings are reapplied on every
+lease.
 After a commit, the connection is eligible for the pool. After an exception, it is
 eligible only when rollback succeeds, the exception is a non-`sqlite3.Error`
 exception, and the connection is not in a transaction with legacy transaction
@@ -89,38 +94,40 @@ migration work itself is transactional and the schema version is published last.
 
 ### Foreign-key enforcement
 
-Foreign-key declarations in the [data model](data-model.md#declared-foreign-keys) document intended relationships, but SQLite enables
-foreign-key enforcement per connection and defaults it off. `Store` enables it only
-for `reuse_writer=True` connections (the online writer path). General
-`Store.connection()` leases used by most account, game, analysis, training,
-progression, tournament and league code do **not** run `PRAGMA foreign_keys=ON`.
+SQLite enables foreign-key enforcement per connection and defaults it off.
+`Store.connection()` applies `PRAGMA foreign_keys=ON` on every fresh lease and on
+every reused online writer, then verifies `PRAGMA foreign_keys` reports `1` before
+the caller can start a transaction. `hnefatafl/database_integrity.py` owns this
+connection contract. Direct read-only inspection, backup scripts and external study
+databases are separate tools; application data must go through `Store`.
 
 Consequences:
 
-- Online/league paths that use the online writer receive database-enforced parent
-  checks and the single `ON DELETE CASCADE` in `player_tournament_settlement_queue`.
-- Other paths rely on application ownership, transaction ordering and explicit
-  cleanup; declared foreign keys on those tables are not a universal runtime
-  guarantee.
-- Treat declared foreign keys on non-online paths as documented intent plus
-  application/test responsibility, not as a universal runtime guarantee. This must
-  be considered when deleting rows or adding relationships.
+- Account tokens and queued mail reference `accounts` with `ON DELETE CASCADE`;
+  every other declared relationship in the [data model](data-model.md#declared-foreign-keys)
+  is enforced with its documented action.
+- A mutation that deletes a parent before its children now fails instead of leaving
+  an orphan. Application transactions delete children first or rely on a reviewed
+  cascade; tests exercise real SQLite enforcement.
+- Schema-27 migration preflight rejects unresolved orphans rather than weakening the
+  constraint. Unusable orphaned sessions, verification/reset tokens and queued mail
+  are removed deterministically before enforcement is published.
 
 ### Architectural limitations
 
 - SQLite permits one writer at a time. The implementation is sized for the supported
   single-API-worker deployment, not horizontal write scaling or a shared network
   filesystem.
-- JSON documents keep rules/search payloads flexible, but arbitrary JSON properties
-  are not indexed or constrained; high-volume lookups need an explicit expression
-  index and validated fields.
+- JSON documents keep rules/search payloads flexible. Database constraints validate
+  syntax and the expected top-level type, not the application-specific schema of
+  nested properties; high-volume lookups still need an explicit expression index.
 - Online moves/results and append-only audit history, plus the mutable rating
   ledger, grow with play. There is no automatic archival or retention policy for
   authoritative online results.
 - There is no general account hard-delete/anonymization path. Deactivation preserves
   historical ownership and references.
-- Database foreign keys are not uniformly enforced; see
-  [Foreign-key enforcement](#foreign-key-enforcement).
+- Account hard deletion is outside the current product scope. The token/mail
+  cascades document lifecycle semantics but are not exposed as a deletion feature.
 
 ### Database and filesystem boundaries
 
