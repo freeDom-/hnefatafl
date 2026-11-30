@@ -43,7 +43,7 @@ export type LeaguePolicy = {
   clock_seconds: number;
   increment_seconds: number;
   rating_window: { initial: number; maximum: number; step: number; interval_seconds: number };
-  pair_daily_limit: number;
+  pair_daily_limit: number; // Per unordered opponent pair, ruleset and UTC day.
 };
 
 export type LeagueQueueEntry = {

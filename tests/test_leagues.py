@@ -5,14 +5,14 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import fcntl
 import random
-from threading import Event
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
 
 from hnefatafl import league_policy as policy, league_results, leagues
 from hnefatafl.leagues import MATCH_OPPONENTS, MATCH_STARTERS, Leagues
-from hnefatafl.online_core import OnlineError, micros
+from hnefatafl.online_core import OnlineCore, OnlineError, micros
 from test_online_core import (
     account_template as account_template,
     active,
@@ -166,11 +166,17 @@ def test_cancel_and_match_commit_one_coherent_outcome(rig):
             assert joined["status"] == "queued"
 
 
-def finish_league_game(service, rig, loser="Archer", order=("Archer", "Keeper")):
+def finish_league_game(
+    service,
+    rig,
+    loser="Archer",
+    order=("Archer", "Keeper"),
+    ruleset="brandubh",
+):
     from hnefatafl.engine import legal_moves
 
-    join(service, rig, order[0])
-    matched = join(service, rig, order[1])
+    join(service, rig, order[0], ruleset)
+    matched = join(service, rig, order[1], ruleset)
     game = rig.core.read(rig.credentials["Archer"], matched["game_id"])
     if actor(rig, game) != rig.credentials[loser]:
         with rig.store.connection() as c:
@@ -185,6 +191,27 @@ def finish_league_game(service, rig, loser="Archer", order=("Archer", "Keeper"))
             target=move.target,
         )["game"]
     return rig.core.mutate(rig.credentials[loser], game["id"], game["version"], "concede")["game"]
+
+
+def leave_queues(service, rig, *names):
+    for name in names:
+        status = service.queue_status(rig.credentials[name])
+        if status["queue"] is not None:
+            service.cancel(rig.credentials[name], status["queue"]["request_id"])
+
+
+def assert_pair_quota_blocks(service, rig, ruleset, names=("Archer", "Keeper")):
+    # Keep the fixture inside one UTC day while staying outside the independent
+    # rolling request budget after a full pair-quota match series.
+    rig.clock.value += timedelta(seconds=policy.REQUEST_WINDOW_SECONDS + 1)
+    with rig.store.connection() as c:
+        before = c.execute("SELECT count(*) FROM league_games").fetchone()[0]
+    queued = [join(service, rig, name, ruleset) for name in names]
+    assert [row["status"] for row in queued] == ["queued", "queued"]
+    assert service.drain()["matched"] == 0
+    with rig.store.connection() as c:
+        assert c.execute("SELECT count(*) FROM league_games").fetchone()[0] == before
+    leave_queues(service, rig, *names)
 
 
 def test_official_results_enqueue_once_and_settle_without_browser(rig):
@@ -266,6 +293,235 @@ def test_void_replays_season_floor_and_does_not_reopen_pair_farming(rig):
             "participants"
         ].values()
     }
+
+
+def test_pair_daily_quota_is_independent_per_ruleset(rig):
+    service = Leagues(rig.core)
+    rulesets = ("brandubh", "tablut", "copenhagen")
+    for _ in range(3):
+        finish_league_game(service, rig, ruleset="brandubh")
+
+    # A fourth Brandubh pairing stays queued but leaves the other rulesets open.
+    assert_pair_quota_blocks(service, rig, "brandubh")
+    for ruleset in rulesets[1:]:
+        finish_league_game(service, rig, ruleset=ruleset)
+        assert service.queue_status(rig.credentials["Archer"])["status"] == "idle"
+
+    for ruleset in rulesets[1:]:
+        for _ in range(2):
+            finish_league_game(service, rig, ruleset=ruleset)
+
+    with rig.store.connection() as c:
+        counts = dict(
+            c.execute("SELECT ruleset,count(*) FROM league_games GROUP BY ruleset").fetchall()
+        )
+    assert counts == {ruleset: policy.PAIR_DAILY_LIMIT for ruleset in rulesets}
+    assert sum(counts.values()) == 3 * policy.PAIR_DAILY_LIMIT
+
+    for ruleset in rulesets:
+        assert_pair_quota_blocks(service, rig, ruleset)
+
+    # A different opponent has an independent pair quota in the same ruleset.
+    finish_league_game(service, rig, order=("Archer", "Visitor"), ruleset="brandubh")
+    with rig.store.connection() as c:
+        pair_rows = c.execute(
+            """SELECT first_account,second_account,count(*) FROM league_games
+            WHERE ruleset='brandubh' GROUP BY first_account,second_account"""
+        ).fetchall()
+    assert {(row[0], row[1]): row[2] for row in pair_rows} == {
+        tuple(sorted((rig.accounts["Archer"]["id"], rig.accounts["Keeper"]["id"]))): 3,
+        tuple(sorted((rig.accounts["Archer"]["id"], rig.accounts["Visitor"]["id"]))): 1,
+    }
+
+
+def test_pair_daily_quota_ignores_role_initiator_void_and_restart(rig):
+    service = Leagues(rig.core)
+    orders = (
+        ("Archer", "Keeper"),
+        ("Keeper", "Archer"),
+        ("Archer", "Keeper"),
+    )
+    games = [finish_league_game(service, rig, loser="Keeper", order=order) for order in orders]
+    archer = rig.accounts["Archer"]["id"]
+    assert {
+        side
+        for game in games
+        for side in ("attackers", "defenders")
+        if game["participants"][side]["account_id"] == archer
+    } == {"attackers", "defenders"}
+
+    rig.core.mutate(
+        rig.credentials["Odin"],
+        games[0]["id"],
+        games[0]["version"],
+        "void",
+        note="Quota fixture correction",
+    )
+    service.drain()
+    # The authoritative League row remains, so a void keeps the quota consumed.
+    assert_pair_quota_blocks(service, rig, "brandubh")
+
+    restarted = Leagues(rig.core)
+    assert_pair_quota_blocks(restarted, rig, "brandubh")
+    assert join(restarted, rig, "Archer", "tablut")["status"] == "queued"
+    assert join(restarted, rig, "Keeper", "tablut")["status"] == "matched"
+
+
+def test_non_league_games_do_not_consume_pair_daily_quota(rig):
+    service = Leagues(rig.core)
+    for _ in range(3):
+        regular = active(rig)
+        rig.core.mutate(rig.credentials["Archer"], regular["id"], regular["version"], "concede")
+    for _ in range(3):
+        finish_league_game(service, rig, ruleset="brandubh")
+    assert_pair_quota_blocks(service, rig, "brandubh")
+    with rig.store.connection() as c:
+        assert c.execute("SELECT count(*) FROM league_games").fetchone()[0] == 3
+        assert c.execute("SELECT count(*) FROM online_games").fetchone()[0] == 6
+
+
+def test_pair_daily_quota_resets_at_utc_midnight(rig):
+    service = Leagues(rig.core)
+    rig.clock.value = datetime(2027, 1, 2, 23, 50, tzinfo=timezone.utc)
+    for _ in range(3):
+        finish_league_game(service, rig, ruleset="brandubh")
+    assert_pair_quota_blocks(service, rig, "brandubh")
+
+    rig.clock.value += timedelta(minutes=10, seconds=1)
+    assert finish_league_game(service, rig, ruleset="brandubh")["status"] == "completed"
+    with rig.store.connection() as c:
+        assert (
+            c.execute(
+                "SELECT count(*) FROM league_games WHERE paired_at>=?",
+                (micros(datetime(2027, 1, 3, tzinfo=timezone.utc)),),
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_pair_daily_quota_and_season_boundary_preserve_old_history(rig):
+    service = Leagues(rig.core)
+    rig.clock.value = datetime(2027, 1, 31, 23, 50, tzinfo=timezone.utc)
+    for _ in range(3):
+        finish_league_game(service, rig, ruleset="brandubh")
+    assert_pair_quota_blocks(service, rig, "brandubh")
+
+    rig.clock.value = datetime(2027, 2, 1, 0, 0, 1, tzinfo=timezone.utc)
+    finish_league_game(service, rig, ruleset="brandubh")
+    with rig.store.connection() as c:
+        assert dict(
+            c.execute("SELECT season_id,count(*) FROM league_games GROUP BY season_id")
+        ) == {"2027-01": 3, "2027-02": 1}
+        assert c.execute("SELECT count(*) FROM league_seasons").fetchone()[0] == 2
+
+
+def test_concurrent_pair_requests_at_the_quota_boundary_cannot_bypass(rig):
+    service = Leagues(rig.core)
+    for _ in range(3):
+        finish_league_game(service, rig, ruleset="brandubh")
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = list(
+            workers.map(lambda name: join(service, rig, name, "brandubh"), ("Archer", "Keeper"))
+        )
+    assert [row["status"] for row in responses] == ["queued", "queued"]
+    assert service.drain()["matched"] == 0
+    with rig.store.connection() as c:
+        assert c.execute("SELECT count(*) FROM league_games").fetchone()[0] == 3
+    leave_queues(service, rig, "Archer", "Keeper")
+
+
+def test_request_and_worker_matchmaking_cannot_double_consume_final_pair_slot(rig):
+    requester = Leagues(rig.core)
+    # A second service authority sharing the same database exercises the worker
+    # path, not just the request-triggered path.
+    worker = Leagues(OnlineCore(rig.auth, rig.core.settings, rig.clock))
+    archer = rig.accounts["Archer"]["id"]
+    keeper = rig.accounts["Keeper"]["id"]
+
+    for _ in range(policy.PAIR_DAILY_LIMIT - 1):
+        finish_league_game(requester, rig, ruleset="brandubh")
+    with rig.store.connection() as c:
+        assert c.execute("SELECT count(*) FROM league_games").fetchone()[0] == 2
+        set_rating(c, keeper, 3000.0)
+
+    # Queue both players while mutually incompatible, so no game is seated yet.
+    assert join(requester, rig, "Archer", "brandubh")["status"] == "queued"
+    assert join(requester, rig, "Keeper", "brandubh")["status"] == "queued"
+    with rig.core._write() as c:
+        set_rating(c, archer, 1500.0)
+        set_rating(c, keeper, 1500.0)
+
+    # Release one request-triggered match and one worker-triggered match together.
+    # SQLite's immediate writer lock must let only one consume the final slot.
+    barrier = Barrier(2)
+
+    def request_triggered():
+        barrier.wait(timeout=5)
+        try:
+            return join(requester, rig, "Archer", "brandubh")
+        except OnlineError as error:
+            return error
+
+    def worker_triggered():
+        barrier.wait(timeout=5)
+        return worker.drain()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        request = workers.submit(request_triggered)
+        background = workers.submit(worker_triggered)
+        request_result = request.result(timeout=10)
+        worker_result = background.result(timeout=10)
+
+    with rig.store.connection() as c:
+        games = c.execute(
+            "SELECT game_id FROM league_games WHERE ruleset='brandubh' ORDER BY paired_at,rowid"
+        ).fetchall()
+        assert len(games) == 3
+        final_game = games[-1][0]
+        seats = dict(c.execute("SELECT account_id,game_id FROM league_active_players"))
+        assert seats == {archer: final_game, keeper: final_game}
+        assert c.execute("SELECT count(*) FROM league_queue").fetchone()[0] == 0
+        assert (
+            c.execute("SELECT count(*) FROM league_requests WHERE status='queued'").fetchone()[0]
+            == 0
+        )
+        assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    request_matched = isinstance(request_result, dict) and request_result["status"] == "matched"
+    worker_matched = worker_result["matched"]
+    assert request_matched + worker_matched == 1
+    if isinstance(request_result, OnlineError):
+        assert request_result.status == 409
+    else:
+        assert request_result["game_id"] == final_game
+
+    # Finish the final permitted match, then prove the quota is closed while the
+    # same pair can still pair in another ruleset.
+    terminal = rig.core.read(rig.credentials["Archer"], final_game)
+    completed = rig.core.mutate(actor(rig, terminal), final_game, terminal["version"], "concede")[
+        "game"
+    ]
+    assert completed["status"] == "completed"
+    requester.drain()
+    assert_pair_quota_blocks(requester, rig, "brandubh")
+    assert finish_league_game(requester, rig, ruleset="tablut")["status"] == "completed"
+    with rig.store.connection() as c:
+        assert dict(c.execute("SELECT ruleset,count(*) FROM league_games GROUP BY ruleset")) == {
+            "brandubh": 3,
+            "tablut": 1,
+        }
+
+
+def test_active_league_game_in_another_ruleset_still_blocks_queueing(rig):
+    service = Leagues(rig.core)
+    join(service, rig, "Archer", "tablut")
+    assert join(service, rig, "Keeper", "tablut")["status"] == "matched"
+    with pytest.raises(OnlineError) as error:
+        join(service, rig, "Archer", "brandubh")
+    assert error.value.status == 409
+    # The quota is per ruleset, but the global active-game restriction still wins.
+    with rig.store.connection() as c:
+        assert c.execute("SELECT count(*) FROM league_games").fetchone()[0] == 1
 
 
 def test_league_maintenance_pauses_new_matches_without_changing_games(rig):
