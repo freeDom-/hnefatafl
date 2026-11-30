@@ -49,13 +49,16 @@ Files retain their original names and revisions; superseded runs are not deleted
   grants with pinned public keys, transactional revocation epochs, persistent
   canonical contexts/model catalogue, a narrow restarted-browser recovery entry and
   restart-safe fallback retirement metadata are implemented and covered by software
-  tests. A staged production attempt is recorded in
-  [`browser-analysis-phase6-validation-2026-11-30.json`](evidence/browser-analysis-phase6-validation-2026-11-30.json):
-  assets and the structural smoke model were served, but sustained unrelated host
-  CPU contention made real Pyodide worker boot exceed the unchanged initialization
-  deadline. No cold-offline or complete browser-process-restart evidence has passed,
-  so this section does not claim Phase 6 acceptance or new offline latency/storage
-  measurements.
+  tests. Production-browser cold-offline and complete-browser-restart runs pass on final
+  revision `a46ab84`: Jarl on Brandubh/Tablut/Copenhagen and neural MCTS with the
+  exact structural smoke model at a different authorized cursor, with no API
+  response during offline work and no added server computation. The raw record is
+  [`browser-analysis-phase6-offline-2026-11-30.json`](evidence/browser-analysis-phase6-offline-2026-11-30.json);
+  the earlier contention failure is preserved in
+  [`browser-analysis-phase6-validation-2026-11-30.json`](evidence/browser-analysis-phase6-validation-2026-11-30.json).
+  Storage-pressure, concurrent-tab, service-worker update/rollback, live revocation
+  and sustained-memory gates remain open, so this section does not claim Phase 6
+  production acceptance.
 
 Do not convert a software validation into a competitive or production claim. Read
 the roadmap's status table before assigning further work, and check current pull

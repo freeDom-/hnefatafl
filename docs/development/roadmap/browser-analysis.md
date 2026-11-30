@@ -795,13 +795,13 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** Implementation and software validation complete for T01–T11; real
-  production-browser cold-offline/browser-restart acceptance remains incomplete.
-  Runtime assets and a published smoke model were staged and the production build
-  was served, but the shared validation host was under sustained unrelated CPU
-  contention (load average 10–20 on four cores) and headless Pyodide worker boot
-  repeatedly exceeded the unchanged 30 s initialization deadline. No success is
-  claimed from mocked tests alone.
+- **Status:** Implementation and software validation complete for T01–T11, with
+  production-browser cold-offline and complete-browser-restart evidence passing
+  for Jarl on Brandubh, Tablut and Copenhagen and for neural MCTS with the exact
+  authorized structural smoke model at a different historical cursor. Remaining
+  production probes (storage pressure, concurrent tabs, service-worker
+  update/rollback, live expired/revoked denial, sustained memory) and external
+  Phase 7/8 gates are still open.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
@@ -861,22 +861,33 @@ Phase 3 is not complete.
   | T11 merge main | `main@5925f0b` merged into the branch; PR #132 corrections preserved; one troubleshooting conflict resolved toward corrected main content plus the Phase 6 section | `676a147`, `git diff --check` |
   | T01 grant endpoint | `/api/api/...` corrected to `/browser-analysis/offline-grant`; response signature verified before pinning/saving | frontend unit regression asserts exact URL, CSRF, credentials, persistence and rejection of forged response; production probe exercises real issuance when the host completes initialization |
   | T02 asymmetric grant | ECDSA P-256/SHA-256, canonically signed payload, pinned public keys, stable key ids, rotation/previous key, unknown-key and malformed-signature rejection | `tests/test_analysis_grants.py`, shared `grantVectors.json` fixture verified by Python and Vitest |
-  | T03 restart recovery | Deferred recovery entry restores newest authorized account/context, new runtime/workers, cursor navigation, cancellation; reconnection returns to Auth | Vitest recovery selection/forgery/expiry/account fixtures; production-browser probe blocked by host CPU |
-  | T04 MIME/integrity/CSP | Correct runtime content types, delivery-time digest/pin verification, repaired legacy entries, shell CSP/security-header reconstruction | runtime-cache Vitest (MIME, repair, corruption, identity retention); service worker source checks; production probe blocked |
+  | T03 restart recovery | Deferred recovery entry restores newest authorized account/context, new runtime/workers, cursor navigation, cancellation; reconnection returns to Auth | Vitest recovery fixtures; production-browser complete-process restart passed for all rulesets and neural MCTS |
+  | T04 MIME/integrity/CSP | Correct runtime content types, delivery-time digest/pin verification, repaired legacy entries, shell CSP/security-header reconstruction | runtime-cache Vitest; production browser executed modules/WASM/workers offline; deleted-WASM probe failed closed |
   | T05 revocation/ownership | Transactional account epoch, logout/account/policy/denial invalidation without a runtime, cross-tab ordering, model/game revocation helpers | integration/session/retirement Vitest; persistent-store assertions remain software-level |
   | T06 reconnection/deadlines | Online/offline lifecycle reset, monotonic deadline conversion, queued/publication rechecks, immutable expiry | integration Vitest lease/reconnection regressions; clock-domain unit coverage |
   | T07 bounded readiness | Transactional context/grant admission, active protection, runtime identity retention, bounded catalogues, storage usage, optional-failure classification | Vitest storage/runtime-cache capacity tests; production storage-pressure probe blocked |
-  | T08 historical positions | Persisted-context validation separated from network cursor validation; one context reused across cursors; out-of-range rejection | integration warm-navigation Vitest; recovery fixture at a different cursor; production restart probe blocked |
+  | T08 historical positions | Persisted-context validation separated from network cursor validation; one context reused across cursors; out-of-range rejection | integration warm-navigation Vitest; production restart analysed a different cursor than preparation on all rulesets |
   | T09 retirement ownership | Per-record persistence, read-back conflict detection, cross-tab settlement, durable ownership before submission | `analysisRetirements` Vitest (multi-record, conflict, storage failure, settlement, account scope) |
-  | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | service-worker source/unit logic and build checks; production update/rollback probe blocked |
+  | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
-- **Production validation attempted:** production build served by FastAPI with
-  real CSP, staged 48,106,704-byte runtime, published 47,155-byte structural smoke
-  model, real login/CSRF and a real browser profile. The host repeatedly exceeded
-  the unchanged 30 s Pyodide worker initialization deadline under unrelated load;
-  the probe failed before any offline claim. Exact command and blocker are recorded
-  in the [evidence index](../../evaluation/browser-analysis/README.md).
+- **Production validation:** final clean revision `a46ab84`, production build
+  fingerprint `0de43a8f…` (599,957 raw / 191,043 gzip bytes), served by FastAPI
+  with real CSP, staged 48,106,704-byte runtime, published 47,155-byte structural
+  smoke model (`79b3fbaa…`, not competitive), real login/CSRF and a persistent
+  Chromium profile. Each run authenticated, prepared a replay through the
+  production UI, persisted context + pinned keys + ECDSA grant, closed the whole
+  browser, relaunched offline, restored the recovery surface, stepped to a
+  different cursor, ran analysis with zero successful `/api/` responses, then
+  reconnected and observed no added server computation. Cold analysis: Brandubh
+  3.3 s, Tablut 4.4 s, Copenhagen 4.4 s, neural MCTS 6.9 s; online preparation
+  4.5–8.1 s; 14.1 MB verified runtime cache, 2.2 kB context. Cancellation/restart
+  and a deleted `pyodide.asm.wasm` (explicit missing-resource failure) passed. An
+  earlier attempt failed under unrelated host load; both raw records are in the
+  [evidence index](../../evaluation/browser-analysis/README.md).
+- **Still open in Phase 6:** storage-pressure/quota/eviction, concurrent tabs and
+  delayed write races, service-worker update/rollback with older tabs, a live
+  expired/revoked grant, and sustained-memory profiling of the new transitions.
 - **Open:** production-browser cold-offline Jarl on all three rulesets, cold neural
   MCTS, complete restart/different-cursor evidence, cancellation/missing-resource/
   expired/revoked/concurrent-tab/storage-pressure probes, service-worker update and
@@ -1184,7 +1195,7 @@ documented in `spikes/browser_offline/README.md`.
 
 | Date | Change |
 | --- | --- |
-| 2026-11-30 | Phase 6 T01–T11 correction on PR #135 (`676a147` + working changes): merged `main@5925f0b` preserving PR #132 corrections; corrected the `/api/api/` grant endpoint; replaced HMAC with pinned ECDSA P-256/SHA-256 grants and shared cross-language fixtures; added authenticated public-key delivery and rotation; transactional authorization epochs/cross-tab invalidation; monotonic expiry and online-lifecycle reset; bounded transactional context/grant admission; persisted-context cursor reuse; per-record retirement persistence with durable ownership; MIME/integrity/CSP-preserving runtime delivery; explicit service-worker lifecycle; and a deferred restarted-browser recovery entry. Software/browser bundles pass; production-browser cold-offline/restart acceptance remains blocked by sustained host CPU contention exceeding the unchanged 30 s Pyodide init deadline. |
+| 2026-11-30 | Phase 6 T01–T11 correction on PR #135 (`a46ab84`): merged `main@5925f0b` preserving PR #132 corrections; corrected the `/api/api/` grant endpoint; replaced HMAC with pinned ECDSA P-256/SHA-256 grants and shared cross-language fixtures; added authenticated public-key delivery and rotation; transactional authorization epochs/cross-tab invalidation; monotonic expiry and online-lifecycle reset; bounded transactional context/grant admission; persisted-context cursor reuse; per-record retirement persistence with durable ownership; MIME/integrity/CSP-preserving runtime delivery; explicit service-worker lifecycle; and a deferred restarted-browser recovery entry. All software checks and bundles pass; production-browser cold offline Jarl (Brandubh/Tablut/Copenhagen) and neural MCTS pass after a complete browser-process restart at a different cursor with zero API responses or added server computation. An earlier attempt under unrelated host contention failed and is preserved. Storage-pressure, concurrent-tab, service-worker update/rollback, live-revocation and sustained-memory gates remain open. |
 | 2026-11-29 | Phase 6 foundation on `feat/browser-analysis-phase6` (base `c04cf0b`): persistent verified Cache Storage runtime assets and manifest, narrow analysis service worker, bounded persistent canonical contexts/model catalogue, server-issued HMAC offline grants, offline session reconstruction from verified model bytes, P06 retirement persistence across restart, and the S01 post-admission timeout classification. Software tests pass; real cold-offline/browser-restart probes and a restarted-browser recovery surface remain open. |
 | 2026-11-19 | Roadmap created; Phase 1A/1B implemented and partially validated (revision 1). |
 | 2026-11-19 | Revision 2: corrected fixed-work gate, custom positions, bounded per-case watchdogs, browser WASM parity, provider reporting, lifecycle, artifact integrity and distinct-position batching. |

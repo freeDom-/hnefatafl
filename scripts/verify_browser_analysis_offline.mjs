@@ -217,12 +217,24 @@ const prepared = await page.evaluate(
     const grants = await read('grants');
     const contexts = await read('contexts');
     const keys = await read('metadata');
+    const cache = await caches.open('hnefatafl-analysis-runtime-v1');
+    const runtimeEntries = await Promise.all(
+      (await cache.keys()).map(async (request) => {
+        const response = await cache.match(request);
+        return Number(response?.headers.get('content-length') ?? 0);
+      }),
+    );
+    const estimate = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
     return {
       controlled,
       scope: registration.scope,
       grants: grants.length,
       contexts: contexts.length,
       pinnedKeys: keys.filter((entry) => entry.key === 'grant-keys').length,
+      runtimeCacheBytes: runtimeEntries.reduce((sum, bytes) => sum + bytes, 0),
+      contextBytes: contexts.reduce((sum, entry) => sum + Number(entry.bytes ?? 0), 0),
+      quotaBytes: estimate?.quota ?? null,
+      usageBytes: estimate?.usage ?? null,
     };
   },
   { recoveryPath: `/${recoveryEntry}` },
@@ -231,6 +243,10 @@ check('service worker controls the preparing page', prepared.controlled === true
 check('a signed grant was persisted', prepared.grants >= 1, prepared.grants);
 check('the canonical context was persisted', prepared.contexts >= 1, prepared.contexts);
 check('public verification keys were pinned', prepared.pinnedKeys === 1, prepared.pinnedKeys);
+report.measurements.runtimeCacheBytes = prepared.runtimeCacheBytes;
+report.measurements.contextBytes = prepared.contextBytes;
+report.measurements.storageQuotaBytes = prepared.quotaBytes;
+report.measurements.storageUsageBytes = prepared.usageBytes;
 if (!prepared.controlled || prepared.grants < 1 || prepared.contexts < 1) {
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
   console.error(JSON.stringify(report.checks.slice(-6), null, 2));

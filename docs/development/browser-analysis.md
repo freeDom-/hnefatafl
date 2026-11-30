@@ -125,8 +125,11 @@ Phase 6 persistence, asymmetric grant verification, cache delivery, revocation,
 retirement and S01 work is implemented and covered by software tests. A narrow
 restarted-browser recovery entry (deferred chunk, not a general analysis page)
 restores one previously authorized replay context and reuses the existing
-analysis components. Production-browser cold-offline/browser-restart evidence is
-limited by the validation host described in the roadmap. Competitive checkpoints, physical
+analysis components. Production-browser cold-offline and complete-restart runs
+pass for Jarl on all three rulesets and for neural MCTS with the authorized
+structural smoke model at a different cursor; storage-pressure, concurrent-tab,
+service-worker update/rollback, live-revocation and sustained-memory gates remain
+open. Competitive checkpoints, physical
 devices, verified GPU execution, sustained memory, distribution licensing and
 production acceptance remain open. Offline application startup, single-tree
 batching, subtree reuse and server-analysis decommissioning are deferred. The
