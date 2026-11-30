@@ -23,6 +23,7 @@ class DatabaseDocumentationChecks(unittest.TestCase):
                 id TEXT PRIMARY KEY,
                 a TEXT NOT NULL,
                 b TEXT NOT NULL,
+                parent_id TEXT NOT NULL REFERENCES parent(id),
                 FOREIGN KEY(a, b) REFERENCES pair(a, b)
             );
             """
@@ -50,6 +51,7 @@ Fixture text.
 | --- | --- | --- | --- | --- |
 | `link.parent_id` | `parent.id` | NULL | Optional | CASCADE |
 | `pair_link.a`, `pair_link.b` | `pair.a`, `pair.b` | NOT NULL + NOT NULL | Required | NO ACTION |
+| `pair_link.parent_id` | `parent.id` | NOT NULL | Required | NO ACTION |
 
 ## Application-managed associations
 
@@ -74,6 +76,7 @@ erDiagram
     TEXT id PK
     TEXT a FK
     TEXT b FK
+    TEXT parent_id FK
   }
 ```
 """
@@ -195,6 +198,104 @@ erDiagram
         row = "| `link.parent_id` | `parent.id` | NULL | Optional | CASCADE |"
         model = self.model.replace(row, row + "\n" + row)
         self.assert_failure("duplicate foreign-key inventory entry", model=model)
+
+    def test_multiple_missing_foreign_keys_are_reported(self):
+        model = self.model.replace(
+            "| `link.parent_id` | `parent.id` | NULL | Optional | CASCADE |\n", ""
+        ).replace(
+            "| `pair_link.a`, `pair_link.b` | `pair.a`, `pair.b` | NOT NULL + NOT NULL | Required | NO ACTION |\n",
+            "",
+        )
+        self.assert_failure("declared foreign keys missing", model=model)
+
+    def test_multiple_obsolete_foreign_keys_are_reported(self):
+        rows = (
+            "| `link.id` | `parent.id` | NULL | Required | NO ACTION |\n"
+            "| `pair.id` | `pair.a` | NULL | Required | NO ACTION |\n"
+        )
+        model = self.model.replace(
+            "## Application-managed associations", rows + "\n## Application-managed associations"
+        )
+        self.assert_failure("obsolete declared foreign keys", model=model)
+
+    def test_multiple_changed_foreign_keys_are_reported(self):
+        model = self.model.replace(
+            "| NULL | Optional | CASCADE |", "| NOT NULL | Optional | CASCADE |"
+        ).replace(
+            "| NOT NULL + NOT NULL | Required | NO ACTION |",
+            "| NOT NULL + NOT NULL | Required | CASCADE |",
+        )
+        with self.assertRaises(checker.DocumentationError) as raised:
+            self.validate(model=model)
+        message = str(raised.exception)
+        self.assertIn("foreign keys", message)
+        self.assertIn("link.parent_id", message)
+        self.assertIn("pair_link.a", message)
+
+    def test_repeated_entity_missing_pk_after_valid_declaration_fails(self):
+        extra = """
+```mermaid
+erDiagram
+  pair {
+    TEXT a
+  }
+```
+"""
+        self.assert_failure(
+            "contradictory Mermaid primary-key declarations for pair",
+            model=self.model + extra,
+        )
+
+    def test_repeated_entity_missing_pk_before_valid_declaration_fails(self):
+        extra = """
+```mermaid
+erDiagram
+  pair {
+    TEXT a
+  }
+```
+"""
+        self.assert_failure(
+            "contradictory Mermaid primary-key declarations for pair",
+            model=extra + "\n" + self.model,
+        )
+
+    def test_unknown_entity_without_primary_key_fails(self):
+        extra = """
+```mermaid
+erDiagram
+  ghost {
+    TEXT id
+  }
+```
+"""
+        self.assert_failure("non-table entities in ER diagrams: ghost", model=self.model + extra)
+
+    def test_multiple_valid_declarations_of_an_entity_pass(self):
+        block = self.model.split("```mermaid", 1)[1]
+        self.validate(model=self.model + "\n```mermaid" + block)
+
+    def test_malformed_foreign_key_fragment_fails(self):
+        model = self.model.replace(
+            "`link.parent_id` | `parent.id`",
+            "`link.parent_id`, `invalid_reference` | `parent.id`",
+        )
+        self.assert_failure("malformed child reference", model=model)
+
+    def test_duplicate_foreign_key_column_component_fails(self):
+        model = self.model.replace(
+            "`link.parent_id` | `parent.id`",
+            "`link.parent_id`, `link.parent_id` | `parent.id`",
+        )
+        self.assert_failure("duplicate child column reference", model=model)
+
+    def test_malformed_primary_key_list_fails(self):
+        model = self.replace_row("pair", self.row("pair").replace("| `a, b` |", "| `a,` |"))
+        self.assert_failure("malformed primary-key cell", model=model)
+
+    def test_malformed_table_reference_column_count_fails(self):
+        model = self.replace_row("parent", self.row("parent") + " Extra |")
+        self.assert_failure("malformed table-reference row", model=model)
 
     def test_real_database_documentation_passes(self):
         output = StringIO()

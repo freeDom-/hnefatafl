@@ -65,8 +65,11 @@ def parse_key_cell(cell: str) -> tuple[str, ...]:
     value = cell.replace("`", "").strip()
     value = value.split("(", 1)[0]
     value = value.replace("autoincrement", "")
-    columns = tuple(part.strip() for part in value.split(",") if part.strip())
-    if not columns or any(not re.fullmatch(r"[a-z][a-z0-9_]*", column) for column in columns):
+    parts = value.split(",")
+    if not parts or any(not part.strip() for part in parts):
+        raise DocumentationError(f"malformed primary-key cell: {cell}")
+    columns = tuple(part.strip() for part in parts)
+    if any(not re.fullmatch(r"[a-z][a-z0-9_]*", column) for column in columns):
         raise DocumentationError(f"malformed primary-key cell: {cell}")
     return columns
 
@@ -81,7 +84,7 @@ def parse_table_reference(text: str) -> list[TableEntry]:
         if not line.startswith("| `"):
             continue
         cells = split_cells(line)
-        if len(cells) < 4:
+        if len(cells) != 4:
             raise DocumentationError(f"malformed table-reference row: {line}")
         table = cells[0].strip("`")
         if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
@@ -111,17 +114,16 @@ def parse_diagram_primary_keys(text: str) -> dict[str, list[tuple[int, tuple[str
             if entity is None:
                 continue
             if line.strip() == "}":
-                if primary_key:
-                    key = tuple(primary_key)
-                    previous = declarations.setdefault(entity, [])
-                    for earlier_block, earlier_key in previous:
-                        if earlier_key != key:
-                            raise DocumentationError(
-                                f"contradictory Mermaid primary-key declarations for {entity} "
-                                f"in diagrams {earlier_block} and {block_index}: "
-                                f"{list(earlier_key)} vs {list(key)}"
-                            )
-                    previous.append((block_index, key))
+                key = tuple(primary_key)
+                previous = declarations.setdefault(entity, [])
+                for earlier_block, earlier_key in previous:
+                    if earlier_key != key:
+                        raise DocumentationError(
+                            f"contradictory Mermaid primary-key declarations for {entity} "
+                            f"in diagrams {earlier_block} and {block_index}: "
+                            f"{list(earlier_key)} vs {list(key)}"
+                        )
+                previous.append((block_index, key))
                 entity = None
                 continue
             attribute = re.match(
@@ -135,10 +137,23 @@ def parse_diagram_primary_keys(text: str) -> dict[str, list[tuple[int, tuple[str
 
 
 def column_refs(cell: str, label: str) -> list[tuple[str, str]]:
-    refs = COLUMN_REF.findall(cell)
-    remainder = re.sub(r"`[^`]+`", "", cell).replace(",", "").strip()
-    if not refs or remainder:
+    matches = list(COLUMN_REF.finditer(cell))
+    if not matches:
         raise DocumentationError(f"malformed {label} reference: {cell}")
+    cursor = 0
+    for index, match in enumerate(matches):
+        between = cell[cursor : match.start()]
+        if index == 0:
+            if between.strip():
+                raise DocumentationError(f"malformed {label} reference: {cell}")
+        elif not re.fullmatch(r"\s*,\s*", between):
+            raise DocumentationError(f"malformed {label} reference: {cell}")
+        cursor = match.end()
+    if cell[cursor:].strip():
+        raise DocumentationError(f"malformed {label} reference: {cell}")
+    refs = [(match.group(1), match.group(2)) for match in matches]
+    if len(set(refs)) != len(refs):
+        raise DocumentationError(f"duplicate {label} column reference: {cell}")
     tables = {table for table, _ in refs}
     if len(tables) != 1:
         raise DocumentationError(f"{label} references more than one table: {cell}")
@@ -193,6 +208,23 @@ def parse_foreign_keys(text: str) -> list[ForeignKeyEntry]:
     if not entries:
         raise DocumentationError("foreign-key inventory contains no rows")
     return entries
+
+
+def fk_sort_key(entry: ForeignKeyEntry) -> tuple[object, ...]:
+    return (
+        entry.child_table,
+        entry.child_columns,
+        entry.parent_table,
+        entry.parent_columns,
+        entry.schema_nullability,
+        entry.on_delete,
+    )
+
+
+def fk_label(entry: ForeignKeyEntry) -> str:
+    child = ", ".join(f"{entry.child_table}.{column}" for column in entry.child_columns)
+    parent = ", ".join(f"{entry.parent_table}.{column}" for column in entry.parent_columns)
+    return f"{child} -> {parent} ({entry.on_delete})"
 
 
 def actual_primary_key(connection: sqlite3.Connection, table: str) -> tuple[str, ...]:
@@ -295,15 +327,17 @@ def validate(
 
     documented_fks = parse_foreign_keys(data_model_text)
     actual_fks = actual_foreign_keys(connection, actual_tables)
-    missing_fks = sorted(set(actual_fks) - set(documented_fks))
-    obsolete_fks = sorted(set(documented_fks) - set(actual_fks))
+    missing_fks = sorted(set(actual_fks) - set(documented_fks), key=fk_sort_key)
+    obsolete_fks = sorted(set(documented_fks) - set(actual_fks), key=fk_sort_key)
     if missing_fks:
         raise DocumentationError(
-            f"declared foreign keys missing from the relationship table: {missing_fks}"
+            "declared foreign keys missing from the relationship table: "
+            + "; ".join(fk_label(entry) for entry in missing_fks)
         )
     if obsolete_fks:
         raise DocumentationError(
-            f"obsolete declared foreign keys in the relationship table: {obsolete_fks}"
+            "obsolete declared foreign keys in the relationship table: "
+            + "; ".join(fk_label(entry) for entry in obsolete_fks)
         )
 
     documented_version = schema_version(readme_text)
