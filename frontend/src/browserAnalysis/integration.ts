@@ -1559,7 +1559,15 @@ async function grantContextSha(
  */
 async function warmOfflineAssets(): Promise<void> {
   try {
-    if (!(await prepareAnalysisShell())) return;
+    // A newly registered worker may still be activating when the grant is
+    // persisted. Offline readiness is only claimed after actual page control;
+    // retry the bounded readiness check instead of racing the installation.
+    let ready = false;
+    for (let attempt = 0; attempt < 8 && !ready; attempt += 1) {
+      ready = await prepareAnalysisShell();
+      if (!ready) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (!ready) return;
     if (typeof performance === 'undefined') return;
     const urls = new Set<string>();
     for (const entry of performance.getEntriesByType('resource')) {
@@ -1940,6 +1948,7 @@ async function localAttempt(
         // the controlling worker. A later browser restart must not depend on
         // timing or on assets that were loaded before the worker controlled us.
         await warmOfflineAssets();
+        await import('./recovery').catch(() => undefined);
         await import('../OfflineRecoveryEntry').catch(() => undefined);
         await warmOfflineAssets();
         api.noteOnlineAuthorization(input.accountId, input.policy.offlineAuthorizationSeconds);
