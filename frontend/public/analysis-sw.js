@@ -35,6 +35,14 @@ const RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 const SHELL = '/index.html';
 const SHELL_META = '/__analysis_shell_policy__';
 const PINS = '/__analysis_runtime_pins__';
+let pinQueue = Promise.resolve();
+
+/** Serialize pin read-modify-write so concurrent acknowledgments cannot overwrite. */
+function withPinLock(task) {
+  const run = pinQueue.then(task, task);
+  pinQueue = run.catch(() => undefined);
+  return run;
+}
 const APP_ROUTE =
   /^\/(?:games\/|history\/|play|watch\/|online\/games\/|dashboard|offline-recovery)/;
 const ASSET = /^\/assets\//;
@@ -191,44 +199,70 @@ self.addEventListener('message', (event) => {
       }),
     );
   }
-  if (data.type === 'PIN_RUNTIME' && typeof data.runtimeId === 'string') {
+  if (data.type === 'PIN_RUNTIME') {
     const port = event.ports && event.ports[0];
     event.waitUntil(
-      (async () => {
+      withPinLock(async () => {
         let ok = false;
         try {
+          if (
+            typeof data.runtimeId !== 'string' ||
+            !/^[0-9a-f]{16}$/.test(data.runtimeId) ||
+            data.build !== BUILD
+          ) {
+            throw new Error('Pin publication identity is invalid');
+          }
           const cache = await caches.open(SHELL_CACHE);
           const existing = await readPins();
           const runtimes = existing && existing.runtimes ? { ...existing.runtimes } : {};
           const files = { ...(runtimes[data.runtimeId]?.files || {}) };
+          let changed = false;
           for (const file of Array.isArray(data.files) ? data.files : []) {
             if (
-              typeof file.path === 'string' &&
-              typeof file.sha256 === 'string' &&
-              /^[0-9a-f]{64}$/.test(file.sha256) &&
-              Number.isSafeInteger(file.bytes) &&
-              file.bytes >= 0
+              typeof file.path !== 'string' ||
+              !/^[A-Za-z0-9._/-]+$/.test(file.path) ||
+              file.path.includes('..') ||
+              typeof file.sha256 !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(file.sha256) ||
+              !Number.isSafeInteger(file.bytes) ||
+              file.bytes < 0 ||
+              file.bytes > 256 * 1024 * 1024
             ) {
+              continue;
+            }
+            const previous = files[file.path];
+            if (previous && (previous.sha256 !== file.sha256 || previous.bytes !== file.bytes)) {
+              // An immutable runtime/path identity cannot change in place.
+              throw new Error('Conflicting immutable runtime pin');
+            }
+            if (!previous) {
               files[file.path] = { sha256: file.sha256, bytes: file.bytes };
+              changed = true;
             }
           }
-          if (Object.keys(files).length > 0) {
+          if (Object.keys(files).length > 0 && Object.keys(files).length <= 512) {
             runtimes[data.runtimeId] = { files, updatedAt: Date.now() };
-            // Preserve a bounded set of compatible runtime inventories; never
-            // drop the identity being published.
             const retained = Object.entries(runtimes)
               .sort((left, right) => (right[1].updatedAt || 0) - (left[1].updatedAt || 0))
               .slice(0, 4);
             const bounded = {};
             for (const [identity, entry] of retained) bounded[identity] = entry;
-            await writeJson(cache, PINS, { schema: 2, runtimes: bounded, savedAt: Date.now() });
-            ok = true;
+            if (changed || !existing) {
+              await writeJson(cache, PINS, { schema: 2, runtimes: bounded, savedAt: Date.now() });
+            }
+            // Acknowledge only after the complete inventory is durably written.
+            if (changed || !existing) {
+              const confirmed = await readPins();
+              ok = Boolean(confirmed && confirmed.runtimes?.[data.runtimeId]);
+            } else {
+              ok = true;
+            }
           }
         } catch {
           ok = false;
         }
         if (port) port.postMessage({ type: 'PIN_RUNTIME_ACK', requestId: data.requestId, ok });
-      })(),
+      }),
     );
   }
   if (data.type === 'CLEAR_ANALYSIS_CACHES') {
@@ -318,6 +352,7 @@ async function runtimeResponse(request) {
 }
 
 const SHELL_MAX_ENTRIES = 96;
+const SHELL_MAX_BYTES = 16 * 1024 * 1024;
 
 async function trimShellCache(cache) {
   try {
@@ -328,9 +363,21 @@ async function trimShellCache(cache) {
       new URL(PINS, self.location.origin).href,
     ]);
     const evictable = requests.filter((request) => !protectedKeys.has(request.url));
-    const excess = evictable.length - SHELL_MAX_ENTRIES;
-    for (const request of evictable.slice(0, Math.max(0, excess))) {
-      await cache.delete(request).catch(() => undefined);
+    const sizes = new Map();
+    let total = 0;
+    for (const request of requests) {
+      const response = await cache.match(request.url);
+      const bytes = Number(response?.headers.get('content-length') ?? 0);
+      sizes.set(request.url, bytes);
+      total += bytes;
+    }
+    while (
+      evictable.length > 0 &&
+      (evictable.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES)
+    ) {
+      const victim = evictable.shift();
+      await cache.delete(victim).catch(() => undefined);
+      total -= sizes.get(victim.url) ?? 0;
     }
   } catch {
     /* Optional storage. */

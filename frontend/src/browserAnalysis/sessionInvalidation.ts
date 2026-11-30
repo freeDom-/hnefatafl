@@ -12,6 +12,7 @@
  * The broadcast is coordination only; losing it cannot resurrect authorization.
  */
 import { AnalysisPersistence } from './persistence';
+import { ApiError } from '../api';
 
 const CHANNEL = 'hnefatafl-analysis-invalidation-v1';
 export const ANALYSIS_INVALIDATION_KEY = 'hnefatafl-analysis-invalidation-v1';
@@ -45,8 +46,10 @@ function tabId(): string {
 
 const TAB_ID = tabId();
 const latestApplied = new Map<string, number>();
-const pendingOrigins = new Map<string, { at: number; epoch: number; promise: Promise<number> }>();
-const COALESCE_MS = 1000;
+const pendingOrigins = new Map<string, Promise<number>>();
+const subscribers = new Set<(account: string, epoch: number) => void>();
+const seenNonces = new Set<string>();
+const nonceOrder: string[] = [];
 
 function persistAndBroadcast(account: string, epoch: number): void {
   const message: Invalidation = {
@@ -82,12 +85,11 @@ function persistAndBroadcast(account: string, epoch: number): void {
  */
 export async function invalidateOfflineSession(account: string): Promise<number> {
   if (!account) return 0;
-  const now = Date.now();
-  const pending = pendingOrigins.get(account);
-  if (pending && now - pending.at < COALESCE_MS) return pending.promise;
-  // One logical invalidation advances the persisted epoch and broadcasts once.
-  // Concurrent cleanup paths (logout plus a known denial, two components) share
-  // this promise instead of each advancing the epoch.
+  const inFlight = pendingOrigins.get(account);
+  if (inFlight) return inFlight;
+  // Only genuinely concurrent cleanup paths for the same logical invalidation
+  // share this promise. A later revocation after this one settles advances the
+  // epoch again instead of being coalesced by an arbitrary time window.
   const promise = (async () => {
     let epoch = -1;
     try {
@@ -100,67 +102,81 @@ export async function invalidateOfflineSession(account: string): Promise<number>
     persistAndBroadcast(account, epoch);
     return epoch;
   })();
-  pendingOrigins.set(account, { at: now, epoch: -1, promise });
+  pendingOrigins.set(account, promise);
   void promise.finally(() => {
-    globalThis.setTimeout(() => {
-      const current = pendingOrigins.get(account);
-      if (current?.promise === promise) pendingOrigins.delete(account);
-    }, COALESCE_MS);
+    if (pendingOrigins.get(account) === promise) pendingOrigins.delete(account);
   });
   return promise;
+}
+
+function acceptInvalidation(message: Partial<Invalidation> | null): void {
+  if (
+    !message ||
+    message.schema !== STORAGE_SCHEMA ||
+    typeof message.account !== 'string' ||
+    !message.account ||
+    message.origin === TAB_ID ||
+    typeof message.nonce !== 'string'
+  ) {
+    return;
+  }
+  if (seenNonces.has(message.nonce)) return;
+  seenNonces.add(message.nonce);
+  nonceOrder.push(message.nonce);
+  while (nonceOrder.length > 128) seenNonces.delete(nonceOrder.shift()!);
+  const epoch = typeof message.epoch === 'number' ? message.epoch : -1;
+  const previous = latestApplied.get(message.account);
+  if (epoch >= 0 && previous !== undefined && epoch <= previous) return;
+  if (epoch >= 0) latestApplied.set(message.account, epoch);
+  // Deliver one accepted event to every subscriber. A subscriber that registers
+  // later cannot consume the event before another subscriber sees it.
+  for (const subscriber of [...subscribers]) subscriber(message.account, epoch);
+}
+
+let ingestionInstalled = false;
+function installIngestion(): void {
+  if (ingestionInstalled) return;
+  ingestionInstalled = true;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel(CHANNEL);
+      channel.addEventListener('message', (event) => {
+        acceptInvalidation(event.data as Partial<Invalidation> | null);
+      });
+    }
+  } catch {
+    // Storage events remain available.
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', (event) => {
+      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      try {
+        acceptInvalidation(JSON.parse(event.newValue) as Partial<Invalidation>);
+      } catch {
+        // Ignore malformed coordination records.
+      }
+    });
+  }
+}
+
+/** Startup authentication rejection invalidates the cached offline identity. */
+export function handleAuthenticationFailure(error: unknown): void {
+  if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) return;
+  try {
+    const cached = globalThis.localStorage?.getItem('hnefatafl-account-cache');
+    if (cached) void invalidateOfflineSession(cached);
+  } catch {
+    // Optional account cache.
+  }
 }
 
 /** Subscribe to invalidations from other tabs; returns an unsubscribe hook. */
 export function onOfflineInvalidation(
   handler: (account: string, epoch: number) => void,
 ): () => void {
-  const deliver = (message: Partial<Invalidation> | null) => {
-    if (
-      !message ||
-      message.schema !== STORAGE_SCHEMA ||
-      typeof message.account !== 'string' ||
-      !message.account ||
-      message.origin === TAB_ID
-    ) {
-      return;
-    }
-    const epoch = typeof message.epoch === 'number' ? message.epoch : -1;
-    const previous = latestApplied.get(message.account);
-    // A delayed duplicate or an older invalidation must not clear a lease that
-    // a newer authorized session established after it was sent.
-    if (epoch >= 0 && previous !== undefined && epoch <= previous) return;
-    if (epoch >= 0) latestApplied.set(message.account, epoch);
-    handler(message.account, epoch);
-  };
-  const cleanups: Array<() => void> = [];
-  try {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel(CHANNEL);
-      const listener = (event: MessageEvent) => {
-        deliver(event.data as Partial<Invalidation> | null);
-      };
-      channel.addEventListener('message', listener);
-      cleanups.push(() => {
-        channel.removeEventListener('message', listener);
-        channel.close();
-      });
-    }
-  } catch {
-    // Fall back to the storage event.
-  }
-  if (typeof window !== 'undefined') {
-    const listener = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY || !event.newValue) return;
-      try {
-        deliver(JSON.parse(event.newValue) as Partial<Invalidation>);
-      } catch {
-        // Ignore malformed coordination records.
-      }
-    };
-    window.addEventListener('storage', listener);
-    cleanups.push(() => window.removeEventListener('storage', listener));
-  }
+  installIngestion();
+  subscribers.add(handler);
   return () => {
-    for (const cleanup of cleanups) cleanup();
+    subscribers.delete(handler);
   };
 }

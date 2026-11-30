@@ -97,6 +97,7 @@ interface ReadinessRecord {
   group: 'base' | 'neural' | 'recovery';
   complete: boolean;
   files: number;
+  urls?: string[];
   verifiedAt: number;
 }
 
@@ -431,6 +432,7 @@ export class AnalysisPersistence {
     group: 'base' | 'neural' | 'recovery',
     files: number,
     complete: boolean,
+    urls?: string[],
   ): Promise<boolean> {
     if (!complete) return false;
     return this.put(METADATA, {
@@ -439,6 +441,7 @@ export class AnalysisPersistence {
       group,
       complete: true,
       files,
+      urls: urls?.slice(0, 256),
       verifiedAt: this.clock(),
     } satisfies ReadinessRecord);
   }
@@ -518,6 +521,10 @@ export class AnalysisPersistence {
       record.revision !== revision
     ) {
       return null;
+    }
+    if (account) {
+      const epoch = await this.accountEpoch(account);
+      if (record.epoch !== epoch) return null;
     }
     return record;
   }

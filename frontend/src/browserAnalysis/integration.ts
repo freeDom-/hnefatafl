@@ -25,7 +25,7 @@ import {
   validateGrantRecord,
 } from './offlineAuthorization';
 import { prepareAnalysisShell, retireAnalysisServiceWorker } from './serviceWorker';
-import { retirementFor } from '../analysisRetirements';
+import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirements';
 import { invalidateOfflineSession, onOfflineInvalidation } from './sessionInvalidation';
 import {
   BrowserAnalysisError,
@@ -1575,7 +1575,8 @@ async function grantContextSha(
  * browser's module cache but not in Cache Storage, so re-fetch them once through
  * the controlling worker. This runs only after a grant was persisted.
  */
-async function warmOfflineAssets(): Promise<boolean> {
+async function warmOfflineAssets(): Promise<{ ready: boolean; urls: string[] }> {
+  const none = { ready: false, urls: [] };
   try {
     // A newly registered worker may still be activating when the grant is
     // persisted. Offline readiness is only claimed after actual page control;
@@ -1585,8 +1586,8 @@ async function warmOfflineAssets(): Promise<boolean> {
       ready = await prepareAnalysisShell();
       if (!ready) await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    if (!ready) return false;
-    if (typeof performance === 'undefined') return false;
+    if (!ready) return none;
+    if (typeof performance === 'undefined') return none;
     const urls = new Set<string>();
     for (const entry of performance.getEntriesByType('resource')) {
       const url = new URL(entry.name, location.href);
@@ -1604,10 +1605,13 @@ async function warmOfflineAssets(): Promise<boolean> {
         }
       }),
     );
-    return fetched.length > 0 && fetched.every(Boolean);
+    return {
+      ready: fetched.length > 0 && fetched.every(Boolean),
+      urls: [...urls],
+    };
   } catch {
     // Optional offline readiness; online analysis is unaffected.
-    return false;
+    return none;
   }
 }
 
@@ -2060,11 +2064,23 @@ async function localAttempt(
         // recovery graph and the page assets it needs are fetched once through
         // the controlling worker. A later browser restart must not depend on
         // timing or on assets that were loaded before the worker controlled us.
-        const firstReady = await warmOfflineAssets();
-        await import('./recovery').catch(() => undefined);
-        await import('../OfflineRecoveryEntry').catch(() => undefined);
-        const secondReady = await warmOfflineAssets();
-        await persistence.saveRuntimeReadiness(runtimeId, 'recovery', 1, firstReady && secondReady);
+        const first = await warmOfflineAssets();
+        let graphLoaded = true;
+        try {
+          await import('./recovery');
+          await import('../OfflineRecoveryEntry');
+        } catch {
+          graphLoaded = false;
+        }
+        const second = await warmOfflineAssets();
+        const urls = [...new Set([...first.urls, ...second.urls])];
+        await persistence.saveRuntimeReadiness(
+          runtimeId,
+          'recovery',
+          urls.length,
+          first.ready && second.ready && graphLoaded,
+          urls,
+        );
         api.noteOnlineAuthorization(
           input.accountId,
           input.policy.offlineAuthorizationSeconds,
@@ -2182,7 +2198,9 @@ async function localAttempt(
  * throw `cancelled`; only explicitly classified failures are marked eligible for
  * server fallback.
  */
-export async function runLocalAnalysis(input: LocalAnalysisInput): Promise<LocalAnalysisOutcome> {
+async function runLocalAnalysisUnreserved(
+  input: LocalAnalysisInput,
+): Promise<LocalAnalysisOutcome> {
   if (input.signal.aborted) {
     throw failure('cancelled', 'Analysis was cancelled', false, 'cancelled');
   }
@@ -2219,23 +2237,6 @@ export async function runLocalAnalysis(input: LocalAnalysisInput): Promise<Local
     );
   }
   assertGeneration(expectedGeneration);
-  if (
-    input.accountId &&
-    retirementFor(
-      `${input.accountId}:${input.basePath}:${input.game.id}:${input.game.version}:${input.cursor}:${input.settings.revision}`,
-    )
-  ) {
-    // An equivalent server fallback may still be admitted. Browser restart or a
-    // disconnected state is not evidence that it retired; do not start
-    // overlapping local computation until authoritative reconciliation succeeds.
-    throw failure(
-      'retirement-pending',
-      'A previous server analysis request may still be running. Retry after it is reconciled.',
-      false,
-      'retirement-pending',
-      true,
-    );
-  }
   if (lastPolicySignature !== null && lastPolicySignature !== signature) {
     // A policy passed directly by the caller also invalidates continuation
     // authorizations issued under the older policy.
@@ -2258,12 +2259,11 @@ export async function runLocalAnalysis(input: LocalAnalysisInput): Promise<Local
       // invalidates this account's persisted grants and contexts so a restart
       // cannot restore a denied authorization.
       invalidateAnalysisAuthorization(input.accountId);
-    } else if (
-      !startOffline &&
-      (classified.category === 'integrity' || classified.category === 'model-unavailable')
-    ) {
-      // A known integrity/model revocation invalidates the affected
-      // continuation resources; it must not leave a stale offline lease behind.
+    } else if (classified.category === 'model-unavailable') {
+      // A known model-publication revocation also invalidates persisted grants,
+      // including when the denial arrives outside grant issuance.
+      invalidateAnalysisAuthorization(input.accountId);
+    } else if (!startOffline && classified.category === 'integrity') {
       contextLeases.clear();
       modelLeases.clear();
     }
@@ -2291,6 +2291,49 @@ export async function runLocalAnalysis(input: LocalAnalysisInput): Promise<Local
       }
     }
     throw classified;
+  }
+}
+
+/**
+ * Execute one logical analysis request locally. Cross-tab ownership is reserved
+ * durably before any runtime initialization, context read or server fallback can
+ * race this position; an equivalent outstanding receipt or another tab's active
+ * local execution blocks admission.
+ */
+export async function runLocalAnalysis(input: LocalAnalysisInput): Promise<LocalAnalysisOutcome> {
+  const key = `${input.accountId ?? ''}:${input.basePath}:${input.game.id}:${input.game.version}:${input.cursor}:${input.settings.revision}`;
+  const admission = await reserveLocalExecution(key, input.accountId);
+  if (!admission.ok) {
+    if (admission.reason === 'retirement') {
+      throw failure(
+        'retirement-pending',
+        'A previous server analysis request may still be running. Retry after it is reconciled.',
+        false,
+        'retirement-pending',
+        true,
+      );
+    }
+    if (admission.reason === 'busy') {
+      throw failure(
+        'busy',
+        'This position is already being analyzed in another tab',
+        false,
+        'analysis-owned-elsewhere',
+        true,
+      );
+    }
+    throw failure(
+      'unauthorized',
+      'Cross-tab analysis ownership could not be established safely',
+      false,
+      'analysis-ownership-unavailable',
+      false,
+    );
+  }
+  try {
+    return await runLocalAnalysisUnreserved(input);
+  } finally {
+    await releaseLocalExecution(key, admission.token);
   }
 }
 

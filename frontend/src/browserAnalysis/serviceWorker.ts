@@ -129,14 +129,22 @@ export function ensureAnalysisServiceWorker(
   const request = (async () => {
     try {
       let worker = await ownRegistration();
-      if (!worker) {
-        worker = await navigator.serviceWorker.register(
-          `${ANALYSIS_SW_URL}?build=${encodeURIComponent(BUILD_ID)}`,
-          {
-            scope: ANALYSIS_SW_SCOPE,
-            updateViaCache: 'none',
-          },
-        );
+      const desired = `${ANALYSIS_SW_URL}?build=${encodeURIComponent(BUILD_ID)}`;
+      const activeBuild = (() => {
+        try {
+          return new URL(worker?.active?.scriptURL ?? '', location.href).searchParams.get('build');
+        } catch {
+          return null;
+        }
+      })();
+      if (!worker || activeBuild !== BUILD_ID) {
+        // Ownership of the feature is separate from ownership of this exact
+        // build. Register the desired build so an old active worker is updated;
+        // the waiting worker is not forced to activate while older tabs exist.
+        worker = await navigator.serviceWorker.register(desired, {
+          scope: ANALYSIS_SW_SCOPE,
+          updateViaCache: 'none',
+        });
       }
       // Only a genuine first installation (no active worker at all) may activate
       // immediately. An update is left waiting even in a new tab, because other
@@ -219,6 +227,17 @@ export async function pinRuntimeAssets(
     ownedController = false;
   }
   if (!ownedController) return false;
+  let controllerBuild: string | null = null;
+  try {
+    controllerBuild = new URL(controller.scriptURL, location.href).searchParams.get('build');
+  } catch {
+    controllerBuild = null;
+  }
+  if (controllerBuild !== BUILD_ID) {
+    // Online analysis may continue through the previous build's worker, but this
+    // page cannot claim build-matched pin publication or offline readiness.
+    return navigator.onLine !== false;
+  }
   const bounded = files
     .filter(
       (file) =>
@@ -247,9 +266,10 @@ export async function pinRuntimeAssets(
       resolve(event.data.ok === true);
     };
     try {
-      controller.postMessage({ type: 'PIN_RUNTIME', runtimeId, files: bounded, requestId }, [
-        channel.port2,
-      ]);
+      controller.postMessage(
+        { type: 'PIN_RUNTIME', runtimeId, files: bounded, requestId, build: BUILD_ID },
+        [channel.port2],
+      );
     } catch {
       clearTimeout(timer);
       channel.port1.close();
@@ -264,9 +284,20 @@ export async function applyAnalysisServiceWorkerUpdate(): Promise<boolean> {
   try {
     const worker = await ownRegistration();
     if (!worker?.waiting) return false;
+    let waitingBuild: string | null = null;
+    try {
+      waitingBuild = new URL(worker.waiting.scriptURL, location.href).searchParams.get('build');
+    } catch {
+      waitingBuild = null;
+    }
+    if (waitingBuild !== BUILD_ID) return false;
     worker.waiting.postMessage({ type: 'SKIP_WAITING' });
-    await waitForController(5_000);
-    return true;
+    // Success means the expected worker actually controls this page, not merely
+    // that an activation message was posted.
+    const controlledNow = await waitForController(5_000);
+    registration = null;
+    shellReady = null;
+    return controlledNow && controlled();
   } catch {
     return false;
   }

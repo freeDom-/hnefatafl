@@ -37,8 +37,8 @@ export const useAuth = () => useContext(Context);
 
 const invalidateOfflineAccount = (account: string) =>
   import('./browserAnalysis/sessionInvalidation').then(
-    (module) => module.invalidateOfflineSession(account),
-    () => undefined,
+    (m) => m.invalidateOfflineSession(account),
+    () => {},
   );
 
 export default function Auth({ children }: { children: ReactNode }) {
@@ -162,7 +162,9 @@ export default function Auth({ children }: { children: ReactNode }) {
       .then((session) => {
         if (alive && expected === generation.current) accept(session, revision);
       })
-      .catch(() => {})
+      .catch((error) => {
+        if (error instanceof ApiError && [401, 403].includes(error.status)) clear();
+      })
       .finally(() => {
         if (alive) setLoading(false);
       });

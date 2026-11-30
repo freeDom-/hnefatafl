@@ -121,6 +121,16 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
         controller.current?.abort();
       });
     });
+    // An invalidation can land between grant verification and subscription.
+    void import('./browserAnalysis/recovery')
+      .then((module) => module.recoveryAuthorizationCurrent(session))
+      .then((current) => {
+        if (!alive || current) return;
+        setTerminated('revoked');
+        setReport(null);
+        controller.current?.abort();
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
       if (timer !== undefined) clearTimeout(timer);

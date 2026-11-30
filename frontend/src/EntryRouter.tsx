@@ -12,7 +12,7 @@ function LoadFailure() {
   return (
     <main className="auth-screen" role="alert">
       <h1>{t('This page could not be loaded.')}</h1>
-      <p>{t('Retry to load the latest application files.')}</p>
+      <p>{t('Retry to load the latest files.')}</p>
       <button className="button primary" onClick={() => location.reload()}>
         {t('Retry')}
       </button>

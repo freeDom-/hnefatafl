@@ -16,6 +16,7 @@ import { normalizeExecutionPolicy, type ExecutionPolicy } from '../analysisPolic
 import {
   OfflineClock,
   contextIdentityHash,
+  grantKey,
   grantPolicy,
   validateGrantEnvelope,
   type GrantPayload,
@@ -65,6 +66,7 @@ export interface RecoverySession {
   policy: ExecutionPolicy;
   runtimeId: string;
   model: ModelManifest | null;
+  epoch: number;
   issuedAt: number;
   expiresAt: number;
 }
@@ -205,11 +207,20 @@ async function verifiedSession(
     clock,
   );
   if (!validated) return null;
-  if (
-    typeof persistence.loadRuntimeReadiness === 'function' &&
-    !(await persistence.loadRuntimeReadiness(grant.runtimeId, 'recovery'))
-  ) {
-    return null;
+  if (typeof persistence.loadRuntimeReadiness === 'function') {
+    const readiness = await persistence.loadRuntimeReadiness(grant.runtimeId, 'recovery');
+    if (!readiness) return null;
+    if (readiness.urls?.length && typeof caches !== 'undefined') {
+      // Readiness is rechecked at recovery time; an evicted mandatory chunk
+      // invalidates the claim instead of failing later during import.
+      for (const url of readiness.urls) {
+        try {
+          if (!(await caches.match(url))) return null;
+        } catch {
+          return null;
+        }
+      }
+    }
   }
   return {
     accountId: account,
@@ -228,6 +239,7 @@ async function verifiedSession(
     policy: storedPolicy,
     runtimeId: grant.runtimeId,
     model,
+    epoch: grant.epoch,
     issuedAt: Number(payload.issued_at),
     expiresAt: Number(payload.expires_at),
   };
@@ -271,11 +283,12 @@ export async function loadOfflineRecovery(
     }
   }
   if (!accountHint) return null;
-  const grants = (await persistence.allGrants()).filter(
-    (grant) =>
-      grant.account === accountHint &&
-      grant.gameId === route.gameId &&
-      grant.basePath === route.basePath,
+  const all =
+    typeof persistence.listGrants === 'function'
+      ? await persistence.listGrants(accountHint)
+      : (await persistence.allGrants()).filter((grant) => grant.account === accountHint);
+  const grants = all.filter(
+    (grant) => grant.gameId === route.gameId && grant.basePath === route.basePath,
   );
   const newestAccount = grants[0]?.account;
   if (!newestAccount) return null;
@@ -287,6 +300,36 @@ export async function loadOfflineRecovery(
     if (session) return session;
   }
   return null;
+}
+
+/** Recheck persisted ownership after asynchronous restoration/UI subscription. */
+export async function recoveryAuthorizationCurrent(
+  session: RecoverySession,
+  now = Date.now(),
+  persistence: AnalysisPersistence = new AnalysisPersistence(),
+): Promise<boolean> {
+  if (now >= session.expiresAt * 1000) return false;
+  if (typeof persistence.accountEpoch !== 'function') return true;
+  const epoch = await persistence.accountEpoch(session.accountId);
+  if (epoch !== session.epoch) return false;
+  const stored = await persistence.loadGrant(
+    grantKey(
+      session.accountId,
+      session.basePath,
+      session.gameId,
+      session.version,
+      session.revision,
+      session.runtimeId,
+      session.model
+        ? {
+            publicationId: session.model.publicationId,
+            onnxSha256: session.model.onnxSha256,
+          }
+        : null,
+    ),
+    session.accountId,
+  );
+  return Boolean(stored && stored.epoch === epoch);
 }
 
 /** Projection used when the deferred integration is constructed from recovery. */

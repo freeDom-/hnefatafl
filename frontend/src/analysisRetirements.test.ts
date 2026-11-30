@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_GLOBAL_RETIREMENTS,
+  __persistedRetirementCount,
   MAX_RETIREMENTS,
   __resetRetirements,
-  addRetirement,
+  addRetirement as rawAddRetirement,
+  type RetirementRecord,
   reconcileRetirements,
   restorePersistedRetirements,
   retirementCount,
@@ -13,6 +15,26 @@ import {
   settleRetirement,
 } from './analysisRetirements';
 import { setCSRF } from './api';
+
+function fieldsFromKey(key: string) {
+  const [account, basePath, gameId, version, cursor, revision] = key.split(':');
+  return {
+    account: account || null,
+    basePath,
+    gameId,
+    version: Number(version),
+    cursor: Number(cursor),
+    revision: Number(revision),
+  };
+}
+
+function addRetirement(
+  key: string,
+  record: RetirementRecord,
+  options: { requireDurable?: boolean } = {},
+) {
+  return rawAddRetirement(key, { ...record, ...fieldsFromKey(key) }, options);
+}
 
 function record(receipt: string) {
   return {
@@ -56,14 +78,17 @@ describe('analysis retirement records', () => {
   it('are bounded without evicting older potentially active work', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
       expect(
-        await addRetirement(
-          retirementKey('a', '/games', `g${index}`, 0, 0, 1),
-          record(`r${index}`),
-        ),
+        await addRetirement(retirementKey('a', '/games', `g${index}`, 0, 0, 1), {
+          ...record(`r${index}`),
+          account: 'a',
+        }),
       ).toBe(true);
     }
     expect(
-      await addRetirement(retirementKey('a', '/games', 'overflow', 0, 0, 1), record('overflow')),
+      await addRetirement(retirementKey('a', '/games', 'overflow', 0, 0, 1), {
+        ...record('overflow'),
+        account: 'a',
+      }),
     ).toBe(false);
     expect(retirementCount()).toBe(MAX_RETIREMENTS);
     expect(retirementFor(retirementKey('a', '/games', 'g0', 0, 0, 1))?.receipt).toBe('r0');
@@ -262,7 +287,7 @@ describe('analysis retirement records', () => {
   });
 
   it('removes only the exact receipt with explicit evidence', async () => {
-    const key = retirementKey('a', '/games', 'g1', 0, 0, 1);
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
     await addRetirement(key, record('receipt'));
     expect(await settleRetirement(key, 'other')).toBe(false);
     expect(retirementCount()).toBe(1);
@@ -273,8 +298,8 @@ describe('analysis retirement records', () => {
   it('keeps records independent per account and position identity', async () => {
     const first = retirementKey('a', '/games', 'g1', 0, 0, 1);
     const second = retirementKey('b', '/games', 'g1', 0, 0, 1);
-    expect(await addRetirement(first, record('first'))).toBe(true);
-    expect(await addRetirement(second, record('second'))).toBe(true);
+    expect(await addRetirement(first, { ...record('first'), account: 'a' })).toBe(true);
+    expect(await addRetirement(second, { ...record('second'), account: 'b' })).toBe(true);
     expect(retirementFor(first)?.receipt).toBe('first');
     expect(retirementFor(second)?.receipt).toBe('second');
   });

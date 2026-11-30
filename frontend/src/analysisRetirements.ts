@@ -30,6 +30,22 @@ export interface RetirementRecord {
 export const MAX_RETIREMENTS = 64;
 export const MAX_GLOBAL_RETIREMENTS = 256;
 const STORAGE_PREFIX = 'hnefatafl-analysis-retirement-v2:';
+const CLAIM_PREFIX = 'hnefatafl-analysis-local-claim-v1:';
+const CLAIM_MS = 120_000;
+const TAB_TOKEN = (() => {
+  try {
+    const stored = globalThis.sessionStorage?.getItem('hnefatafl-analysis-tab');
+    if (stored) return stored;
+    const created =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`;
+    globalThis.sessionStorage?.setItem('hnefatafl-analysis-tab', created);
+    return created;
+  } catch {
+    return `${Date.now()}-${Math.random()}`;
+  }
+})();
 const STORAGE_SCHEMA = 2;
 const records = new Map<string, RetirementRecord>();
 
@@ -177,9 +193,25 @@ function readPersisted(key: string): RetirementRecord | null {
   try {
     const encoded = target.getItem(storageKey(key));
     if (!encoded) return null;
-    const envelope = JSON.parse(encoded) as { schema?: unknown; record?: unknown } | null;
+    const envelope = JSON.parse(encoded) as {
+      schema?: unknown;
+      key?: unknown;
+      record?: unknown;
+    } | null;
     if (!envelope || envelope.schema !== STORAGE_SCHEMA) return null;
-    return validPersistedRecord(envelope.record);
+    const record = validPersistedRecord(envelope.record);
+    if (!record) return null;
+    const expected = retirementKey(
+      record.account,
+      record.basePath,
+      record.gameId,
+      record.version,
+      record.cursor,
+      record.revision,
+    );
+    if (expected !== key) return null;
+    if (envelope.key !== undefined && envelope.key !== key) return null;
+    return record;
   } catch {
     return null;
   }
@@ -196,7 +228,7 @@ function persistRecord(key: string, record: RetirementRecord): boolean {
       const parsed = JSON.parse(existing) as { record?: { receipt?: unknown } } | null;
       if (parsed?.record?.receipt && parsed.record.receipt !== record.receipt) return false;
     }
-    target.setItem(name, JSON.stringify({ schema: STORAGE_SCHEMA, record }));
+    target.setItem(name, JSON.stringify({ schema: STORAGE_SCHEMA, key, record }));
     const confirmed = readPersisted(key);
     return Boolean(confirmed && confirmed.receipt === record.receipt);
   } catch {
@@ -232,6 +264,26 @@ export function restorePersistedRetirements(): number {
       if (records.has(key)) continue;
       records.set(key, record);
       restored += 1;
+    }
+    // Bound settlement tombstones and remove only old, unambiguous evidence.
+    const tombstones: Array<{ name: string; at: number }> = [];
+    for (let index = 0; index < target.length; index += 1) {
+      const name = target.key(index);
+      if (!name || keyFromStorage(name, { settled: true }) === null) continue;
+      try {
+        const value = JSON.parse(target.getItem(name) ?? '') as { settledAt?: unknown } | null;
+        tombstones.push({
+          name,
+          at: typeof value?.settledAt === 'number' ? value.settledAt : 0,
+        });
+      } catch {
+        target.removeItem(name);
+      }
+    }
+    tombstones.sort((left, right) => right.at - left.at);
+    for (const entry of tombstones.slice(256)) target.removeItem(entry.name);
+    for (const entry of tombstones) {
+      if (Date.now() - entry.at > 60 * 60_000) target.removeItem(entry.name);
     }
   } catch {
     return restored;
@@ -336,6 +388,109 @@ export function retirementFor(key: string): RetirementRecord | undefined {
   return records.get(key);
 }
 
+interface LocalExecutionClaim {
+  key: string;
+  owner: string;
+  account: string | null;
+  expiresAt: number;
+}
+
+function claimStorageKey(key: string): string {
+  return `${CLAIM_PREFIX}${encodeURIComponent(key)}`;
+}
+
+function readLocalClaim(key: string, now = Date.now()): LocalExecutionClaim | null {
+  const target = retirementStorage();
+  if (!target) return null;
+  try {
+    const raw = target.getItem(claimStorageKey(key));
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<LocalExecutionClaim> | null;
+    if (
+      !value ||
+      value.key !== key ||
+      typeof value.owner !== 'string' ||
+      !value.owner ||
+      typeof value.expiresAt !== 'number' ||
+      value.expiresAt <= now
+    ) {
+      return null;
+    }
+    return value as LocalExecutionClaim;
+  } catch {
+    return null;
+  }
+}
+
+export interface LocalExecutionAdmission {
+  ok: boolean;
+  reason: 'retirement' | 'busy' | 'unavailable' | null;
+  token: string | null;
+}
+
+/**
+ * Durably reserve this position for local execution. The check and reservation
+ * happen under the same cross-tab lock that guards fallback receipt admission,
+ * so another tab cannot observe "no receipt" and then submit overlapping work.
+ */
+export async function reserveLocalExecution(
+  key: string,
+  account: string | null,
+): Promise<LocalExecutionAdmission> {
+  return withRetirementLock(() => {
+    if (readPersisted(key)) return { ok: false, reason: 'retirement', token: null };
+    const existing = readLocalClaim(key);
+    if (existing && existing.owner !== TAB_TOKEN) {
+      return { ok: false, reason: 'busy', token: null };
+    }
+    const token = `${TAB_TOKEN}:${Date.now()}:${Math.random()}`;
+    const claim: LocalExecutionClaim = {
+      key,
+      owner: TAB_TOKEN,
+      account,
+      expiresAt: Date.now() + CLAIM_MS,
+    };
+    const target = retirementStorage();
+    if (target) {
+      try {
+        target.setItem(claimStorageKey(key), JSON.stringify(claim));
+        const confirmed = readLocalClaim(key);
+        if (!confirmed || confirmed.owner !== TAB_TOKEN) {
+          return { ok: false, reason: 'unavailable', token: null };
+        }
+      } catch {
+        // Without durable coordination a second tab could overlap this work.
+        return { ok: false, reason: 'unavailable', token: null };
+      }
+    } else {
+      const locks = (navigator as { locks?: unknown } | undefined)?.locks;
+      if (!locks) return { ok: false, reason: 'unavailable', token: null };
+    }
+    return { ok: true, reason: null, token };
+  });
+}
+
+export async function releaseLocalExecution(key: string, token: string | null): Promise<void> {
+  if (!token) return;
+  await withRetirementLock(() => {
+    const target = retirementStorage();
+    if (!target) return;
+    try {
+      const existing = readLocalClaim(key);
+      if (existing && existing.owner === TAB_TOKEN) {
+        target.removeItem(claimStorageKey(key));
+      }
+    } catch {
+      // Expiry bounds a temporarily stale local claim; it is never retirement.
+    }
+  });
+}
+
+/** Test/diagnostic visibility without exposing analysis content. */
+export function localExecutionClaimOwner(key: string): string | null {
+  return readLocalClaim(key)?.owner ?? null;
+}
+
 /**
  * Reserve bounded ownership before any fallback request is submitted.
  *
@@ -352,6 +507,8 @@ export async function addRetirement(
     if (existing) return existing.receipt === record.receipt;
     const persisted = readPersisted(key);
     if (persisted && persisted.receipt !== record.receipt) return false;
+    const claim = readLocalClaim(key);
+    if (claim && claim.owner !== TAB_TOKEN) return false;
     // Capacity is decided from durable ownership, not only this tab's cache, so
     // concurrent tabs cannot jointly exceed the bounds.
     const shared = persistedRecords();
@@ -389,6 +546,10 @@ export function retirementCount(): number {
   return records.size;
 }
 
+export function __persistedRetirementCount(): number {
+  return persistedRecords().length;
+}
+
 /** Test-only/reset hook; production callers never clear potentially active work. */
 export function __resetRetirements(): void {
   records.clear();
@@ -400,7 +561,9 @@ export function __resetRetirements(): void {
       const name = target.key(index);
       if (
         name &&
-        (keyFromStorage(name) !== null || keyFromStorage(name, { settled: true }) !== null)
+        (keyFromStorage(name) !== null ||
+          keyFromStorage(name, { settled: true }) !== null ||
+          name.startsWith(CLAIM_PREFIX))
       ) {
         names.push(name);
       }

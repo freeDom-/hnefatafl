@@ -49,7 +49,11 @@ Files retain their original names and revisions; superseded runs are not deleted
   grants with pinned public keys, transactional revocation epochs, persistent
   canonical contexts/model catalogue, a narrow restarted-browser recovery entry and
   restart-safe fallback retirement metadata are implemented and covered by software
-  tests. The U01–U10 resilience probes pass on build `5f82e4dd…` (Jarl all rulesets and
+  tests. The V01–V07 software corrections are recorded in
+  [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);
+  their production rerun was blocked by a host filesystem failure, so no new
+  production claim is made for those corrections. The U01–U10 resilience probes
+  pass on build `5f82e4dd…` (Jarl all rulesets and
   neural MCTS, manifest-pin substitution/wrong-pin, route/account scoping,
   cross-tab revocation, cancellation, missing-resource): see
   [`browser-analysis-phase6-u01-u10-2026-11-30.json`](evidence/browser-analysis-phase6-u01-u10-2026-11-30.json).
