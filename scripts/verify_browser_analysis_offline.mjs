@@ -28,6 +28,7 @@ const password = argument('password', process.env.BROWSER_ANALYSIS_PASSWORD);
 const output = argument('output');
 const profile = resolve(argument('profile', '/tmp/hnefatafl-p6-profile'));
 const neural = process.argv.includes('--neural');
+const crossTabLogout = process.argv.includes('--cross-tab-logout');
 const ruleset = argument('ruleset', 'brandubh');
 if (neural && ruleset !== 'brandubh') throw new Error('The staged smoke model is brandubh only');
 if (!password) throw new Error('Provide --password or BROWSER_ANALYSIS_PASSWORD');
@@ -254,6 +255,41 @@ if (!prepared.controlled || prepared.grants < 1 || prepared.contexts < 1) {
   await rm(profile, { recursive: true, force: true });
   process.exit(3);
 }
+if (crossTabLogout) {
+  // A second tab performs an explicit invalidation; the preparing tab must clear
+  // its persisted grant through cross-tab coordination even though no logout
+  // button was used in that tab.
+  const other = await context.newPage();
+  await other.goto(`${baseUrl}/`, { waitUntil: 'load' });
+  await other.evaluate(async ({ accountId }) => {
+    const channel = new BroadcastChannel('hnefatafl-analysis-invalidation-v1');
+    channel.postMessage({
+      schema: 1,
+      account: accountId,
+      nonce: 'cross-tab-probe',
+      origin: 'probe-other-tab',
+      epoch: 99,
+      at: Date.now(),
+    });
+    channel.close();
+  }, { accountId });
+  await other.close();
+  await page.waitForTimeout(1500);
+  const remaining = await page.evaluate(
+    () =>
+      new Promise((resolvePromise) => {
+        const open = indexedDB.open('hnefatafl-browser-analysis');
+        open.onsuccess = () => {
+          const request = open.result.transaction('grants', 'readonly').objectStore('grants').getAll();
+          request.onsuccess = () => resolvePromise(request.result.length);
+          request.onerror = () => resolvePromise(-1);
+        };
+        open.onerror = () => resolvePromise(-1);
+      }),
+  );
+  check('cross-tab invalidation removed the persisted grant', remaining === 0, remaining);
+}
+
 await page.waitForTimeout(500);
 
 await context.close();
@@ -275,6 +311,18 @@ offlinePage.on('response', (response) => {
 await offlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
 await offlinePage.waitForSelector('h1', { timeout: 120_000 });
 const heading = await offlinePage.locator('h1').first().textContent();
+if (crossTabLogout) {
+  check(
+    'a logged-out account cannot restore offline authorization',
+    !/Offline analysis recovery/.test(heading ?? ''),
+    heading,
+  );
+  if (output) await writeFile(output, JSON.stringify(report, null, 2));
+  await context.close();
+  await rm(profile, { recursive: true, force: true });
+  console.log(JSON.stringify({ checks: report.checks, failures }, null, 2));
+  process.exit(failures.length ? 1 : 0);
+}
 check('offline restart enters the recovery surface', /Offline analysis recovery/.test(heading ?? ''), heading);
 if (!/Offline analysis recovery/.test(heading ?? '')) {
   const body = await offlinePage.locator('body').innerText();

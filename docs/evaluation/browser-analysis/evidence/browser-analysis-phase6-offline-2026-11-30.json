@@ -160,6 +160,26 @@
         "http://127.0.0.1:8811/api/models",
         "http://127.0.0.1:8811/api/games/df738b0c33e74d829a3727f8b2213068"
       ]
+    },
+    "cross_tab_logout": {
+      "measurements": {
+        "onlinePreparationMs": 3984,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2169,
+        "storageQuotaBytes": 10752568045,
+        "storageUsageBytes": 15149805
+      },
+      "checks": 11,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
+        "builtAt": "2026-11-30T10:57:56.461Z"
+      }
     }
   },
   "guarantees_shown": [
@@ -170,7 +190,8 @@
     "no successful API response during offline recovery/analysis",
     "zero optional server computation added by the offline analysis phase",
     "cancellation/restart and explicit missing-runtime-resource failure",
-    "genuine online revalidation after reconnection"
+    "genuine online revalidation after reconnection",
+    "cross-tab explicit invalidation removes the persisted grant and prevents offline restoration"
   ],
   "remaining_gates": [
     "storage pressure/quota exhaustion and browser eviction in a production browser",
