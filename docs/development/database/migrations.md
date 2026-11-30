@@ -8,7 +8,6 @@ Operational update/backup/recovery commands remain in [Updating](../../installat
 
 ## Schema management and migrations
 
-
 ### Initialization and upgrade
 
 `create_app()` constructs `Store($HNEFATAFL_DATA_DIR/hnefatafl.sqlite3)` during
@@ -18,14 +17,15 @@ application startup. A new `Store`:
 2. Enables WAL and creates the original base tables (`games`, `players`, `jobs`,
    `model_history`) with `executescript`. This bootstrap DDL and the WAL setting are
    outside the immediate migration transaction described next.
-3. Enters an immediate transaction, refuses a `PRAGMA user_version` newer than
-   `SCHEMA_VERSION` (26), and applies additive base tables/indexes/columns.
+3. Enters an immediate transaction, refuses a `PRAGMA user_version` newer than the application
+   `SCHEMA_VERSION` (see [current schema version](README.md#schema-version)), and
+   applies additive base tables/indexes/columns.
 4. Calls `migrate_accounts` (including its normalization collision preflight),
    then `migrate_online`, then `migrate_profiles`. `migrate_online` calls
    `migrate_leagues`; `migrate_leagues` calls `migrate_league_recovery`. Catalog
    seeding and bounded historical backfills run inside this hierarchy, not as a
    separate migration phase.
-5. Writes `PRAGMA user_version=26` last and commits. Any exception inside the
+5. Writes the current schema version to `PRAGMA user_version` last and commits. Any exception inside the
    versioned migration transaction rolls that transaction back; SQLite DDL is
    transactional. WAL mode itself is a persistent database property and is not
    rolled back, and base bootstrap tables created before the transaction can remain
@@ -50,8 +50,9 @@ follow [Updating](../../installation/updating.md), not a hand-written SQL sequen
 
 ### Versioning and compatibility
 
-- `SCHEMA_VERSION=26` is a single global ceiling. Individual migration modules are
-  idempotent helpers, not independently versioned databases.
+- The application `SCHEMA_VERSION` (see [current schema version](README.md#schema-version))
+  is a single global ceiling. Individual migration modules are idempotent helpers,
+  not independently versioned databases.
 - `CREATE TABLE/INDEX IF NOT EXISTS` and conditional `ALTER TABLE ... ADD COLUMN`
   make repeated startup safe. Some additive indexes were intentionally added without
   a version bump; semantic/schema changes that must block older releases or affect
@@ -75,7 +76,7 @@ follow [Updating](../../installation/updating.md), not a hand-written SQL sequen
 - Migrations are forward-only. There is no down-migration command, automatic
   schema downgrade or portable reverse migration.
 - A pre-upgrade snapshot is not automatically a safe downgrade target after a
-  successful migration. Deployment preflight refuses replacing a schema-26 live
+  successful migration. Deployment preflight refuses replacing a current-schema live
   database with an older-schema snapshot; manual reviewed recovery is required.
   Operational procedures are in [Updating](../../installation/updating.md) and
   [Deployment internals](../deployment.md#retention-snapshots-and-schema-authority).
@@ -96,9 +97,7 @@ League tables are part of this retained inventory. New authoritative online/leag
 tables must be added to the appropriate ordered list and to restore tests;
 derived/cache tables must not silently become authority.
 
-
 ## Database development and testing
-
 
 ### Source map
 
@@ -213,6 +212,12 @@ suites on a constrained host; use `make check` for the full repository gate and
 `make deployment-cross-version` only when its built-frontend/historical-ref
 prerequisites are available. See [Testing](../testing.md).
 
+The automated validator checks the canonical table inventory, table-reference
+primary-key column order, every Mermaid primary-key declaration, declared foreign-key
+column order/nullability/deletion action and the single current schema-version
+reference. It does not attempt to prove Mermaid cardinalities, prose claims or
+application-only conditional invariants; those remain review responsibilities.
+
 ### Concurrency, security and review checklist
 
 - Wrap read-then-write mutations in `BEGIN IMMEDIATE` and preserve expected versions.
@@ -224,5 +229,4 @@ prerequisites are available. See [Testing](../testing.md).
 - Preserve append-only audit/result rows and rune non-recycling.
 - Verify backup/restore of the whole data root, not just the main database file,
   after schema changes.
-
 

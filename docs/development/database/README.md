@@ -10,7 +10,6 @@ migrations, retention and testing are in [Migrations and testing](migrations.md)
 
 ## Database system and architecture
 
-
 | Topic | Implementation |
 | --- | --- |
 | Engine | SQLite through Python's standard-library `sqlite3`; no separate database server and no supported PostgreSQL/MySQL alternative |
@@ -19,11 +18,20 @@ migrations, retention and testing are in [Migrations and testing](migrations.md)
 | Primary database | `$HNEFATAFL_DATA_DIR/hnefatafl.sqlite3`, with runtime `-wal`/`-shm` sidecars; a consistent backup is a stopped-writer/supported snapshot, not an independent live-file copy |
 | Default data root | `./data`; production installation uses `/var/lib/hnefatafl` |
 | Other SQLite files | One Optuna `study.sqlite3` inside its owning job directory; these are extracted/validated as job archives, not migrated by the application schema |
-| Schema version | `PRAGMA user_version = 26`, also exposed as `hnefatafl.storage.SCHEMA_VERSION` (defined in `hnefatafl/online_migrations.py`) |
+| Schema version | [Current schema version](#schema-version) |
 | Configuration | `HNEFATAFL_DATA_DIR` selects the data root. There is no database-host, port, username or password setting |
 | Emergency writer wait | `SQLITE_BUSY_MS = 15_000` in `hnefatafl/storage.py`; not an environment setting |
 | Online writer lease pool | At most four idle reusable connections (`MAX_IDLE_ONLINE_WRITERS`) |
 | Deployment topology | One API process owns the database. Docker is not a supported first-party deployment; SQLite is a local-file database, not a network database service |
+
+### Schema version
+
+Current schema version: `26` (`PRAGMA user_version`; exported as
+`hnefatafl.storage.SCHEMA_VERSION` from `hnefatafl/online_migrations.py`). This is
+the single current-version reference for the Database subchapter; the
+[migration reference](migrations.md) links here rather than repeating it. Historical
+schema numbers in Installation/Updating and release notes describe their own
+revisions and are intentionally preserved.
 
 The application deliberately stores variable domain documents as JSON in a small
 number of columns (`games.data`, `jobs.data`, `tournaments.data`,
@@ -81,7 +89,7 @@ migration work itself is transactional and the schema version is published last.
 
 ### Foreign-key enforcement
 
-Foreign-key declarations below document intended relationships, but SQLite enables
+Foreign-key declarations in the [data model](data-model.md#declared-foreign-keys) document intended relationships, but SQLite enables
 foreign-key enforcement per connection and defaults it off. `Store` enables it only
 for `reuse_writer=True` connections (the online writer path). General
 `Store.connection()` leases used by most account, game, analysis, training,
@@ -130,32 +138,16 @@ Deleting a job, model or game does not automatically delete unrelated filesystem
 artifacts. The deletion paths coordinate database state and owned directories
 transactionally where documented; model and job lifetimes are independent.
 
-
-## Development references
+## References
 
 - [Data model, table reference and ER diagrams](data-model.md)
 - [Schema management, migrations and database testing](migrations.md)
-- [Architecture overview](../architecture.md)
-- [Configuration](../../installation/configuration.md#optional-browser-local-analysis) for `HNEFATAFL_DATA_DIR`-adjacent deployment settings
-- [Updating and recovery](../../installation/updating.md) for operational backup, update, restore and rollback procedures
-- [Testing](../testing.md) for full and focused suite commands
-
-## Related references
-
-
 - [Architecture overview](../architecture.md) for module and deployment boundaries.
-- [Accounts](../accounts.md), [Security](../security.md) for authentication, profiles and
-  authorization semantics.
-- [Game authority](../game-authority.md), [Analysis](../analysis.md) for local game and
-  analysis payload/lifecycle contracts.
-- [Online authority](../online-authority.md), [Rating authority](../rating-authority.md),
-  [League authority](../league-authority.md), [Tournament authority](../tournament-authority.md)
-  and [Progression authority](../progression-authority.md) for domain rules.
-- [Training data](../training-data.md), [Worker protocol](../worker-protocol.md) for
-  filesystem/checkpoint/worker boundaries.
-- [Installation data root](../../installation/installation.md#data-and-configuration),
-  [Updating and recovery](../../installation/updating.md) and
-  [Deployment internals](../deployment.md) for operator backup, update, restore and
-  rollback procedures.
-- [Testing](../testing.md) for suite commands and resource limits.
-
+- [Core configuration](../../installation/configuration.md#core) for `HNEFATAFL_DATA_DIR`.
+- [Accounts](../accounts.md) and [Security](../security.md) for authentication, profiles and authorization semantics.
+- [Game authority](../game-authority.md) and [Analysis](../analysis.md) for local game and analysis payload/lifecycle contracts.
+- [Online authority](../online-authority.md), [Rating authority](../rating-authority.md), [League authority](../league-authority.md), [Tournament authority](../tournament-authority.md) and [Progression authority](../progression-authority.md) for domain rules.
+- [Training data](../training-data.md) and [Worker protocol](../worker-protocol.md) for filesystem/checkpoint/worker boundaries.
+- [Installation data root](../../installation/installation.md#data-and-configuration) and [Updating and recovery](../../installation/updating.md) for operator data-root, backup, restore and rollback procedures.
+- [Deployment internals](../deployment.md) for updater/transaction/schema-authority implementation.
+- [Testing](../testing.md) for full and focused suite commands.

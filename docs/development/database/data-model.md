@@ -8,7 +8,6 @@ SQLite names.
 
 ## Data model
 
-
 The entity diagrams use actual table names and show declared/application
 relationships. Cardinality is read left-to-right: `||` = exactly one, `|o` = zero or
 one, `}o` = zero or many. Where one line represents two seat columns (for example
@@ -215,7 +214,7 @@ erDiagram
   online_games ||--o{ online_moves : "accepted moves"
   online_games ||--o{ online_results : "result revisions"
   accounts |o--o{ online_results : "abandoned account"
-  online_results |o--o{ online_results : "supersedes"
+  online_results |o--o| online_results : "supersedes previous revision"
   online_games ||--o{ online_game_start_ratings : "captures start ratings"
   accounts ||--o{ online_game_start_ratings : "start rating"
   online_games ||--o| online_void_audit : "void record"
@@ -305,7 +304,10 @@ erDiagram
 `online_moves` is append-only. Its uniqueness is composite: `UNIQUE(game_id, game_version)`, not a globally unique `game_version`. Result
 revisions never rewrite the original result; the current revision is selected by
 `online_games.result_revision`, with a deferred composite foreign key to
-`online_results`. `rating_events` retains applied/withdrawn history and a monotonic
+`online_results`. A result row may reference at most one predecessor
+(`supersedes IS NULL` for revision 1, otherwise `supersedes = revision - 1`) and
+at most one successor; the composite primary key and revision CHECK make the chain
+linear, not branching. `rating_events` retains applied/withdrawn history and a monotonic
 global sequence; `rating_applications` and `player_ratings` are derived, rebuildable
 projections; `rating_events` is the retained mutable rating ledger. `online_creation_metrics`, the timeout gate and gate audit are operational
 state, not gameplay authority.
@@ -545,102 +547,104 @@ AI-vs-AI tournament runs; it is not `player_tournaments`.
 ## Declared foreign keys
 
 This is the complete declared foreign-key inventory from `PRAGMA foreign_key_list`
-on a fresh schema. "Required (PK)" means the child column is part of its primary
-key and application inserts always populate it; SQLite legacy rowid tables do not
-automatically add `NOT NULL` to every TEXT primary-key column. Composite rows are one
-foreign key with multiple columns. `Foreign-key enforcement` in the
-[Database overview](README.md#foreign-key-enforcement) explains why these
-declarations are not uniformly enforced on every connection.
+on a fresh schema. Composite rows are one foreign key with multiple columns, in the
+exact order returned by the pragma. `Schema nullability` is the literal
+`PRAGMA table_info.notnull` result per child column: `NULL` means SQLite does not
+enforce `NOT NULL` for that column, not that the application may omit it. `NULL` on
+a TEXT primary key such as `online_games.id` is the SQLite rowid-table PK rule; the
+separate `Application requirement` column records the application-level contract.
+`Required (PK)` means application inserts always populate the column as part of the
+primary key. Conditional application invariants remain in the lifecycle text and are
+not inferred by the validator.
 
-| Child column(s) | Parent column(s) | Nullability | On delete |
-| --- | --- | --- | --- |
-| `account_portrait_selection.portrait_id` | `portrait_catalog.id` | Required | NO ACTION |
-| `account_portrait_selection.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `account_portraits.source_achievement_id` | `achievement_catalog.id` | Optional | NO ACTION |
-| `account_portraits.portrait_id` | `portrait_catalog.id` | Required (PK) | NO ACTION |
-| `account_portraits.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `achievement_awards.achievement_id` | `achievement_catalog.id` | Required (PK) | NO ACTION |
-| `achievement_awards.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `game_participants.account_id` | `accounts.id` | Required | NO ACTION |
-| `game_participants.game_id` | `games.id` | Required (PK) | NO ACTION |
-| `games.owner_account_id` | `accounts.id` | Optional | NO ACTION |
-| `league_achievement_evidence.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
-| `league_achievement_evidence.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_achievement_progress.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_achievement_reconciliation.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
-| `league_achievement_reconciliation.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_active_players.game_id` | `league_games.game_id` | Required | NO ACTION |
-| `league_active_players.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_audit.season_id` | `league_seasons.id` | Optional | NO ACTION |
-| `league_audit.actor_id` | `accounts.id` | Optional | NO ACTION |
-| `league_contributions.season_id` | `league_seasons.id` | Required | NO ACTION |
-| `league_contributions.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_contributions.game_id` | `league_games.game_id` | Required (PK) | NO ACTION |
-| `league_games.second_account` | `accounts.id` | Required | NO ACTION |
-| `league_games.first_account` | `accounts.id` | Required | NO ACTION |
-| `league_games.season_id` | `league_seasons.id` | Required | NO ACTION |
-| `league_games.game_id` | `online_games.id` | Required (PK) | NO ACTION |
-| `league_queue.request_id` | `league_requests.id` | Required | NO ACTION |
-| `league_queue.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_rebuild_jobs.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
-| `league_requests.game_id` | `league_games.game_id` | Optional | NO ACTION |
-| `league_requests.account_id` | `accounts.id` | Required | NO ACTION |
-| `league_settlement_queue.season_id` | `league_seasons.id` | Required | NO ACTION |
-| `league_settlement_queue.game_id` | `league_games.game_id` | Required (PK) | NO ACTION |
-| `league_side_balance.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_side_pairs.second_account` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_side_pairs.first_account` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_standings.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `league_standings.season_id` | `league_seasons.id` | Required (PK) | NO ACTION |
-| `online_game_start_ratings.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `online_game_start_ratings.game_id` | `online_games.id` | Required (PK) | NO ACTION |
-| `online_games.id`, `online_games.result_revision` | `online_results.game_id`, `online_results.revision` | Optional until completed | NO ACTION |
-| `online_games.defenders_id` | `accounts.id` | Optional | NO ACTION |
-| `online_games.attackers_id` | `accounts.id` | Optional | NO ACTION |
-| `online_games.creator_id` | `accounts.id` | Required | NO ACTION |
-| `online_games.match_id` | `online_matches.id` | Required | NO ACTION |
-| `online_gate_audit.actor_id` | `accounts.id` | Optional | NO ACTION |
-| `online_matches.opponent_id` | `accounts.id` | Optional | NO ACTION |
-| `online_matches.creator_id` | `accounts.id` | Required | NO ACTION |
-| `online_moves.game_id` | `online_games.id` | Required (PK) | NO ACTION |
-| `online_results.game_id`, `online_results.supersedes` | `online_results.game_id`, `online_results.revision` | Optional (`supersedes` NULL for revision 1) | NO ACTION |
-| `online_results.abandoned_account_id` | `accounts.id` | Optional | NO ACTION |
-| `online_results.game_id` | `online_games.id` | Required (PK) | NO ACTION |
-| `online_void_audit.actor_id` | `accounts.id` | Required | NO ACTION |
-| `online_void_audit.game_id` | `online_games.id` | Required (PK) | NO ACTION |
-| `player_ratings.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `player_tournament_audit.actor_id` | `accounts.id` | Optional | NO ACTION |
-| `player_tournament_audit.tournament_id` | `player_tournaments.id` | Required | NO ACTION |
-| `player_tournament_entrants.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `player_tournament_entrants.tournament_id` | `player_tournaments.id` | Required (PK) | NO ACTION |
-| `player_tournament_legs.defenders_id` | `accounts.id` | Required | NO ACTION |
-| `player_tournament_legs.attackers_id` | `accounts.id` | Required | NO ACTION |
-| `player_tournament_legs.game_id` | `online_games.id` | Required | NO ACTION |
-| `player_tournament_legs.match_id` | `player_tournament_matches.id` | Required (PK) | NO ACTION |
-| `player_tournament_matches.loser` | `accounts.id` | Optional | NO ACTION |
-| `player_tournament_matches.winner` | `accounts.id` | Optional | NO ACTION |
-| `player_tournament_matches.participant_b` | `accounts.id` | Optional | NO ACTION |
-| `player_tournament_matches.participant_a` | `accounts.id` | Optional | NO ACTION |
-| `player_tournament_matches.tournament_id` | `player_tournaments.id` | Required | NO ACTION |
-| `player_tournament_settlement_queue.tournament_id` | `player_tournaments.id` | Required (PK) | CASCADE |
-| `player_tournaments.official_winner` | `accounts.id` | Optional | NO ACTION |
-| `player_tournaments.created_by` | `accounts.id` | Required | NO ACTION |
-| `players.owner_account_id` | `accounts.id` | Optional | NO ACTION |
-| `portrait_catalog.unlock_achievement_id` | `achievement_catalog.id` | Optional | NO ACTION |
-| `rating_applications.opponent_id` | `accounts.id` | Required | NO ACTION |
-| `rating_applications.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `rating_applications.game_id` | `rating_events.game_id` | Required (PK) | NO ACTION |
-| `rating_events.defenders_id` | `accounts.id` | Required | NO ACTION |
-| `rating_events.attackers_id` | `accounts.id` | Required | NO ACTION |
-| `rating_events.game_id` | `online_games.id` | Required (PK) | NO ACTION |
-| `replay_analysis_completions.account_id` | `accounts.id` | Required (PK) | NO ACTION |
-| `sessions.account_id` | `accounts.id` | Required | NO ACTION |
+| Child column(s) | Parent column(s) | Schema nullability | Application requirement | On delete |
+| --- | --- | --- | --- | --- |
+| `account_portrait_selection.portrait_id` | `portrait_catalog.id` | NOT NULL | Required | NO ACTION |
+| `account_portrait_selection.account_id` | `accounts.id` | NULL | Required (PK) | NO ACTION |
+| `account_portraits.source_achievement_id` | `achievement_catalog.id` | NULL | Optional | NO ACTION |
+| `account_portraits.portrait_id` | `portrait_catalog.id` | NOT NULL | Required (PK) | NO ACTION |
+| `account_portraits.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `achievement_awards.achievement_id` | `achievement_catalog.id` | NOT NULL | Required (PK) | NO ACTION |
+| `achievement_awards.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `game_participants.account_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `game_participants.game_id` | `games.id` | NOT NULL | Required (PK) | NO ACTION |
+| `games.owner_account_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `league_achievement_evidence.season_id` | `league_seasons.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_achievement_evidence.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_achievement_progress.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_achievement_reconciliation.season_id` | `league_seasons.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_achievement_reconciliation.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_active_players.game_id` | `league_games.game_id` | NOT NULL | Required | NO ACTION |
+| `league_active_players.account_id` | `accounts.id` | NULL | Required (PK) | NO ACTION |
+| `league_audit.season_id` | `league_seasons.id` | NULL | Optional | NO ACTION |
+| `league_audit.actor_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `league_contributions.season_id` | `league_seasons.id` | NOT NULL | Required | NO ACTION |
+| `league_contributions.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_contributions.game_id` | `league_games.game_id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_games.second_account` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `league_games.first_account` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `league_games.season_id` | `league_seasons.id` | NOT NULL | Required | NO ACTION |
+| `league_games.game_id` | `online_games.id` | NULL | Required (PK) | NO ACTION |
+| `league_queue.request_id` | `league_requests.id` | NOT NULL | Required | NO ACTION |
+| `league_queue.account_id` | `accounts.id` | NULL | Required (PK) | NO ACTION |
+| `league_rebuild_jobs.season_id` | `league_seasons.id` | NULL | Required (PK) | NO ACTION |
+| `league_requests.game_id` | `league_games.game_id` | NULL | Optional | NO ACTION |
+| `league_requests.account_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `league_settlement_queue.season_id` | `league_seasons.id` | NOT NULL | Required | NO ACTION |
+| `league_settlement_queue.game_id` | `league_games.game_id` | NULL | Required (PK) | NO ACTION |
+| `league_side_balance.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_side_pairs.second_account` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_side_pairs.first_account` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_standings.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `league_standings.season_id` | `league_seasons.id` | NOT NULL | Required (PK) | NO ACTION |
+| `online_game_start_ratings.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `online_game_start_ratings.game_id` | `online_games.id` | NOT NULL | Required (PK) | NO ACTION |
+| `online_games.id`, `online_games.result_revision` | `online_results.game_id`, `online_results.revision` | NULL + NULL | Required for completed result; optional before completion | NO ACTION |
+| `online_games.defenders_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `online_games.attackers_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `online_games.creator_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `online_games.match_id` | `online_matches.id` | NOT NULL | Required | NO ACTION |
+| `online_gate_audit.actor_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `online_matches.opponent_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `online_matches.creator_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `online_moves.game_id` | `online_games.id` | NOT NULL | Required (PK) | NO ACTION |
+| `online_results.game_id`, `online_results.supersedes` | `online_results.game_id`, `online_results.revision` | NOT NULL + NULL | game_id required (PK); supersedes optional | NO ACTION |
+| `online_results.abandoned_account_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `online_results.game_id` | `online_games.id` | NOT NULL | Required (PK) | NO ACTION |
+| `online_void_audit.actor_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `online_void_audit.game_id` | `online_games.id` | NULL | Required (PK) | NO ACTION |
+| `player_ratings.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `player_tournament_audit.actor_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `player_tournament_audit.tournament_id` | `player_tournaments.id` | NOT NULL | Required | NO ACTION |
+| `player_tournament_entrants.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `player_tournament_entrants.tournament_id` | `player_tournaments.id` | NOT NULL | Required (PK) | NO ACTION |
+| `player_tournament_legs.defenders_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `player_tournament_legs.attackers_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `player_tournament_legs.game_id` | `online_games.id` | NOT NULL | Required | NO ACTION |
+| `player_tournament_legs.match_id` | `player_tournament_matches.id` | NOT NULL | Required (PK) | NO ACTION |
+| `player_tournament_matches.loser` | `accounts.id` | NULL | Optional | NO ACTION |
+| `player_tournament_matches.winner` | `accounts.id` | NULL | Optional | NO ACTION |
+| `player_tournament_matches.participant_b` | `accounts.id` | NULL | Optional | NO ACTION |
+| `player_tournament_matches.participant_a` | `accounts.id` | NULL | Optional | NO ACTION |
+| `player_tournament_matches.tournament_id` | `player_tournaments.id` | NOT NULL | Required | NO ACTION |
+| `player_tournament_settlement_queue.tournament_id` | `player_tournaments.id` | NULL | Required (PK) | CASCADE |
+| `player_tournaments.official_winner` | `accounts.id` | NULL | Optional | NO ACTION |
+| `player_tournaments.created_by` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `players.owner_account_id` | `accounts.id` | NULL | Optional | NO ACTION |
+| `portrait_catalog.unlock_achievement_id` | `achievement_catalog.id` | NULL | Optional | NO ACTION |
+| `rating_applications.opponent_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `rating_applications.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `rating_applications.game_id` | `rating_events.game_id` | NOT NULL | Required (PK) | NO ACTION |
+| `rating_events.defenders_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `rating_events.attackers_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
+| `rating_events.game_id` | `online_games.id` | NULL | Required (PK) | NO ACTION |
+| `replay_analysis_completions.account_id` | `accounts.id` | NOT NULL | Required (PK) | NO ACTION |
+| `sessions.account_id` | `accounts.id` | NOT NULL | Required | NO ACTION |
 
-Declared foreign keys cover online, account-owner, progression, league and
-tournament relationships. They do **not** cover `account_tokens`, `account_mail`,
-`game_analysis`, `game_analytics`, `advisor_analysis`, `league_match_cursor` or the
-application-level bracket links; those are listed below with their actual
-application-managed relationship.
+Foreign-key enforcement is connection-dependent; see
+[Database overview](README.md#foreign-key-enforcement). The table above is the
+complete declared set. The following table lists important relationships that have
+no declared foreign key.
 
 ## Application-managed associations
 
@@ -827,12 +831,16 @@ five distinct classes:
   revisions and voids create audit records rather than deleting history. Timeout
   finalization is gated by `online_timeout_gate`; restore pauses it with an audit
   entry. There is no application delete path for accepted online authority.
-- **Ratings:** result revisions write rating events/applications/running ratings in
-  one transaction. A correction/void marks the event withdrawn, retains its sequence,
-  and rebuilds the affected pool by replaying applied events. `rating_applications`
-  and `player_ratings` can be reconstructed. Start-rating snapshots are insert-only
-  by application convention: normal pool rebuilds preserve them, but no database
-  trigger enforces that rule.
+- **Ratings:** a first eligible result inserts an applied `rating_events` row at the
+  next sequence, with its applications and running ratings. A repeated effective
+  revision is idempotent. An eligible correction updates that same event (retaining
+  its sequence position) and rebuilds the affected pool. An applied event is
+  withdrawn when the effective result becomes ineligible; if eligibility is later
+  restored, the same event can become applied again and the pool is rebuilt. The
+  event sequence is not reissued. `rating_applications` and `player_ratings` are
+  rebuildable projections; start-rating snapshots are insert-only by application
+  convention and are not rewritten by normal pool rebuilds, but no database trigger
+  enforces that rule. Detailed policy remains in [Rating authority](../rating-authority.md).
 - **Progression:** catalogs are reseeded from code on startup; awards/entitlements
   are permanent and idempotent. Later corrections affect future milestones only.
   League peak progress is permanent; reconciliation evidence/cursors are durable.
@@ -862,7 +870,6 @@ five distinct classes:
 3. Preserve append-only tables; corrections belong in a new revision/audit row.
 4. Preserve optimistic versions on gameplay/tournament/League rows.
 5. Update the owning domain's tests and the table reference when lifecycle changes.
-
 
 ## Related domain references
 
