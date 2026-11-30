@@ -5,7 +5,7 @@ import time
 
 from .league_migrations import LEAGUE_TABLES, migrate_leagues
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 ONLINE_TABLES = (
     "online_matches",
     "online_games",

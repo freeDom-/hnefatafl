@@ -2854,6 +2854,9 @@ class Deployment:
         uri = database.as_uri() + ("?mode=rw" if write else "?mode=ro")
         if uid == self.privileged_uid:
             with closing(sqlite3.connect(uri, uri=True)) as connection:
+                connection.execute("PRAGMA foreign_keys=ON")
+                if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                    raise DeploymentError("SQLite foreign-key enforcement could not be enabled")
                 result = [connection.execute(sql, args).fetchall() for sql, args in statements]
                 if write:
                     connection.commit()
@@ -2864,6 +2867,9 @@ class Deployment:
 import json, sqlite3, sys
 from contextlib import closing
 with closing(sqlite3.connect(sys.argv[1], uri=True)) as connection:
+    connection.execute('PRAGMA foreign_keys=ON')
+    if connection.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
+        raise SystemExit('foreign-key enforcement unavailable')
     rows = [connection.execute(sql, args).fetchall() for sql, args in json.load(sys.stdin)]
     if sys.argv[2] == 'write':
         connection.commit()
