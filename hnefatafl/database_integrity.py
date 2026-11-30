@@ -82,10 +82,12 @@ def _count(connection: sqlite3.Connection, table: str) -> int:
 
 def _format_rows(columns: Iterable[str], rows: Iterable[Iterable[object]]) -> str:
     columns = tuple(columns)
-    values = [
-        "; ".join(f"{column}={row[index]!r}" for index, column in enumerate(columns))
-        for row in rows
-    ]
+    values = []
+    for row in rows:
+        cells = tuple(row)
+        values.append(
+            "; ".join(f"{column}={cells[index]!r}" for index, column in enumerate(columns))
+        )
     return "; ".join(values) or "(none)"
 
 
