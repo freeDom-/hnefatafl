@@ -3,6 +3,12 @@
 import sqlite3
 import time
 
+from .database_integrity import (
+    APPEND_ONLY_TABLES,
+    INTEGRITY_SCHEMA_VERSION as INTEGRITY_SCHEMA_VERSION,
+    configure_connection as configure_connection,
+    validate_restore_candidate as validate_restore_candidate,
+)
 from .league_migrations import LEAGUE_TABLES, migrate_leagues
 
 SCHEMA_VERSION = 27
@@ -42,19 +48,7 @@ ONLINE_TABLES = (
     "player_tournament_settlement_queue",
     *LEAGUE_TABLES,
 )
-APPEND_ONLY = (
-    "replay_analysis_completions",
-    "online_moves",
-    "online_results",
-    "online_void_audit",
-    "online_gate_audit",
-    "player_tournament_audit",
-    "league_audit",
-    # A confirmed achievement and a granted portrait are permanent: no update or
-    # delete path exists, including for a later result correction or void.
-    "achievement_awards",
-    "account_portraits",
-)
+APPEND_ONLY = APPEND_ONLY_TABLES
 
 
 def migrate_online(c: sqlite3.Connection) -> None:

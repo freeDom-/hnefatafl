@@ -7,16 +7,16 @@ import sqlite3
 import pytest
 
 from hnefatafl.database_integrity import (
+    APPEND_ONLY_TABLES,
     GAME_CATEGORIES,
     DatabaseIntegrityError,
     configure_connection,
+    validate_restore_candidate,
 )
 from hnefatafl.online_migrations import SCHEMA_VERSION
 from hnefatafl.storage import Store
 
 JSON_TRIGGERS = (
-    "games_data_json_insert_guard",
-    "games_data_json_update_guard",
     "jobs_data_json_insert_guard",
     "jobs_data_json_update_guard",
     "model_history_data_json_insert_guard",
@@ -32,9 +32,7 @@ JSON_TRIGGERS = (
     "advisor_analysis_data_json_insert_guard",
     "advisor_analysis_data_json_update_guard",
     "league_audit_details_json_insert_guard",
-    "league_audit_details_json_update_guard",
     "player_tournament_audit_details_json_insert_guard",
-    "player_tournament_audit_details_json_update_guard",
 )
 
 
@@ -218,13 +216,13 @@ def test_games_category_and_json_are_enforced_by_sqlite(tmp_path):
             insert_game(connection, f"game-{category}", category=category)
         with pytest.raises(sqlite3.IntegrityError, match="category"):
             insert_game(connection, "unsupported", category="player-tournament")
-        with pytest.raises(sqlite3.IntegrityError, match="JSON"):
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint"):
             connection.execute(
                 "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
                 "VALUES('bad-json',0,'now','not-json','account','local')"
             )
         # Arrays are syntactically JSON but not a game document.
-        with pytest.raises(sqlite3.IntegrityError, match="valid JSON"):
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint"):
             connection.execute(
                 "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
                 "VALUES('legacy-json',0,'now','[]','account','local')"
@@ -318,6 +316,13 @@ def test_migration_preserves_populated_legacy_rows(tmp_path):
             .count("CHECK(category IN")
             == 1
         )
+        triggers = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        }
+        for table in APPEND_ONLY_TABLES:
+            assert f"{table}_update_immutable" in triggers
+            assert f"{table}_delete_immutable" in triggers
 
 
 def test_fresh_and_migrated_schemas_are_equivalent(tmp_path):
@@ -508,3 +513,400 @@ def test_connection_is_usable_after_constraint_failure(tmp_path):
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         insert_account(connection)
         connection.execute("INSERT INTO sessions VALUES('session','account',999,'csrf')")
+
+
+def test_games_uses_only_the_table_json_check(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    with store.connection() as connection:
+        triggers = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='games'"
+            )
+        }
+    assert not any(name.startswith("games_data_json_") for name in triggers)
+
+
+def test_schema_27_reconstruction_is_not_repeated_by_a_future_version(tmp_path, monkeypatch):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    Store(path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("ALTER TABLE games ADD COLUMN future_marker TEXT")
+        insert_account(connection)
+        connection.execute(
+            "INSERT INTO games(id,version,created_at,data,owner_account_id,category,future_marker) "
+            "VALUES('future',0,'now','{}','account','local','kept')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    def fail_rebuild(_connection):
+        raise AssertionError("schema-27 reconstruction ran again")
+
+    monkeypatch.setattr("hnefatafl.database_integrity._rebuild_games", fail_rebuild)
+    monkeypatch.setattr("hnefatafl.storage.SCHEMA_VERSION", 28)
+    upgraded = Store(path)
+    with upgraded.connection() as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 28
+        assert tuple(
+            connection.execute(
+                "SELECT future_marker,category,data FROM games WHERE id='future'"
+            ).fetchone()
+        ) == ("kept", "local", "{}")
+
+
+def test_rebuild_preserves_views_and_cross_table_triggers(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection)
+        connection.execute("CREATE VIEW game_categories AS SELECT id,category FROM games")
+        connection.execute(
+            """CREATE TRIGGER account_with_games_immutable BEFORE DELETE ON accounts
+            WHEN EXISTS(SELECT 1 FROM games WHERE owner_account_id=OLD.id)
+            BEGIN SELECT RAISE(ABORT,'account still owns games'); END"""
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    store = Store(path)
+    with store.connection() as connection:
+        assert tuple(connection.execute("SELECT id,category FROM game_categories").fetchone()) == (
+            "game",
+            "account-single-player",
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="still owns games"):
+            connection.execute("DELETE FROM accounts WHERE id='account'")
+        connection.rollback()
+
+
+def test_unsupported_dependency_rolls_back_without_losing_schema_or_data(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection)
+        connection.execute("CREATE VIEW obsolete_participants AS SELECT * FROM game_participants")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="obsolete_participants"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='view' AND name='obsolete_participants'"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_participants'"
+        ).fetchone()
+
+
+def test_preflight_accepts_an_older_schema_lacking_newer_tables_and_columns(tmp_path):
+    path = tmp_path / "legacy8.sqlite3"
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "CREATE TABLE accounts(id TEXT PRIMARY KEY,username TEXT NOT NULL UNIQUE COLLATE NOCASE,"
+            "email TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL,"
+            "active INTEGER NOT NULL DEFAULT 1,created_at REAL NOT NULL,last_login REAL,"
+            "display_name TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO accounts VALUES('one','Admin','admin@example.test','hash','ADMIN',1,1,NULL,NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE games(id TEXT PRIMARY KEY,version INTEGER NOT NULL,"
+            "created_at TEXT NOT NULL,data TEXT NOT NULL,owner_account_id TEXT)"
+        )
+        connection.execute("INSERT INTO games VALUES('game',0,'before','{}','one')")
+        connection.execute("PRAGMA user_version=8")
+        connection.commit()
+    finally:
+        connection.close()
+
+    store = Store(path)
+    with store.connection() as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert connection.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM online_games").fetchone()[0] == 0
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_malformed_jobs_block_before_the_expression_index_is_created(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("DROP INDEX jobs_status")
+        connection.execute(
+            "INSERT INTO jobs(id,created_at,data) VALUES('bad-job','now','not-json')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="jobs.data"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("SELECT data FROM jobs").fetchone()[0] == "not-json"
+        assert not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='jobs_status'"
+        ).fetchone()
+
+
+def test_malformed_game_document_blocks_before_historical_backfill(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
+            "VALUES('bad-game',0,'now','not-json',NULL,'local')"
+        )
+        connection.execute("PRAGMA user_version=20")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="games.data"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert (
+            connection.execute("SELECT data FROM games WHERE id='bad-game'").fetchone()[0]
+            == "not-json"
+        )
+
+
+def test_missing_json_functionality_fails_before_schema_changes(tmp_path, monkeypatch):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+
+    def unavailable(_connection):
+        raise DatabaseIntegrityError("SQLite JSON1 support is required")
+
+    monkeypatch.setattr("hnefatafl.database_integrity._require_json1", unavailable)
+    with pytest.raises(DatabaseIntegrityError, match="JSON1"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("SELECT COUNT(*) FROM game_participants").fetchone()[0] == 0
+
+
+# (name, insert SQL, update SQL, upsert SQL or None, nullable, setup SQL)
+JSON_GUARD_CASES = (
+    (
+        "jobs",
+        "INSERT INTO jobs(id,created_at,data) VALUES('doc','now',?)",
+        "UPDATE jobs SET data=? WHERE id='doc'",
+        "INSERT INTO jobs(id,created_at,data) VALUES('doc','now',?) "
+        "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "model_history",
+        "INSERT INTO model_history(id,data) VALUES('doc',?)",
+        "UPDATE model_history SET data=? WHERE id='doc'",
+        "INSERT INTO model_history(id,data) VALUES('doc',?) "
+        "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "tournaments",
+        "INSERT INTO tournaments(id,created_at,data) VALUES('doc','now',?)",
+        "UPDATE tournaments SET data=? WHERE id='doc'",
+        "INSERT INTO tournaments(id,created_at,data) VALUES('doc','now',?) "
+        "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "training_workers",
+        "INSERT INTO training_workers(id,token_hash,data) VALUES('doc','token',?)",
+        "UPDATE training_workers SET data=? WHERE id='doc'",
+        "INSERT INTO training_workers(id,token_hash,data) VALUES('doc','token',?) "
+        "ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "game_analysis",
+        "INSERT INTO game_analysis(game_id,position_key,data) VALUES('g','key',?)",
+        "UPDATE game_analysis SET data=? WHERE game_id='g' AND position_key='key'",
+        "INSERT INTO game_analysis(game_id,position_key,data) VALUES('g','key',?) "
+        "ON CONFLICT(game_id,position_key) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "game_analytics",
+        "INSERT INTO game_analytics(game_id,data) VALUES('g',?)",
+        "UPDATE game_analytics SET data=? WHERE game_id='g'",
+        "INSERT INTO game_analytics(game_id,data) VALUES('g',?) "
+        "ON CONFLICT(game_id) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "advisor_analysis",
+        "INSERT INTO advisor_analysis(game_id,position_key,revision,data) VALUES('g','key',0,?)",
+        "UPDATE advisor_analysis SET data=? WHERE game_id='g' AND position_key='key' AND revision=0",
+        "INSERT INTO advisor_analysis(game_id,position_key,revision,data) VALUES('g','key',0,?) "
+        "ON CONFLICT(game_id,position_key,revision) DO UPDATE SET data=excluded.data",
+        False,
+        (),
+    ),
+    (
+        "league_audit",
+        "INSERT INTO league_audit(actor_id,action,season_id,at,reason,details) "
+        "VALUES(NULL,'test',NULL,1,'reason',?)",
+        "UPDATE league_audit SET details=? WHERE action='test'",
+        None,
+        False,
+        (),
+    ),
+    (
+        "player_tournament_audit",
+        "INSERT INTO player_tournament_audit"
+        "(tournament_id,actor_id,action,note,details,at) "
+        "VALUES('tournament',NULL,'test',NULL,?,1)",
+        "UPDATE player_tournament_audit SET details=? WHERE action='test'",
+        None,
+        True,
+        (
+            "INSERT INTO player_tournaments"
+            "(id,name,ruleset,format,status,review_state,capacity,match_legs,"
+            "time_per_move,created_by,created_at,version) "
+            "VALUES('tournament','Test','brandubh','double_elimination','registration',"
+            "'ok',2,1,60,'account',1,0)",
+        ),
+    ),
+)
+
+
+@pytest.mark.parametrize("case", JSON_GUARD_CASES, ids=[case[0] for case in JSON_GUARD_CASES])
+def test_json_guards_cover_insert_update_upsert_null_and_types(tmp_path, case):
+    _name, insert_sql, update_sql, upsert_sql, nullable, setup = case
+    store = Store(tmp_path / "db.sqlite3")
+    with store.connection() as connection:
+        insert_account(connection)
+        for statement in setup:
+            connection.execute(statement)
+
+        connection.execute(insert_sql, ('{"retained":true}',))
+        assert connection.execute(f"SELECT COUNT(*) FROM {_name}").fetchone()[0] == 1
+
+        with pytest.raises(sqlite3.IntegrityError, match="valid JSON"):
+            connection.execute(insert_sql, ("not-json",))
+        with pytest.raises(sqlite3.IntegrityError, match="valid JSON"):
+            connection.execute(insert_sql, ("[]",))
+
+        if _name in APPEND_ONLY_TABLES:
+            connection.execute(insert_sql, ("null",))
+            if nullable:
+                connection.execute(insert_sql, (None,))
+            return
+
+        with pytest.raises(sqlite3.IntegrityError, match="valid JSON"):
+            connection.execute(update_sql, ("not-json",))
+        with pytest.raises(sqlite3.IntegrityError, match="valid JSON"):
+            connection.execute(update_sql, ("[]",))
+        if upsert_sql is not None:
+            with pytest.raises(sqlite3.IntegrityError, match="valid JSON"):
+                connection.execute(upsert_sql, ("not-json",))
+            connection.execute(upsert_sql, ('{"upserted":true}',))
+
+
+def test_restore_candidate_validation_accepts_a_valid_schema(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    with store.connection() as connection:
+        insert_account(connection)
+        insert_game(connection)
+    with store.connection() as connection:
+        validate_restore_candidate(connection, target_version=SCHEMA_VERSION)
+
+
+def test_restore_candidate_validation_rejects_orphans_and_missing_guards(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    with store.connection() as connection:
+        connection.execute("DROP TRIGGER online_moves_delete_immutable")
+    with store.connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="online_moves_delete_immutable"):
+            validate_restore_candidate(connection, target_version=SCHEMA_VERSION)
+    with store.connection() as connection:
+        connection.execute(
+            "CREATE TRIGGER online_moves_delete_immutable BEFORE DELETE ON online_moves "
+            "BEGIN SELECT RAISE(ABORT,'immutable'); END"
+        )
+        insert_account(connection)
+    raw = sqlite3.connect(store.path)
+    try:
+        raw.execute(
+            "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
+            "VALUES('orphan',0,'now','{}','missing','local')"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    with store.connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="foreign-key"):
+            validate_restore_candidate(connection, target_version=SCHEMA_VERSION)
+
+
+def test_restore_candidate_validation_rejects_malformed_json(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    with store.connection() as connection:
+        connection.execute("DROP TRIGGER jobs_data_json_insert_guard")
+        connection.execute("DROP INDEX jobs_status")
+        connection.execute("INSERT INTO jobs(id,created_at,data) VALUES('bad','now','not-json')")
+    with store.connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="jobs.data"):
+            validate_restore_candidate(connection, target_version=SCHEMA_VERSION)
+
+
+def test_restore_candidate_validation_rejects_a_newer_schema(tmp_path):
+    store = Store(tmp_path / "db.sqlite3")
+    with store.connection() as connection:
+        connection.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+    with store.connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="newer"):
+            validate_restore_candidate(connection, target_version=SCHEMA_VERSION)
+
+
+def test_reopening_an_earlier_schema_27_database_removes_redundant_guards(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    store = Store(path)
+    with store.connection() as connection:
+        connection.execute(
+            """CREATE TRIGGER games_data_json_insert_guard BEFORE INSERT ON games
+            WHEN NOT json_valid(NEW.data)
+            BEGIN SELECT RAISE(ABORT,'redundant'); END"""
+        )
+        connection.execute(
+            """CREATE TRIGGER league_audit_details_json_update_guard
+            BEFORE UPDATE OF details ON league_audit
+            WHEN NOT json_valid(NEW.details)
+            BEGIN SELECT RAISE(ABORT,'redundant'); END"""
+        )
+    reopened = Store(path)
+    with reopened.connection() as connection:
+        names = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        }
+    assert "games_data_json_insert_guard" not in names
+    assert "league_audit_details_json_update_guard" not in names
+    assert "league_audit_details_json_insert_guard" in names

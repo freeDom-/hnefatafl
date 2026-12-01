@@ -649,8 +649,6 @@ without the other can leave orphaned or misleading data.
 
 | Child / reference | Parent / target | Relationship | Cleanup or validation |
 | --- | --- | --- | --- |
-| `account_tokens.account_id` | `accounts.id` | One account to zero/one token per purpose | Account/registration code deletes tokens; no FK. |
-| `account_mail.account_id` | `accounts.id` | One account to zero/one mail row per purpose | Account/registration code deletes/prunes mail; no FK. |
 | `game_analysis.game_id` | `games.id` | One game to zero/many position reports | `discard_games` deletes reports. |
 | `game_analytics.game_id` | `games.id` | One game to zero/one preference row | `discard_games` deletes preferences. |
 | `advisor_analysis.game_id` | `games.id` | One game to zero/many revision reports | `discard_games` deletes reports. |
@@ -794,7 +792,8 @@ five distinct classes:
 - `games.category` and `games.data` `CHECK` constraints, plus JSON validity triggers
   on `jobs`, `model_history`, `tournaments`, `training_workers`, `game_analysis`,
   `game_analytics`, `advisor_analysis`, `league_audit` and
-  `player_tournament_audit` documents.
+  `player_tournament_audit` documents. Append-only audit tables have an insert guard
+  only because their update/delete triggers already reject every update.
 - Unique index for the single non-retired default portrait and partial indexes for
   active/due/live rows.
 

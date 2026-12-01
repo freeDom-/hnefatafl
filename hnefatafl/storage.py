@@ -17,7 +17,12 @@ from .identities import rune_for_ordinal
 from .account_policy import public_account_name
 from .security_context import owner_scope, principal
 from .account_migrations import migrate_accounts
-from .database_integrity import configure_connection, migrate_database_integrity
+from .database_integrity import (
+    configure_connection,
+    integrity_migration_required,
+    migrate_database_integrity,
+    validate_pre_migration,
+)
 from .profile_migrations import migrate_profiles
 from .online_migrations import SCHEMA_VERSION, migrate_online
 
@@ -77,6 +82,11 @@ class Store:
             schema = connection.execute("PRAGMA user_version").fetchone()[0]
             if schema > SCHEMA_VERSION:
                 raise ValueError("This database uses a newer unsupported schema")
+            # Schema-27 validation must precede expression indexes and historical
+            # backfills that decode JSON or depend on valid relationships.
+            integrity_required = integrity_migration_required(connection)
+            if integrity_required:
+                validate_pre_migration(connection)
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS jobs_status ON jobs(json_extract(data, '$.status'))"
             )
@@ -152,7 +162,7 @@ class Store:
             # Version 27 validates existing data, rebuilds only the tables that
             # need new constraints, and verifies the result before the schema
             # version is published.
-            migrate_database_integrity(connection, target_version=SCHEMA_VERSION)
+            migrate_database_integrity(connection)
             connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         # Reserve historical humans, including tombstones, in a stable order.
         # Saved game JSON and model/checkpoint bytes are never rewritten.

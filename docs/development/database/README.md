@@ -112,12 +112,20 @@ Consequences:
 - Schema-27 migration preflight rejects unresolved orphans rather than weakening the
   constraint. Unusable orphaned sessions, verification/reset tokens and queued mail
   are removed deterministically before enforcement is published.
+- Automatic restore is the one controlled multi-connection flow. The private
+  candidate enables foreign keys, defers checks only while replacing account rows in
+  the reviewed order, retains live account/online/league authority, and validates the
+  completed candidate before commit. Rejected candidates are rolled back and never
+  published.
 
 ### Architectural limitations
 
 - SQLite permits one writer at a time. The implementation is sized for the supported
   single-API-worker deployment, not horizontal write scaling or a shared network
   filesystem.
+- Foreign-key lookups use existing indexes on the child columns; no speculative
+  indexes were added. Measured write overhead is recorded in the pull request for the
+  hardening change, not maintained as a permanent benchmark claim here.
 - JSON documents keep rules/search payloads flexible. Database constraints validate
   syntax and the expected top-level type, not the application-specific schema of
   nested properties; high-volume lookups still need an explicit expression index.
@@ -128,6 +136,25 @@ Consequences:
   historical ownership and references.
 - Account hard deletion is outside the current product scope. The token/mail
   cascades document lifecycle semantics but are not exposed as a deletion feature.
+
+### Performance validation
+
+The hardening change was compared with the previous `main` source on the same
+temporary ext4 filesystem, SQLite 3.53.1 and Python 3.12.16. The workload used 60
+game creations, 1,200 updates over growing 40-move histories, 20 completed games,
+30 jobs with 100 history entries, 30 tournament documents with 100 matches, and 400
+concurrent updates over four writers. Median write latency changed from roughly
+1.3–1.4 ms to 1.45–1.7 ms; concurrent updates measured 209 ops/s before and 186
+ops/s after (single short run, not capacity evidence). No lock errors occurred.
+
+A populated schema-26 fixture with 5,000 games, 1,000 jobs, 500 tournaments, 2,000
+analysis documents and 50 token/mail rows (13.8 MB) upgraded to schema 27 in 9.86 s.
+Peak database plus WAL/SHM size during reconstruction was 22.4 MB; final size was
+18.0 MB after all row counts and identifiers were preserved. These are comparative
+observations on a shared host, not production capacity or tail-latency guarantees.
+The service-level League benchmark could not complete in the constrained review
+environment because FastAPI/Pydantic module initialization stalled; functional
+league and tournament suites remain the regression evidence.
 
 ### Database and filesystem boundaries
 
