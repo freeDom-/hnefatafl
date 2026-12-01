@@ -51,7 +51,7 @@ import {
 import { ArtifactCache, openArtifactStore, sha256Hex, type DigestFn } from './storage';
 import { AnalysisPersistence } from './persistence';
 import { RuntimeAssetCache, missingOfflineAsset } from './runtimeCache';
-import { pinRuntimeAssets } from './serviceWorker';
+import { ANALYSIS_BUILD_ID, pinRuntimeAssets } from './serviceWorker';
 
 type AnyRecord = Record<string, any>;
 
@@ -1027,7 +1027,7 @@ export class BrowserAnalysisRuntime {
     if (
       this.offlineRuntime &&
       typeof this.persistence.loadRuntimeReadiness === 'function' &&
-      !(await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group))
+      !(await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID))
     ) {
       throw new BrowserAnalysisError(
         'runtime-missing',
@@ -1038,8 +1038,9 @@ export class BrowserAnalysisRuntime {
     // Publish the trusted manifest identity before any runtime fetch. The
     // delivery worker requires the pin even for an online network transfer, so
     // verification cannot race the download it is about to verify.
+    let pinsPublished = true;
     if (!this.offlineRuntime) {
-      const pinned = await pinRuntimeAssets(
+      const publication = await pinRuntimeAssets(
         manifest.runtimeId,
         manifest.files.map((file) => ({
           path: file.path,
@@ -1048,12 +1049,15 @@ export class BrowserAnalysisRuntime {
         })),
       );
       this.assertOwned(op, 'Runtime pin publication was superseded');
-      if (!pinned) {
+      if (publication === 'failed') {
         throw new BrowserAnalysisError(
           'runtime-integrity',
           'Verified runtime manifest pins could not be published to the delivery worker',
         );
       }
+      // A previous build's worker can deliver this online request but cannot
+      // establish this build's offline readiness.
+      pinsPublished = publication === 'published';
     }
     let complete = true;
     const files = manifest.files.filter((file) =>
@@ -1086,7 +1090,7 @@ export class BrowserAnalysisRuntime {
       await this.runtimeCache.retainIdentities(manifest.runtimeId, 2);
     }
     this.assertOwned(op, 'Runtime retention was superseded');
-    if (!complete) {
+    if (!complete || !pinsPublished) {
       if (this.offlineRuntime) throw missingOfflineAsset(files[0]);
       // Online analysis continues with the verified transfer, but this resource
       // set is not persisted and therefore not ready offline. The in-process
@@ -1095,7 +1099,14 @@ export class BrowserAnalysisRuntime {
       return;
     }
     if (typeof this.persistence.saveRuntimeReadiness === 'function') {
-      await this.persistence.saveRuntimeReadiness(manifest.runtimeId, group, files.length, true);
+      await this.persistence.saveRuntimeReadiness(
+        manifest.runtimeId,
+        group,
+        files.length,
+        true,
+        undefined,
+        ANALYSIS_BUILD_ID,
+      );
       this.assertOwned(op, 'Runtime readiness publication was superseded');
     }
     this.verifiedGroups.add(groupKey);

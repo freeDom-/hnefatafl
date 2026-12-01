@@ -7,8 +7,10 @@ vi.mock('./persistence', () => ({
   },
 }));
 
+import { ApiError } from '../api';
 import {
   ANALYSIS_INVALIDATION_KEY,
+  handleAuthenticationFailure,
   invalidateOfflineSession,
   onOfflineInvalidation,
 } from './sessionInvalidation';
@@ -42,6 +44,18 @@ describe('cross-tab invalidation coordination', () => {
     expect(second).toEqual([['account-shared', 12]]);
     unsubscribeFirst();
     unsubscribeSecond();
+  });
+
+  it('startup 401/403 invalidates the cached account, transport failure does not', async () => {
+    localStorage.setItem('hnefatafl-account-cache', 'persisted-account');
+    handleAuthenticationFailure(new ApiError(401, 'denied'));
+    await Promise.resolve();
+    expect(invalidateAccount).toHaveBeenCalledWith('persisted-account');
+    invalidateAccount.mockClear();
+    handleAuthenticationFailure(new TypeError('network unavailable'));
+    await Promise.resolve();
+    expect(invalidateAccount).not.toHaveBeenCalled();
+    localStorage.removeItem('hnefatafl-account-cache');
   });
 
   it('advances the epoch and broadcasts once for concurrent logical invalidations', async () => {

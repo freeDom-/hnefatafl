@@ -871,6 +871,18 @@ Phase 3 is not complete.
   | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
+- **W01–W06 review corrections:** local execution holds a per-position Web Lock for the whole operation; exact tokens release only their own claim, same-tab overlap is rejected busy, and fallback admission requires the same lock (without Web Locks server fallback fails safely). Startup 401/403 invalidates the cached account persistent authorization with session-generation guards; account-switch invalidation uses the persisted account cache. Registration requests the desired build even with an older owned registration and never replaces an unrelated root worker; pin publication to an older build worker is reported as online-only, not readiness, and pin inventories reject malformed/conflicting entries and confirm every requested entry. Recovery readiness uses the generated build-specific dependency inventory (analysis-recovery.json), the exact shell cache and build identity, rejects oversized/truncated inventories, protects mandatory URLs from shell eviction and rechecks their presence at recovery. Origin unreachable while navigator.onLine remains true redirects once to the matching account recovery route; explicit 401/403 is never offline eligibility. The arena top bar is deferred to recover bundle headroom. Production probes pass for cold Jarl all rulesets, neural MCTS, genuine outstanding receipt across restart, startup denial followed by offline restart, and origin-unreachable recovery. Still open: two-build worker update/rollback with older tabs, real quota/eviction, concurrent production pin inventory, sustained-memory transitions and screenshot refresh.
+- **W01–W06 resolution matrix:**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | W01 | Per-position Web Lock held for operation lifetime; exact-token release; same-tab busy; fallback shares lock | retirement/integration Vitest; genuine seeded production receipt blocks local search after restart |
+  | W02 | Startup denial invalidates cached account with generation guards; account-switch uses persisted cache; one dispatcher | Auth/session Vitest; production 401 removed grants/contexts and offline restart did not recover |
+  | W03 | Desired-build registration/update; unrelated root worker preserved; old-build pin result online-only; activation verifies expected control | source/type tests; two-build production upgrade/rollback open |
+  | W04 | Generated build-specific mandatory inventory; exact shell/build readiness; oversized rejection; eviction protection; pin completeness/conflicts | production readiness 55 URLs; quota/eviction open |
+  | W05 | navigator.onLine is a hint; transport failure redirects once to account recovery; explicit denial never eligible | production origin-unreachable recovery passed |
+  | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
+
 - **V01–V07 review corrections:** local execution now takes a durable
   per-position claim under the same cross-tab lock used by fallback receipt
   reservation, so a second tab or restarted browser cannot observe "no receipt"

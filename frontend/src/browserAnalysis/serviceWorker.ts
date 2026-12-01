@@ -25,14 +25,28 @@ const SHELL_TIMEOUT_MS = 15_000;
 let registration: Promise<boolean> | null = null;
 let shellReady: Promise<boolean> | null = null;
 
-/** Immutable build identity from this lazy chunk's content-hashed URL. */
-const BUILD_ID = (() => {
+/** Immutable application build identity from the content-hashed entry script. */
+export const ANALYSIS_BUILD_ID = (() => {
+  try {
+    const script = document.querySelector<HTMLScriptElement>('script[type="module"][src]');
+    const fromDocument = script
+      ? new URL(script.src, location.href).pathname.split('/').pop()
+      : null;
+    if (fromDocument) return fromDocument;
+  } catch {
+    // Fall back to this chunk's own hashed URL.
+  }
   try {
     return new URL(import.meta.url).pathname.split('/').pop() || 'unknown';
   } catch {
     return 'unknown';
   }
 })();
+const BUILD_ID = ANALYSIS_BUILD_ID;
+
+export function analysisShellCacheName(buildId: string = BUILD_ID): string {
+  return `hnefatafl-analysis-shell-${buildId}`;
+}
 
 function available(): boolean {
   return (
@@ -76,9 +90,12 @@ function owned(worker: ServiceWorkerRegistration | null): ServiceWorkerRegistrat
   return urls.includes(ANALYSIS_SW_URL) ? worker : null;
 }
 
+async function rootRegistration(): Promise<ServiceWorkerRegistration | null> {
+  return (await navigator.serviceWorker.getRegistration(ANALYSIS_SW_SCOPE)) ?? null;
+}
+
 async function ownRegistration(): Promise<ServiceWorkerRegistration | null> {
-  const existing = await navigator.serviceWorker.getRegistration(ANALYSIS_SW_SCOPE);
-  return owned(existing ?? null);
+  return owned(await rootRegistration());
 }
 
 function controlled(): boolean {
@@ -129,6 +146,12 @@ export function ensureAnalysisServiceWorker(
   const request = (async () => {
     try {
       let worker = await ownRegistration();
+      if (!worker && (await rootRegistration())) {
+        // A different service worker owns this scope. Never replace it with the
+        // analysis worker; ordinary online analysis remains available without
+        // offline preparation.
+        return false;
+      }
       const desired = `${ANALYSIS_SW_URL}?build=${encodeURIComponent(BUILD_ID)}`;
       const activeBuild = (() => {
         try {
@@ -207,37 +230,39 @@ export function prepareAnalysisShell(options: { timeoutMs?: number } = {}): Prom
  */
 const PIN_TIMEOUT_MS = 5_000;
 
+export type PinPublication = 'published' | 'online-only' | 'failed';
+
 /**
  * Publish the verified manifest identity to the controlling worker and wait for
- * its acknowledgment before dependent module/worker/WASM execution. The worker
- * merges the inventory (classical and neural) instead of replacing it. Online
- * delivery without a worker remains usable, but no offline readiness is implied.
+ * its acknowledgment before dependent module/worker/WASM execution. A worker
+ * from a different build may receive pins so ordinary online analysis survives
+ * an upgrade, but that is reported as `online-only` and never as offline
+ * readiness for the current build. The worker merges inventories.
  */
 export async function pinRuntimeAssets(
   runtimeId: string,
   files: Array<{ path: string; sha256: string; bytes: number }>,
-): Promise<boolean> {
-  if (!available()) return typeof navigator === 'undefined' || navigator.onLine !== false;
+): Promise<PinPublication> {
+  if (!available())
+    return typeof navigator === 'undefined' || navigator.onLine !== false
+      ? 'online-only'
+      : 'failed';
   const controller = navigator.serviceWorker.controller;
-  if (!controller) return navigator.onLine !== false;
+  if (!controller) return navigator.onLine !== false ? 'online-only' : 'failed';
   let ownedController = false;
   try {
     ownedController = new URL(controller.scriptURL, location.href).pathname === ANALYSIS_SW_URL;
   } catch {
     ownedController = false;
   }
-  if (!ownedController) return false;
+  if (!ownedController) return 'failed';
   let controllerBuild: string | null = null;
   try {
     controllerBuild = new URL(controller.scriptURL, location.href).searchParams.get('build');
   } catch {
     controllerBuild = null;
   }
-  if (controllerBuild !== BUILD_ID) {
-    // Online analysis may continue through the previous build's worker, but this
-    // page cannot claim build-matched pin publication or offline readiness.
-    return navigator.onLine !== false;
-  }
+  if (!controllerBuild) return navigator.onLine !== false ? 'online-only' : 'failed';
   const bounded = files
     .filter(
       (file) =>
@@ -248,32 +273,38 @@ export async function pinRuntimeAssets(
         file.bytes >= 0,
     )
     .map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes }));
-  if (!bounded.length) return false;
+  if (!bounded.length) return 'failed';
   const requestId =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random()}`;
-  return new Promise<boolean>((resolve) => {
+  return new Promise<PinPublication>((resolve) => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => {
       channel.port1.close();
-      resolve(false);
+      resolve('failed');
     }, PIN_TIMEOUT_MS);
     channel.port1.onmessage = (event) => {
       if (event.data?.type !== 'PIN_RUNTIME_ACK' || event.data?.requestId !== requestId) return;
       clearTimeout(timer);
       channel.port1.close();
-      resolve(event.data.ok === true);
+      resolve(
+        event.data.ok === true
+          ? controllerBuild === BUILD_ID
+            ? 'published'
+            : 'online-only'
+          : 'failed',
+      );
     };
     try {
       controller.postMessage(
-        { type: 'PIN_RUNTIME', runtimeId, files: bounded, requestId, build: BUILD_ID },
+        { type: 'PIN_RUNTIME', runtimeId, files: bounded, requestId, build: controllerBuild },
         [channel.port2],
       );
     } catch {
       clearTimeout(timer);
       channel.port1.close();
-      resolve(false);
+      resolve('failed');
     }
   });
 }
@@ -298,6 +329,27 @@ export async function applyAnalysisServiceWorkerUpdate(): Promise<boolean> {
     registration = null;
     shellReady = null;
     return controlledNow && controlled();
+  } catch {
+    return false;
+  }
+}
+
+/** Record mandatory recovery assets so optional shell eviction preserves them. */
+export function setMandatoryRecoveryAssets(buildId: string, urls: string[]): boolean {
+  if (!available() || buildId !== BUILD_ID) return false;
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return false;
+  try {
+    controller.postMessage({
+      type: 'SET_MANDATORY',
+      build: BUILD_ID,
+      urls: urls
+        .filter(
+          (url) => typeof url === 'string' && url.startsWith('/assets/') && !url.includes('..'),
+        )
+        .slice(0, 512),
+    });
+    return true;
   } catch {
     return false;
   }

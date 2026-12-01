@@ -30,6 +30,8 @@ const profile = resolve(argument('profile', '/tmp/hnefatafl-p6-profile'));
 const neural = process.argv.includes('--neural');
 const crossTabLogout = process.argv.includes('--cross-tab-logout');
 const retirementPending = process.argv.includes('--retirement-pending');
+const originUnreachable = process.argv.includes('--origin-unreachable');
+const authDenied = process.argv.includes('--auth-denied');
 const ruleset = argument('ruleset', 'brandubh');
 if (neural && ruleset !== 'brandubh') throw new Error('The staged smoke model is brandubh only');
 if (!password) throw new Error('Provide --password or BROWSER_ANALYSIS_PASSWORD');
@@ -38,6 +40,9 @@ const { chromium } = await import(
   pathToFileURL(resolve('frontend/node_modules/playwright/index.mjs')).href
 );
 const manifest = JSON.parse(await readFile(resolve(dist, '.vite', 'manifest.json'), 'utf8'));
+const recoveryInventory = JSON.parse(
+  await readFile(resolve(dist, 'analysis-recovery.json'), 'utf8'),
+);
 const chunkFile = (path, needle) =>
   manifest[path]?.file ??
   Object.values(manifest).find((entry) => entry.file?.includes(needle))?.file;
@@ -222,6 +227,7 @@ const prepared = await page.evaluate(
     const grants = await read('grants');
     const contexts = await read('contexts');
     const keys = await read('metadata');
+    const readiness = keys.filter((entry) => String(entry.key ?? '').startsWith('ready:'));
     const cache = await caches.open('hnefatafl-analysis-runtime-v1');
     const runtimeEntries = await Promise.all(
       (await cache.keys()).map(async (request) => {
@@ -236,6 +242,19 @@ const prepared = await page.evaluate(
       grants: grants.length,
       contexts: contexts.length,
       pinnedKeys: keys.filter((entry) => entry.key === 'grant-keys').length,
+      retirementKey: (() => {
+        const context = contexts[0];
+        if (!context?.key) return null;
+        const parts = String(context.key).split(':');
+        const revision = parts.pop();
+        return `${parts.join(':')}:${context.cursor}:${revision}`;
+      })(),
+      readiness: readiness.map((entry) => ({
+        key: entry.key,
+        buildId: entry.buildId,
+        urls: entry.urls?.length ?? 0,
+        complete: entry.complete,
+      })),
       runtimeCacheBytes: runtimeEntries.reduce((sum, bytes) => sum + bytes, 0),
       contextBytes: contexts.reduce((sum, entry) => sum + Number(entry.bytes ?? 0), 0),
       quotaBytes: estimate?.quota ?? null,
@@ -252,6 +271,17 @@ report.measurements.runtimeCacheBytes = prepared.runtimeCacheBytes;
 report.measurements.contextBytes = prepared.contextBytes;
 report.measurements.storageQuotaBytes = prepared.quotaBytes;
 report.measurements.storageUsageBytes = prepared.usageBytes;
+report.measurements.readiness = prepared.readiness;
+check(
+  'recovery readiness is complete for this build',
+  prepared.readiness.some(
+    (entry) =>
+      entry.complete === true &&
+      entry.buildId === recoveryInventory.buildId &&
+      entry.urls >= 3,
+  ),
+  prepared.readiness,
+);
 if (!prepared.controlled || prepared.grants < 1 || prepared.contexts < 1) {
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
   console.error(JSON.stringify(report.checks.slice(-6), null, 2));
@@ -295,37 +325,90 @@ if (crossTabLogout) {
 }
 
 if (retirementPending) {
+  const key = prepared.retirementKey;
+  if (!key) throw new Error('No persisted context key was available for the receipt probe');
   await page.evaluate(
-    ({ accountId, gameId, version, cursor, revision }) => {
-      const key = `${accountId}:/games:${gameId}:${version}:${cursor}:${revision}`;
+    ({ key }) => {
+      const [account, basePath, gameId, version, cursor, revision] = key.split(':');
       const record = {
         receipt: 'unreconciled-receipt',
         epoch: 'epoch',
         createdAt: Date.now(),
         sequence: 1,
-        account: accountId,
+        account: account || null,
         gameId,
-        basePath: '/games',
-        version,
-        cursor,
-        revision,
+        basePath,
+        version: Number(version),
+        cursor: Number(cursor),
+        revision: Number(revision),
         positionKey: 'position',
-        ply: cursor,
+        ply: Number(cursor),
         turn: 'attackers',
       };
       localStorage.setItem(
         `hnefatafl-analysis-retirement-v2:${encodeURIComponent(key)}`,
-        JSON.stringify({ schema: 2, record }),
+        JSON.stringify({ schema: 2, key, record }),
       );
     },
-    {
-      accountId,
-      gameId: game.id,
-      version: online.game.version,
-      cursor: online.game.cursor,
-      revision: online.settings.revision,
-    },
+    { key },
   );
+}
+
+if (authDenied) {
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  await context.route('**/api/auth/me', (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ detail: 'denied', code: 'analysis_unauthorized' }),
+    }),
+  );
+  const deniedPage = await context.newPage();
+  await deniedPage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
+  await deniedPage.waitForTimeout(3000);
+  const state = await deniedPage.evaluate(async () => {
+    const read = (store) =>
+      new Promise((resolvePromise) => {
+        const open = indexedDB.open('hnefatafl-browser-analysis');
+        open.onsuccess = () => {
+          const request = open.result
+            .transaction(store, 'readonly')
+            .objectStore(store)
+            .getAll();
+          request.onsuccess = () => resolvePromise(request.result.length);
+          request.onerror = () => resolvePromise(-1);
+        };
+        open.onerror = () => resolvePromise(-1);
+      });
+    return {
+      grants: await read('grants'),
+      contexts: await read('contexts'),
+      account: localStorage.getItem('hnefatafl-account-cache'),
+    };
+  });
+  check(
+    'startup explicit denial revokes persistent grants and contexts',
+    state.grants === 0 && state.contexts === 0,
+    state,
+  );
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  await context.setOffline(true);
+  const afterDenial = await context.newPage();
+  await afterDenial.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
+  await afterDenial.waitForSelector('h1', { timeout: 120_000 });
+  check(
+    'offline restart after a known startup denial does not restore authorization',
+    !/Offline analysis recovery/.test(
+      (await afterDenial.locator('h1').first().textContent()) ?? '',
+    ),
+  );
+  if (output) await writeFile(output, JSON.stringify(report, null, 2));
+  await context.close();
+  await rm(profile, { recursive: true, force: true });
+  console.log(JSON.stringify({ checks: report.checks, failures }, null, 2));
+  process.exit(failures.length ? 1 : 0);
 }
 
 await page.waitForTimeout(500);
@@ -335,7 +418,12 @@ await context.close();
 // Disable all external network reachability, then restart the same profile.
 context = await chromium.launchPersistentContext(profile, { headless: true });
 context.setDefaultTimeout(120_000);
-await context.setOffline(true);
+if (originUnreachable) {
+  // navigator.onLine remains true; only the application origin is unreachable.
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+} else {
+  await context.setOffline(true);
+}
 const offlinePage = record(await context.newPage(), 'offline');
 offlinePage.on('console', (message) => console.error('offline console:', message.type(), message.text()));
 offlinePage.on('pageerror', (error) => console.error('offline pageerror:', error.message));
@@ -417,6 +505,7 @@ await publicRoute.close();
 await offlinePage.evaluate(() => localStorage.setItem('hnefatafl-account-cache', 'another-account'));
 await offlinePage.reload({ waitUntil: 'load' });
 await offlinePage.waitForSelector('h1', { timeout: 120_000 });
+await offlinePage.waitForTimeout(500);
 check(
   'a different account cannot restore the prepared context',
   !/Offline analysis recovery/.test((await offlinePage.locator('h1').first().textContent()) ?? ''),
@@ -424,6 +513,7 @@ check(
 await offlinePage.evaluate((accountId) => localStorage.setItem('hnefatafl-account-cache', accountId), accountId);
 await offlinePage.reload({ waitUntil: 'load' });
 await offlinePage.waitForSelector('h1', { timeout: 120_000 });
+await offlinePage.waitForTimeout(500);
 
 // Cross-tab revocation while the recovery surface is visible closes it.
 const revoker = await context.newPage();
@@ -484,8 +574,10 @@ check(
 
 // Genuine reconnection returns to normal authentication and revalidation, and
 // successful local analysis must not increment any optional server computation.
+if (originUnreachable) await context.unroute('**/api/**');
 await context.setOffline(false);
-await offlinePage.reload({ waitUntil: 'load' });
+await offlinePage.waitForTimeout(750);
+await offlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
 await offlinePage.waitForFunction(() => Boolean(document.documentElement.dataset.workspace), {
   timeout: 120_000,
 });

@@ -39,3 +39,30 @@ vi.mock('./Auth', async (original) => {
 afterEach(() => {
   clearNotifications();
 });
+
+// jsdom does not implement Web Locks. Provide an exclusive, ifAvailable-aware
+// stand-in so cross-tab ownership logic is exercised deterministically.
+if (typeof navigator !== 'undefined' && !('locks' in navigator)) {
+  const held = new Set<string>();
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: async <T>(
+        name: string,
+        optionsOrTask: { ifAvailable?: boolean } | ((lock: unknown) => Promise<T> | T),
+        maybeTask?: (lock: unknown) => Promise<T> | T,
+      ): Promise<T> => {
+        const options = typeof optionsOrTask === 'function' ? undefined : optionsOrTask;
+        const task = typeof optionsOrTask === 'function' ? optionsOrTask : maybeTask!;
+        if (options?.ifAvailable && held.has(name)) return task(null);
+        while (held.has(name)) await new Promise((resolve) => setTimeout(resolve, 0));
+        held.add(name);
+        try {
+          return await task({});
+        } finally {
+          held.delete(name);
+        }
+      },
+    },
+  });
+}

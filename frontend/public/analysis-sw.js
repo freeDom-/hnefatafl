@@ -35,6 +35,7 @@ const RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 const SHELL = '/index.html';
 const SHELL_META = '/__analysis_shell_policy__';
 const PINS = '/__analysis_runtime_pins__';
+const MANDATORY = '/__analysis_mandatory__';
 let pinQueue = Promise.resolve();
 
 /** Serialize pin read-modify-write so concurrent acknowledgments cannot overwrite. */
@@ -216,8 +217,11 @@ self.addEventListener('message', (event) => {
           const existing = await readPins();
           const runtimes = existing && existing.runtimes ? { ...existing.runtimes } : {};
           const files = { ...(runtimes[data.runtimeId]?.files || {}) };
+          const requested = Array.isArray(data.files) ? data.files : [];
+          if (requested.length < 1 || requested.length > 512)
+            throw new Error('Pin request is empty or oversized');
           let changed = false;
-          for (const file of Array.isArray(data.files) ? data.files : []) {
+          for (const file of requested) {
             if (
               typeof file.path !== 'string' ||
               !/^[A-Za-z0-9._/-]+$/.test(file.path) ||
@@ -228,7 +232,9 @@ self.addEventListener('message', (event) => {
               file.bytes < 0 ||
               file.bytes > 256 * 1024 * 1024
             ) {
-              continue;
+              // A malformed entry rejects the whole publication; never accept a
+              // silently partial inventory.
+              throw new Error('Invalid runtime pin entry');
             }
             const previous = files[file.path];
             if (previous && (previous.sha256 !== file.sha256 || previous.bytes !== file.bytes)) {
@@ -250,19 +256,39 @@ self.addEventListener('message', (event) => {
             if (changed || !existing) {
               await writeJson(cache, PINS, { schema: 2, runtimes: bounded, savedAt: Date.now() });
             }
-            // Acknowledge only after the complete inventory is durably written.
-            if (changed || !existing) {
-              const confirmed = await readPins();
-              ok = Boolean(confirmed && confirmed.runtimes?.[data.runtimeId]);
-            } else {
-              ok = true;
-            }
+            // Acknowledge only after every requested immutable entry is durably
+            // present and identical in the merged inventory.
+            const confirmed = await readPins();
+            const confirmedFiles = confirmed?.runtimes?.[data.runtimeId]?.files ?? null;
+            ok =
+              Boolean(confirmedFiles) &&
+              requested.every((file) => {
+                const pin = confirmedFiles[file.path];
+                return Boolean(pin && pin.sha256 === file.sha256 && pin.bytes === file.bytes);
+              });
           }
         } catch {
           ok = false;
         }
         if (port) port.postMessage({ type: 'PIN_RUNTIME_ACK', requestId: data.requestId, ok });
       }),
+    );
+  }
+  if (data.type === 'SET_MANDATORY' && data.build === BUILD) {
+    event.waitUntil(
+      (async () => {
+        try {
+          const cache = await caches.open(SHELL_CACHE);
+          const urls = (Array.isArray(data.urls) ? data.urls : [])
+            .filter(
+              (url) => typeof url === 'string' && url.startsWith('/assets/') && !url.includes('..'),
+            )
+            .slice(0, 512);
+          await writeJson(cache, MANDATORY, { schema: 1, urls, savedAt: Date.now() });
+        } catch {
+          /* Optional protection record. */
+        }
+      })(),
     );
   }
   if (data.type === 'CLEAR_ANALYSIS_CACHES') {
@@ -361,7 +387,16 @@ async function trimShellCache(cache) {
       new URL(SHELL, self.location.origin).href,
       new URL(SHELL_META, self.location.origin).href,
       new URL(PINS, self.location.origin).href,
+      new URL(MANDATORY, self.location.origin).href,
     ]);
+    try {
+      const mandatory = await readJson(cache, MANDATORY);
+      for (const url of mandatory?.urls ?? []) {
+        if (typeof url === 'string') protectedKeys.add(new URL(url, self.location.origin).href);
+      }
+    } catch {
+      /* Optional inventory. */
+    }
     const evictable = requests.filter((request) => !protectedKeys.has(request.url));
     const sizes = new Map();
     let total = 0;

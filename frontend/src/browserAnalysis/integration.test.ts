@@ -882,7 +882,7 @@ describe('transparent local analysis integration', () => {
     expect(failure.category).toBe('cancelled');
   });
 
-  it('keeps concurrent context consumers independent when one caller cancels', async () => {
+  it('rejects a second same-tab operation while exact ownership is held, then recovers', async () => {
     let resolveFetch!: (value: Response) => void;
     const fetchMock = vi.fn(
       () =>
@@ -894,17 +894,19 @@ describe('transparent local analysis integration', () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
     const firstController = new AbortController();
-    const secondController = new AbortController();
     const first = runLocalAnalysis(input({ signal: firstController.signal }));
-    const second = runLocalAnalysis(input({ signal: secondController.signal }));
+    const second = runLocalAnalysis(input());
+    await expect(second).rejects.toMatchObject({ category: 'busy' });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     firstController.abort();
     await expect(first).rejects.toMatchObject({ category: 'cancelled' });
+    const third = runLocalAnalysis(input());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     resolveFetch({
       ok: true,
       json: async () => contextPayload(0, { algorithm: 'alpha_beta', depth: 3, time_limit: 1 }),
     } as Response);
-    await expect(second).resolves.toMatchObject({ report: { status: 'complete' } });
+    await expect(third).resolves.toMatchObject({ report: { status: 'complete' } });
   });
 
   it('cancels a neural catalogue lookup without installing an obsolete runtime', async () => {

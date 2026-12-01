@@ -159,6 +159,14 @@ function installIngestion(): void {
   }
 }
 
+/** A genuine transport failure may enter the narrow recovery surface once. */
+export function handleTransportFailure(): void {
+  if (typeof location === 'undefined') return;
+  if (!new URLSearchParams(location.search).has('offline')) {
+    location.replace(`${location.pathname}?offline=1`);
+  }
+}
+
 /** Startup authentication rejection invalidates the cached offline identity. */
 export function handleAuthenticationFailure(error: unknown): void {
   if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) return;

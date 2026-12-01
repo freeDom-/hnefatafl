@@ -79,7 +79,13 @@ export default function Auth({ children }: { children: ReactNode }) {
     };
   }, []);
   function accept(session: Session, revision: number) {
-    const previousAccount = acceptedAccount.current?.id ?? null;
+    let cachedAccount: string | null = null;
+    try {
+      cachedAccount = localStorage.getItem('hnefatafl-account-cache');
+    } catch {
+      // Optional cache.
+    }
+    const previousAccount = acceptedAccount.current?.id ?? cachedAccount;
     if (previousAccount && previousAccount !== session.account.id) {
       // A different account must not inherit the previous account's persisted
       // offline grants even when no browser-analysis runtime exists yet.
@@ -163,7 +169,12 @@ export default function Auth({ children }: { children: ReactNode }) {
         if (alive && expected === generation.current) accept(session, revision);
       })
       .catch((error) => {
-        if (error instanceof ApiError && [401, 403].includes(error.status)) clear();
+        if (!alive || expected !== generation.current || signingOut.current) return;
+        void import('./browserAnalysis/sessionInvalidation').then((module) =>
+          error instanceof ApiError
+            ? module.handleAuthenticationFailure(error)
+            : module.handleTransportFailure(),
+        );
       })
       .finally(() => {
         if (alive) setLoading(false);

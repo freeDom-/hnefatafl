@@ -30,22 +30,7 @@ export interface RetirementRecord {
 export const MAX_RETIREMENTS = 64;
 export const MAX_GLOBAL_RETIREMENTS = 256;
 const STORAGE_PREFIX = 'hnefatafl-analysis-retirement-v2:';
-const CLAIM_PREFIX = 'hnefatafl-analysis-local-claim-v1:';
-const CLAIM_MS = 120_000;
-const TAB_TOKEN = (() => {
-  try {
-    const stored = globalThis.sessionStorage?.getItem('hnefatafl-analysis-tab');
-    if (stored) return stored;
-    const created =
-      typeof crypto !== 'undefined' && 'randomUUID' in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random()}`;
-    globalThis.sessionStorage?.setItem('hnefatafl-analysis-tab', created);
-    return created;
-  } catch {
-    return `${Date.now()}-${Math.random()}`;
-  }
-})();
+
 const STORAGE_SCHEMA = 2;
 const records = new Map<string, RetirementRecord>();
 
@@ -388,38 +373,28 @@ export function retirementFor(key: string): RetirementRecord | undefined {
   return records.get(key);
 }
 
-interface LocalExecutionClaim {
+interface HeldLocalClaim {
   key: string;
-  owner: string;
-  account: string | null;
-  expiresAt: number;
+  token: string;
+  release: () => void;
+  closed: boolean;
+  done: Promise<void> | null;
 }
 
-function claimStorageKey(key: string): string {
-  return `${CLAIM_PREFIX}${encodeURIComponent(key)}`;
-}
+const heldLocalClaims = new Map<string, HeldLocalClaim>();
+const localLockName = (key: string) => `hnefatafl-analysis-local-owner:${key}`;
 
-function readLocalClaim(key: string, now = Date.now()): LocalExecutionClaim | null {
-  const target = retirementStorage();
-  if (!target) return null;
-  try {
-    const raw = target.getItem(claimStorageKey(key));
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<LocalExecutionClaim> | null;
-    if (
-      !value ||
-      value.key !== key ||
-      typeof value.owner !== 'string' ||
-      !value.owner ||
-      typeof value.expiresAt !== 'number' ||
-      value.expiresAt <= now
-    ) {
-      return null;
-    }
-    return value as LocalExecutionClaim;
-  } catch {
-    return null;
-  }
+function lockManager() {
+  const locks = (navigator as { locks?: unknown } | undefined)?.locks as
+    | {
+        request: <R>(
+          name: string,
+          options: { ifAvailable?: boolean; signal?: AbortSignal; mode?: 'exclusive' | 'shared' },
+          callback: (lock: unknown) => Promise<R> | R,
+        ) => Promise<R>;
+      }
+    | undefined;
+  return locks && typeof locks.request === 'function' ? locks : null;
 }
 
 export interface LocalExecutionAdmission {
@@ -429,66 +404,115 @@ export interface LocalExecutionAdmission {
 }
 
 /**
- * Durably reserve this position for local execution. The check and reservation
- * happen under the same cross-tab lock that guards fallback receipt admission,
- * so another tab cannot observe "no receipt" and then submit overlapping work.
+ * Hold a per-position Web Lock for the whole local operation. Browser crash,
+ * tab close and navigation release it automatically; no elapsed-time expiry is
+ * used as proof that active work stopped. Without Web Locks local admission is
+ * refused (server fallback is likewise refused) rather than pretending that
+ * localStorage read-back is atomic across tabs.
  */
 export async function reserveLocalExecution(
   key: string,
-  account: string | null,
+  _account: string | null,
+  signal?: AbortSignal,
 ): Promise<LocalExecutionAdmission> {
-  return withRetirementLock(() => {
-    if (readPersisted(key)) return { ok: false, reason: 'retirement', token: null };
-    const existing = readLocalClaim(key);
-    if (existing && existing.owner !== TAB_TOKEN) {
-      return { ok: false, reason: 'busy', token: null };
-    }
-    const token = `${TAB_TOKEN}:${Date.now()}:${Math.random()}`;
-    const claim: LocalExecutionClaim = {
-      key,
-      owner: TAB_TOKEN,
-      account,
-      expiresAt: Date.now() + CLAIM_MS,
-    };
-    const target = retirementStorage();
-    if (target) {
-      try {
-        target.setItem(claimStorageKey(key), JSON.stringify(claim));
-        const confirmed = readLocalClaim(key);
-        if (!confirmed || confirmed.owner !== TAB_TOKEN) {
-          return { ok: false, reason: 'unavailable', token: null };
-        }
-      } catch {
-        // Without durable coordination a second tab could overlap this work.
-        return { ok: false, reason: 'unavailable', token: null };
-      }
-    } else {
-      const locks = (navigator as { locks?: unknown } | undefined)?.locks;
-      if (!locks) return { ok: false, reason: 'unavailable', token: null };
-    }
-    return { ok: true, reason: null, token };
+  if (readPersisted(key)) return { ok: false, reason: 'retirement', token: null };
+  const locks = lockManager();
+  if (!locks) return { ok: false, reason: 'unavailable', token: null };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
   });
+  const token =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random()}`;
+  let acquired = false;
+  let holdDone: Promise<void> | null = null;
+  try {
+    acquired = await new Promise<boolean>((resolve, reject) => {
+      const request = locks.request(
+        localLockName(key),
+        { ifAvailable: true, mode: 'exclusive', signal },
+        async (lock) => {
+          if (!lock) {
+            resolve(false);
+            return;
+          }
+          const held: HeldLocalClaim = {
+            key,
+            token,
+            release,
+            closed: false,
+            done: null,
+          };
+          heldLocalClaims.set(token, held);
+          resolve(true);
+          await gate;
+          held.closed = true;
+          if (heldLocalClaims.get(token) === held) heldLocalClaims.delete(token);
+        },
+      );
+      holdDone = request.then(
+        () => undefined,
+        () => undefined,
+      );
+      request.catch((error) => reject(error));
+    });
+  } catch {
+    return { ok: false, reason: 'unavailable', token: null };
+  }
+  const held = heldLocalClaims.get(token);
+  if (held) held.done = holdDone;
+  if (!acquired) {
+    release();
+    return { ok: false, reason: 'busy', token: null };
+  }
+  // The operation must still be admissible after acquisition.
+  if (readPersisted(key)) {
+    await releaseLocalExecution(key, token);
+    return { ok: false, reason: 'retirement', token: null };
+  }
+  return { ok: true, reason: null, token };
 }
 
 export async function releaseLocalExecution(key: string, token: string | null): Promise<void> {
   if (!token) return;
-  await withRetirementLock(() => {
-    const target = retirementStorage();
-    if (!target) return;
-    try {
-      const existing = readLocalClaim(key);
-      if (existing && existing.owner === TAB_TOKEN) {
-        target.removeItem(claimStorageKey(key));
-      }
-    } catch {
-      // Expiry bounds a temporarily stale local claim; it is never retirement.
-    }
-  });
+  const held = heldLocalClaims.get(token);
+  if (!held || held.key !== key || held.closed) return;
+  held.release();
+  if (held.done) await held.done;
 }
 
 /** Test/diagnostic visibility without exposing analysis content. */
 export function localExecutionClaimOwner(key: string): string | null {
-  return readLocalClaim(key)?.owner ?? null;
+  for (const held of heldLocalClaims.values()) {
+    if (held.key === key && !held.closed) return held.token;
+  }
+  return null;
+}
+
+/**
+ * Check that no local operation currently owns this position. Called by fallback
+ * admission under the per-position lock; a held lock means local work is active.
+ */
+async function localOwnershipHeld(key: string): Promise<boolean | null> {
+  const locks = lockManager();
+  if (!locks) return null;
+  try {
+    return await new Promise<boolean>((resolve) => {
+      locks
+        .request(localLockName(key), { ifAvailable: true, mode: 'exclusive' }, async (lock) => {
+          if (!lock) {
+            resolve(true);
+            return;
+          }
+          resolve(false);
+        })
+        .catch(() => resolve(true));
+    });
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -502,13 +526,15 @@ export async function addRetirement(
   record: RetirementRecord,
   options: { requireDurable?: boolean } = {},
 ): Promise<boolean> {
-  return withRetirementLock(() => {
+  return withRetirementLock(async () => {
     const existing = records.get(key);
     if (existing) return existing.receipt === record.receipt;
     const persisted = readPersisted(key);
     if (persisted && persisted.receipt !== record.receipt) return false;
-    const claim = readLocalClaim(key);
-    if (claim && claim.owner !== TAB_TOKEN) return false;
+    // Server fallback requires Web Locks for an atomic local/server admission;
+    // without them it fails safely instead of racing a local operation.
+    const held = await localOwnershipHeld(key);
+    if (held !== false) return false;
     // Capacity is decided from durable ownership, not only this tab's cache, so
     // concurrent tabs cannot jointly exceed the bounds.
     const shared = persistedRecords();
@@ -561,9 +587,7 @@ export function __resetRetirements(): void {
       const name = target.key(index);
       if (
         name &&
-        (keyFromStorage(name) !== null ||
-          keyFromStorage(name, { settled: true }) !== null ||
-          name.startsWith(CLAIM_PREFIX))
+        (keyFromStorage(name) !== null || keyFromStorage(name, { settled: true }) !== null)
       ) {
         names.push(name);
       }

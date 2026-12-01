@@ -24,7 +24,13 @@ import {
   requestOfflineGrant,
   validateGrantRecord,
 } from './offlineAuthorization';
-import { prepareAnalysisShell, retireAnalysisServiceWorker } from './serviceWorker';
+import {
+  ANALYSIS_BUILD_ID,
+  analysisShellCacheName,
+  prepareAnalysisShell,
+  retireAnalysisServiceWorker,
+  setMandatoryRecoveryAssets,
+} from './serviceWorker';
 import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirements';
 import { invalidateOfflineSession, onOfflineInvalidation } from './sessionInvalidation';
 import {
@@ -1575,43 +1581,63 @@ async function grantContextSha(
  * browser's module cache but not in Cache Storage, so re-fetch them once through
  * the controlling worker. This runs only after a grant was persisted.
  */
-async function warmOfflineAssets(): Promise<{ ready: boolean; urls: string[] }> {
-  const none = { ready: false, urls: [] };
+interface RecoveryInventory {
+  buildId: string;
+  urls: string[];
+}
+
+async function loadRecoveryInventory(): Promise<RecoveryInventory | null> {
   try {
-    // A newly registered worker may still be activating when the grant is
-    // persisted. Offline readiness is only claimed after actual page control;
-    // retry the bounded readiness check instead of racing the installation.
-    let ready = false;
-    for (let attempt = 0; attempt < 8 && !ready; attempt += 1) {
-      ready = await prepareAnalysisShell();
-      if (!ready) await new Promise((resolve) => setTimeout(resolve, 500));
+    const response = await fetch('/analysis-recovery.json', { cache: 'reload' });
+    if (!response.ok) return null;
+    const raw = (await response.json()) as Partial<RecoveryInventory> | null;
+    if (
+      !raw ||
+      raw.buildId !== ANALYSIS_BUILD_ID ||
+      !Array.isArray(raw.urls) ||
+      raw.urls.length < 3 ||
+      raw.urls.length > 512
+    ) {
+      return null;
     }
-    if (!ready) return none;
-    if (typeof performance === 'undefined') return none;
-    const urls = new Set<string>();
-    for (const entry of performance.getEntriesByType('resource')) {
-      const url = new URL(entry.name, location.href);
-      if (url.origin === location.origin && /^\/assets\/.+\.(?:js|css)$/.test(url.pathname)) {
-        urls.add(url.pathname);
-      }
+    const urls = [...new Set(raw.urls)];
+    if (
+      urls.length !== raw.urls.length ||
+      urls.some(
+        (url) => typeof url !== 'string' || !url.startsWith('/assets/') || url.includes('..'),
+      )
+    ) {
+      return null;
     }
+    return { buildId: raw.buildId, urls };
+  } catch {
+    return null;
+  }
+}
+
+async function warmOfflineAssets(urls: string[]): Promise<boolean> {
+  if (!urls.length || urls.length > 512) return false;
+  let ready = false;
+  for (let attempt = 0; attempt < 8 && !ready; attempt += 1) {
+    ready = await prepareAnalysisShell();
+    if (!ready) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  if (!ready) return false;
+  try {
+    const shell = await caches.open(analysisShellCacheName(ANALYSIS_BUILD_ID));
     const fetched = await Promise.all(
-      [...urls].map(async (path) => {
+      urls.map(async (path) => {
         try {
           const response = await fetch(path, { cache: 'reload' });
-          return response.ok && Boolean(await caches.match(path));
+          return response.ok && Boolean(await shell.match(path));
         } catch {
           return false;
         }
       }),
     );
-    return {
-      ready: fetched.length > 0 && fetched.every(Boolean),
-      urls: [...urls],
-    };
+    return fetched.every(Boolean);
   } catch {
-    // Optional offline readiness; online analysis is unaffected.
-    return none;
+    return false;
   }
 }
 
@@ -2064,22 +2090,26 @@ async function localAttempt(
         // recovery graph and the page assets it needs are fetched once through
         // the controlling worker. A later browser restart must not depend on
         // timing or on assets that were loaded before the worker controlled us.
-        const first = await warmOfflineAssets();
-        let graphLoaded = true;
-        try {
-          await import('./recovery');
-          await import('../OfflineRecoveryEntry');
-        } catch {
-          graphLoaded = false;
+        const inventory = await loadRecoveryInventory();
+        let graphLoaded = inventory !== null;
+        if (inventory) {
+          setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, inventory.urls);
+          graphLoaded = await warmOfflineAssets(inventory.urls);
+          try {
+            await import('./recovery');
+            await import('../OfflineRecoveryEntry');
+          } catch {
+            graphLoaded = false;
+          }
+          if (graphLoaded) graphLoaded = await warmOfflineAssets(inventory.urls);
         }
-        const second = await warmOfflineAssets();
-        const urls = [...new Set([...first.urls, ...second.urls])];
         await persistence.saveRuntimeReadiness(
           runtimeId,
           'recovery',
-          urls.length,
-          first.ready && second.ready && graphLoaded,
-          urls,
+          inventory?.urls.length ?? 0,
+          graphLoaded,
+          inventory?.urls,
+          ANALYSIS_BUILD_ID,
         );
         api.noteOnlineAuthorization(
           input.accountId,

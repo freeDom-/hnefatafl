@@ -13,6 +13,9 @@ import {
   retirementKey,
   runServerFallback,
   settleRetirement,
+  reserveLocalExecution,
+  releaseLocalExecution,
+  localExecutionClaimOwner,
 } from './analysisRetirements';
 import { setCSRF } from './api';
 
@@ -65,7 +68,32 @@ function persistedKeys(): string[] {
   return keys;
 }
 
-beforeEach(() => setCSRF('session-1', 'account-1'));
+beforeEach(() => {
+  setCSRF('session-1', 'account-1');
+  // Deterministic Web Locks stand-in: exclusive per name, ifAvailable-aware.
+  const held = new Set<string>();
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: async <T>(
+        name: string,
+        optionsOrTask: { ifAvailable?: boolean } | ((lock: unknown) => Promise<T> | T),
+        maybeTask?: (lock: unknown) => Promise<T> | T,
+      ): Promise<T> => {
+        const options = typeof optionsOrTask === 'function' ? undefined : optionsOrTask;
+        const task = typeof optionsOrTask === 'function' ? optionsOrTask : maybeTask!;
+        if (options?.ifAvailable && held.has(name)) return task(null);
+        while (held.has(name)) await new Promise((resolve) => setTimeout(resolve, 0));
+        held.add(name);
+        try {
+          return await task({});
+        } finally {
+          held.delete(name);
+        }
+      },
+    },
+  });
+});
 afterEach(() => {
   setCSRF('');
   __resetRetirements();
@@ -247,23 +275,6 @@ describe('analysis retirement records', () => {
   });
 
   it('serializes concurrent same-key reservations across tabs', async () => {
-    let held = false;
-    const waiters: Array<() => void> = [];
-    Object.defineProperty(navigator, 'locks', {
-      configurable: true,
-      value: {
-        request: async <T>(_name: string, task: () => Promise<T> | T): Promise<T> => {
-          while (held) await new Promise<void>((resolve) => waiters.push(resolve));
-          held = true;
-          try {
-            return await task();
-          } finally {
-            held = false;
-            waiters.splice(0).forEach((resolve) => resolve());
-          }
-        },
-      },
-    });
     const key = retirementKey('account-1', '/games', 'race', 0, 0, 1);
     const [first, second] = await Promise.all([
       addRetirement(key, record('first'), { requireDurable: true }),
@@ -835,4 +846,32 @@ describe('reconciliation ownership', () => {
     expect(retirementCount()).toBe(MAX_GLOBAL_RETIREMENTS - 1);
     expect(fetcher.mock.calls.filter(([url]) => url === '/api/games/g1/analysis')).toHaveLength(1);
   });
+});
+it('uses exact-token local ownership and blocks fallback while local work is active', async () => {
+  const key = retirementKey('account-1', '/games', 'owned', 0, 0, 1);
+  const first = await reserveLocalExecution(key, 'account-1');
+  expect(first.ok).toBe(true);
+  const second = await reserveLocalExecution(key, 'account-1');
+  expect(second.ok).toBe(false);
+  expect(second.reason).toBe('busy');
+  // Fallback admission sees the active per-position local ownership.
+  expect(await addRetirement(key, record('server'))).toBe(false);
+  await releaseLocalExecution(key, first.token);
+  await addRetirement(key, record('server'), { requireDurable: true });
+  const blocked = await reserveLocalExecution(key, 'account-1');
+  expect(blocked.ok).toBe(false);
+  expect(blocked.reason).toBe('retirement');
+});
+
+it('an obsolete release cannot remove a newer operation claim', async () => {
+  const key = retirementKey('account-1', '/games', 'token', 0, 0, 1);
+  const older = await reserveLocalExecution(key, 'account-1');
+  expect(older.ok).toBe(true);
+  await releaseLocalExecution(key, older.token);
+  const newer = await reserveLocalExecution(key, 'account-1');
+  expect(newer.ok).toBe(true);
+  await releaseLocalExecution(key, older.token);
+  expect(localExecutionClaimOwner(key)).toBe(newer.token);
+  await releaseLocalExecution(key, newer.token);
+  expect(localExecutionClaimOwner(key)).toBeNull();
 });

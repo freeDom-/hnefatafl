@@ -22,6 +22,7 @@ import {
   type GrantPayload,
 } from './offlineAuthorization';
 import { AnalysisPersistence, type PersistedGrant, type PersistedGrantKey } from './persistence';
+import { ANALYSIS_BUILD_ID, analysisShellCacheName } from './serviceWorker';
 import type { ModelManifest } from './contracts';
 
 export interface RecoveryAdvisor {
@@ -208,17 +209,22 @@ async function verifiedSession(
   );
   if (!validated) return null;
   if (typeof persistence.loadRuntimeReadiness === 'function') {
-    const readiness = await persistence.loadRuntimeReadiness(grant.runtimeId, 'recovery');
-    if (!readiness) return null;
-    if (readiness.urls?.length && typeof caches !== 'undefined') {
-      // Readiness is rechecked at recovery time; an evicted mandatory chunk
-      // invalidates the claim instead of failing later during import.
-      for (const url of readiness.urls) {
-        try {
-          if (!(await caches.match(url))) return null;
-        } catch {
-          return null;
+    const readiness = await persistence.loadRuntimeReadiness(
+      grant.runtimeId,
+      'recovery',
+      ANALYSIS_BUILD_ID,
+    );
+    if (!readiness || !readiness.urls?.length) return null;
+    if (typeof caches !== 'undefined') {
+      // Readiness is rechecked in the exact compatible shell cache; an evicted
+      // mandatory chunk invalidates the claim instead of failing later.
+      try {
+        const shell = await caches.open(analysisShellCacheName(ANALYSIS_BUILD_ID));
+        for (const url of readiness.urls) {
+          if (!(await shell.match(url))) return null;
         }
+      } catch {
+        return null;
       }
     }
   }

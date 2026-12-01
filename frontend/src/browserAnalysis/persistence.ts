@@ -94,6 +94,7 @@ interface PinnedKeysRecord {
 interface ReadinessRecord {
   key: string;
   runtimeId: string;
+  buildId: string;
   group: 'base' | 'neural' | 'recovery';
   complete: boolean;
   files: number;
@@ -422,8 +423,12 @@ export class AnalysisPersistence {
   }
 
   // ---------------------------------------------------------- resource readiness
-  private readinessKey(runtimeId: string, group: 'base' | 'neural' | 'recovery'): string {
-    return `ready:${runtimeId}:${group}`;
+  private readinessKey(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+    buildId: string,
+  ): string {
+    return `ready:${buildId}:${runtimeId}:${group}`;
   }
 
   /** Record readiness only after every mandatory resource was stored and pinned. */
@@ -433,11 +438,13 @@ export class AnalysisPersistence {
     files: number,
     complete: boolean,
     urls?: string[],
+    buildId = '',
   ): Promise<boolean> {
     if (!complete) return false;
     return this.put(METADATA, {
-      key: this.readinessKey(runtimeId, group),
+      key: this.readinessKey(runtimeId, group, buildId),
       runtimeId,
+      buildId,
       group,
       complete: true,
       files,
@@ -449,9 +456,18 @@ export class AnalysisPersistence {
   async loadRuntimeReadiness(
     runtimeId: string,
     group: 'base' | 'neural' | 'recovery',
+    buildId = '',
   ): Promise<ReadinessRecord | null> {
-    const record = await this.get<ReadinessRecord>(METADATA, this.readinessKey(runtimeId, group));
-    return record && record.complete === true && record.runtimeId === runtimeId ? record : null;
+    const record = await this.get<ReadinessRecord>(
+      METADATA,
+      this.readinessKey(runtimeId, group, buildId),
+    );
+    return record &&
+      record.complete === true &&
+      record.runtimeId === runtimeId &&
+      record.buildId === buildId
+      ? record
+      : null;
   }
 
   // -------------------------------------------------------------------- contexts

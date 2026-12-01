@@ -1,0 +1,300 @@
+{
+  "schema": 1,
+  "kind": "phase6-w01-w06-production-resilience",
+  "recorded_at": "2026-12-01T02:45:00Z",
+  "probe_revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+  "probe_worktree_dirty": true,
+  "build": {
+    "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+    "javascript_raw_bytes": 599552,
+    "javascript_gzip_bytes": 191036,
+    "css_raw_bytes": 113117,
+    "css_gzip_bytes": 23414,
+    "javascript_raw_budget": 600000,
+    "javascript_gzip_budget": 200000,
+    "note": "budgets unchanged; 448 raw bytes remain; arena top bar moved to a deferred chunk"
+  },
+  "environment": {
+    "host": "shared 4-core Proxmox LXC; production FastAPI browser_only on 127.0.0.1:8811",
+    "chromium": "156.0.8078.4",
+    "data_root": "/tmp/p6-verify-data",
+    "runtime_id": "6a47df4522aa6003",
+    "runtime_bytes": 48106704,
+    "model": "structural smoke model 79b3fbaa… (not competitive)",
+    "build_id": "index-DLEdmbat.js"
+  },
+  "runs": {
+    "brandubh": {
+      "checks": 27,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 4987,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753372412,
+        "storageUsageBytes": 15954172,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 3112
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "tablut": {
+      "checks": 27,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 5960,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2647,
+        "storageQuotaBytes": 10753372786,
+        "storageUsageBytes": 15954546,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 5162
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "copenhagen": {
+      "checks": 27,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 8013,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 3263,
+        "storageQuotaBytes": 10753373289,
+        "storageUsageBytes": 15955049,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 6056
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "neural": {
+      "checks": 28,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 9555,
+        "runtimeCacheBytes": 48106704,
+        "contextBytes": 2305,
+        "storageQuotaBytes": 10787582194,
+        "storageUsageBytes": 50163954,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:neural",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 6131
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "outstanding_receipt": {
+      "checks": 12,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 5491,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753372412,
+        "storageUsageBytes": 15954172,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ]
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "origin_unreachable": {
+      "checks": 27,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 5468,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753372412,
+        "storageUsageBytes": 15954172,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 4034
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    },
+    "startup_denial": {
+      "checks": 12,
+      "failed": [],
+      "measurements": {
+        "onlinePreparationMs": 5508,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753372412,
+        "storageUsageBytes": 15954172,
+        "readiness": [
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:base",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-DLEdmbat.js:6a47df4522aa6003:recovery",
+            "buildId": "index-DLEdmbat.js",
+            "urls": 55,
+            "complete": true
+          }
+        ]
+      },
+      "build": {
+        "schema": 1,
+        "revision": "d4e1b30f402d1a0fc843a95ea686ba74173c4e8e",
+        "dirty": true,
+        "git": true,
+        "fingerprint": "8c2a30dcc3375455633a0c5374ca9dbe87edf397651cb229b81cbc537f9f443d",
+        "builtAt": "2026-12-01T01:22:31.260Z"
+      },
+      "browser": "156.0.8078.4"
+    }
+  },
+  "guarantees_shown": [
+    "cold offline Jarl Brandubh/Tablut/Copenhagen and neural MCTS after complete browser restart at a different cursor",
+    "genuine seeded outstanding server receipt prevents equivalent local search after restart",
+    "startup explicit 401/403 removes persisted grants/contexts and a later offline restart cannot restore recovery",
+    "origin unreachable with navigator.onLine true enters matching recovery and completes offline analysis",
+    "wrong/missing manifest pin and self-consistent substitution fail closed",
+    "different replay/public route/other account isolation and visible cross-tab revocation",
+    "classical 14.1 MB / neural 48.1 MB runtime split; recovery readiness bound to build id with 55 mandatory URLs"
+  ],
+  "open_gates": [
+    "two-build service-worker update/rollback production probe",
+    "real quota exhaustion and browser eviction recovery",
+    "concurrent production pin inventory test",
+    "10/30-minute sustained-memory Phase 6 transitions",
+    "UI screenshots across four themes/scales",
+    "Phase 7/8 external gates"
+  ],
+  "limitations": [
+    "W03 production upgrade/rollback with older tabs not run",
+    "W04 quota/eviction production probe not run",
+    "W06 sustained-memory acceptance not established",
+    "origin-unreachable recovery uses an API-route block while navigator.onLine remains true"
+  ]
+}

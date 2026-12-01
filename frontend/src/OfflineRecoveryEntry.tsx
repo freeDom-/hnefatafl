@@ -13,8 +13,9 @@ export default function OfflineRecoveryEntry() {
 
   useEffect(() => {
     let alive = true;
+    const forced = new URLSearchParams(location.search).has('offline');
     void import('./browserAnalysis/recovery')
-      .then((module) => module.loadOfflineRecovery())
+      .then((module) => module.loadOfflineRecovery(forced ? { online: false } : {}))
       .then((restored) => {
         if (alive) setSession(restored);
       })

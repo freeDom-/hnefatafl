@@ -48,7 +48,7 @@ export default function EntryRouter() {
     // advisor/debounce clocks must not prevent session/App initialization.
     // A complete offline browser restart enters the narrowly scoped recovery
     // entry, which restores one verified session or falls back to login.
-    const offline = !publicRoute && !navigator.onLine;
+    const offline = !publicRoute && (!navigator.onLine || location.search.includes('offline'));
     const module = offline
       ? loadRecoveryEntry()
       : publicRoute
