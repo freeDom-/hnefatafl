@@ -577,12 +577,16 @@ pre-upgrade snapshot with the previous release.
 
 Automatic restore prepares the candidate with verified foreign-key enforcement and
 rejects unsupported incoming account relationships or cleanup triggers before
-replacing account rows. Integrity, foreign-key, JSON, category and canonical
-schema-guard checks run before the candidate is committed or published. Account and
-online/league authority is retained in the reviewed order; checks are deferred only
-across the account-row replacement. A rejected candidate is rolled back and the live
-database, verified snapshot, deployment gate and recovery journal remain in place.
-Startup then repeats the normal migration preflight for the restored schema.
+replacing account rows. It also inventories every retained online, rating,
+progression, league and player-tournament table that restore replaces, using
+SQLite's case-insensitive identifier rules, and permits only canonical application
+triggers. Snapshot-only recovery applies the same check to the timeout gate/audit
+writes it performs. Integrity, foreign-key, JSON, category and canonical schema-guard
+checks run before the candidate is committed or published. Account and online/league
+authority is retained in the reviewed order; checks are deferred only across the
+account-row replacement. A rejected candidate is rolled back and the live database,
+verified snapshot, deployment gate and recovery journal remain in place. Startup then
+repeats the normal migration preflight for the restored schema.
 
 ### Cross-schema automatic recovery is fail-closed
 

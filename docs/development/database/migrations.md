@@ -78,7 +78,10 @@ Before any reconstruction it rejects:
 
 - incoming foreign keys that reference `games`, `account_tokens` or `account_mail`
   from outside the obsolete empty `game_participants` table, regardless of their
-  delete action;
+  delete action. Parent/child identifiers use SQLite's ASCII case-insensitive
+  semantics, so quoted or differently capitalized references cannot bypass the
+  check; the application-table inventory also treats `_` literally when excluding
+  real `sqlite_` internal objects;
 - incoming foreign keys or operator triggers on tables used by automatic orphan
   cleanup;
 - additional columns, generated columns, defaults, constraints or table options in
@@ -119,8 +122,13 @@ Dropping `game_participants` first removes the only canonical child relationship
 with the shared canonical definitions: complete `games` CHECKs, all foreign-key
 source/target/deletion actions, JSON guard events/WHEN/type/null semantics, indexes
 and unconditional append-only triggers. String fragments alone are not accepted as
-proof. A failure rolls the whole transaction back, including data, schema objects and
-view/trigger recreation.
+proof. Canonical comparison is token-based: string literals retain case, whitespace
+and escaped quotation semantics; quoted identifiers retain their boundaries; SQL
+keywords/identifiers use ASCII case folding. Legitimate SQLite quoting of a
+reconstructed table name is the only additional table representation accepted.
+Semantically different literals, defaults, constraints or identifiers therefore
+cannot pass merely because whitespace or quotes were removed. A failure rolls the
+whole transaction back, including data, schema objects and view/trigger recreation.
 
 Diagnostics name tables, columns, record identifiers and allowed values only. They
 never include token hashes, addresses, password material or full malformed payloads.
@@ -149,8 +157,10 @@ snapshot/recovery boundary.
   database, upgrades it, and compares the result with a fresh installation. It also
   covers orphaned account state, unresolved foreign keys, invalid categories,
   malformed JSON, populated `game_participants`, dependent and multi-level views,
-  trigger usability, additional columns/constraints, custom incoming foreign keys,
-  unsupported dependencies, preflight ordering, failed-migration rollback,
+  trigger usability, additional columns/constraints, custom and differently-
+  capitalized incoming foreign keys, internal-filter edge cases, canonical SQL
+  literal/identifier preservation, unsupported dependencies, preflight ordering,
+  failed-migration rollback,
   connection reuse, restore-candidate validation, future-version gating and
   repeated startup. `tests/test_deployment_cross_version.py` additionally builds a
   populated schema-26 database with the pinned 0.43 release source.
