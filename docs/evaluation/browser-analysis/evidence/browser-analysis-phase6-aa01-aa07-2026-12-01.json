@@ -2,18 +2,54 @@
   "schema": 1,
   "date": "2026-12-01",
   "scope": "Phase 6 AA01-AA07 resource and lifecycle corrections",
-  "source_revision": "pending final commit; production build from the merged working source",
+  "source_revision": "730d6bd5dc35ec5921cc6715661b0f1fe61feb31",
   "build_fingerprint": "f63a7163e74b20909df20fb5d3efb3fe3d8240bfab2df3e8a1b978cf7f49cfa0",
-  "build": {"javascript_raw": 599998, "javascript_gzip": 191097, "css_raw": 115563},
-  "runtime": {"runtime_id": "6a47df4522aa6003", "bytes": 48106704, "model": "structural smoke 4x0, 32 MCTS iterations"},
+  "build": {
+    "javascript_raw": 599998,
+    "javascript_gzip": 191097,
+    "css_raw": 115563
+  },
+  "runtime": {
+    "runtime_id": "6a47df4522aa6003",
+    "bytes": 48106704,
+    "model": "structural smoke 4x0, 32 MCTS iterations"
+  },
   "probes": [
-    {"name": "Brandubh cold Jarl/restart", "checks": 27, "passed": 27},
-    {"name": "Tablut cold Jarl/restart", "checks": 27, "passed": 27},
-    {"name": "Copenhagen cold Jarl/restart", "checks": 27, "passed": 27},
-    {"name": "Cold neural MCTS", "checks": 28, "passed": 28},
-    {"name": "Origin unreachable with navigator.onLine true", "checks": 27, "passed": 27},
-    {"name": "Startup 401 plus offline restart", "checks": 12, "passed": 12},
-    {"name": "Outstanding receipt after restart", "checks": 12, "passed": 12}
+    {
+      "name": "Brandubh cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Tablut cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Copenhagen cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Cold neural MCTS",
+      "checks": 28,
+      "passed": 28
+    },
+    {
+      "name": "Origin unreachable with navigator.onLine true",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Startup 401 plus offline restart",
+      "checks": 12,
+      "passed": 12
+    },
+    {
+      "name": "Outstanding receipt after restart",
+      "checks": 12,
+      "passed": 12
+    }
   ],
   "implemented": {
     "AA01": "Runtime cache preparation holds one shared admission lock through verification, eviction and insertion; exact pre-write capacity is reserved; retention subtracts actual removed bytes.",
@@ -28,7 +64,12 @@
     "frontend_tests": "138 focused tests passed before final receipt reconciliation; runtime-cache/retirement/invalidation suites passed after.",
     "pytest": "2 fixture guard tests passed.",
     "bundle": "passes at 599,998 raw bytes",
-    "ci": "pending final head"
+    "ci": "pending final head",
+    "provenance": {
+      "revision": "730d6bd5dc35ec5921cc6715661b0f1fe61feb31",
+      "dirty": false,
+      "fingerprint": "f63a7163e74b20909df20fb5d3efb3fe3d8240bfab2df3e8a1b978cf7f49cfa0"
+    }
   },
   "not_completed": [
     "Concurrent runtime-cache admission across two real application tabs",
