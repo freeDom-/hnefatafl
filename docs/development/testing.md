@@ -41,6 +41,13 @@ Vitest defaults to one worker per reported CPU minus one. On a constrained host,
 cap explicitly (`npm --prefix frontend test -- --maxWorkers=4`); do not raise
 `testTimeout` to hide contention.
 
+pytest retains `tmp_path` directories only for failed tests and keeps at most one
+session's directories (`tmp_path_retention_count = 1`,
+`tmp_path_retention_policy = "failed"`). A fully successful run removes its own base
+temporary directory. Inspect retained paths from the failure report before rerunning.
+Do not add manual cleanup for pytest-managed paths; clean up only resources pytest does
+not own, such as services and subprocesses.
+
 ## Suites
 
 | Suite | Command | Scope |

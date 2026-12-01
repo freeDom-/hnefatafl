@@ -164,7 +164,9 @@ def test_neural_search_loads_saved_network_depth_and_reports_discovered_win(tmp_
         for parameter in model.parameters():
             parameter.zero_()
         model.value_head[-2].bias.fill_(math.atanh(-0.6))
-    path = save_checkpoint(tmp_path / "agent.pt", model, {})
+    # Failed-retention cleanup removes passed tmp_path directories, so reused test
+    # basenames can point the model cache at a previous parameterization.
+    path = save_checkpoint(tmp_path / f"agent-{blocks}.pt", model, {})
     board = ["."] * 49
     board[1], board[24], board[8], board[48] = "K", "D", "A", "A"
     state = State("brandubh", tuple(board), turn="defenders")
@@ -346,7 +348,8 @@ def test_neural_wrappers_load_the_same_checkpoint_and_play_legal_seeded_moves(
     tmp_path, ruleset, wrapper
 ):
     model = PolicyValueNet(ruleset, channels=4, blocks=1)
-    path = save_checkpoint(tmp_path / "model.pt", model, {})
+    # Keep parametrized checkpoints distinct when tmp_path is reused after a pass.
+    path = save_checkpoint(tmp_path / f"model-{ruleset}-{wrapper}.pt", model, {})
     state = new_game(ruleset)
     config = {
         "algorithm": "neural",
