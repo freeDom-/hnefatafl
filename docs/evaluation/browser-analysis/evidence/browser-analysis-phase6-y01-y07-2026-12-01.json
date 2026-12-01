@@ -3,11 +3,12 @@
   "scope": "Phase 6 Y01-Y07 corrections",
   "source_revision": "2c9204b88409b2cdaa44206af07d384a681159ff plus the Y01-Y07 correction changes in the same commit",
   "build": {
-    "fingerprint": "cf1cebb50c6d97947490a45c0dc82221f67600544b5a32a11cd493343059349d",
-    "javascript_raw": 599991,
-    "javascript_gzip": 191097,
-    "css_raw": 113117,
-    "budget": "passes unchanged"
+    "fingerprint": "c2a9e321168a79f46a5b0fae4911bbd0f0ee825c2475ac346d2494928b99094b",
+    "javascript_raw": 599961,
+    "javascript_gzip": 191088,
+    "css_raw": 115563,
+    "budget": "passes unchanged",
+    "css_gzip": 24116
   },
   "software_validation": [
     {
@@ -30,6 +31,11 @@
       "check": "runtime cache byte accounting and service-worker inventory limits",
       "status": "pass",
       "test": "frontend/src/browserAnalysis/runtimeCache.test.ts; type checks"
+    },
+    {
+      "check": "deferred ArenaTopBar has a stable desktop placeholder; hover does not shift Saga controls",
+      "status": "pass",
+      "test": "frontend/src/ArenaShell.tsx; Playwright arena-final classic-table 1920 and Saga tests"
     }
   ],
   "production_validation": {
