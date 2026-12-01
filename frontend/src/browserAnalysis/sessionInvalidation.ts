@@ -160,15 +160,32 @@ function installIngestion(): void {
 }
 
 /** A genuine transport failure may enter the narrow recovery surface once. */
-export function handleTransportFailure(): void {
-  try {
-    globalThis.sessionStorage?.setItem('hnefatafl-origin-unreachable', '1');
-  } catch {
-    // The in-page event below still opens recovery for this document.
+/** Classify one startup failure and only apply recovery to a current session. */
+export async function handleStartupFailure(
+  error: unknown,
+  timedOut: boolean,
+  isCurrent: () => boolean,
+  applyRecovery: (session: import('./recovery').RecoverySession) => void,
+): Promise<void> {
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.status === 403) {
+      handleAuthenticationFailure(error);
+      return;
+    }
+    if (error.status !== 0) return;
   }
-  globalThis.setTimeout(() => {
-    globalThis.dispatchEvent?.(new Event('hnefatafl:origin-unreachable'));
-  }, 0);
+  const transport =
+    error instanceof ApiError ||
+    error instanceof TypeError ||
+    (error instanceof DOMException && error.name === 'AbortError' && timedOut);
+  if (!transport || !isCurrent()) return;
+  try {
+    const module = await import('./recovery');
+    const session = await module.loadOfflineRecovery({ online: false });
+    if (session && isCurrent()) applyRecovery(session);
+  } catch {
+    // Ordinary login remains available.
+  }
 }
 
 /** Startup authentication rejection invalidates the cached offline identity. */

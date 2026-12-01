@@ -883,6 +883,16 @@ Phase 3 is not complete.
   | W05 | navigator.onLine is a hint; transport-failure marker/event selects account recovery; explicit denial never eligible | **production origin-unreachable entry failed**; direct loadOfflineRecovery succeeds, so entry selection remains open |
   | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
+- **X01–X05 integration corrections (2026-12-01):**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | X01 | Fallback holds the per-position lock across durable receipt reservation; missing, invalid and inaccessible persistence are distinguished; local execution fails closed when absence cannot be proved; supported non-blocking Web Locks semantics | retirement Vitest; final-build Brandubh cold/restart and outstanding-receipt production probes pass; concurrent multi-tab production admission not run |
+  | X02 | Removed query/session-storage offline shortcuts; startup classifies network/status-0/bounded timeout, explicit 401/403, malformed/HTTP errors separately; deferred recovery rechecks session generation; Auth renders the recovery surface directly | **production origin-unreachable entry still failed on the final build** despite a current transport failure and eligible session; entry selection remains open |
+  | X03 | Not completed | inventory limits, durable mandatory acknowledgment, byte accounting, admission bounds and eviction remain open |
+  | X04 | Not completed | unrelated-worker online execution, readiness promotion and two-build upgrade/rollback remain open |
+  | X05 | Brandubh cold/restart and receipt rerun on final build; bundle 599,926 raw / 191,089 gzip | Tablut, Copenhagen, neural, concurrent admission, denied restart, quota, two-build and sustained memory not rerun on this build |
+
 - **V01–V07 review corrections:** local execution now takes a durable
   per-position claim under the same cross-tab lock used by fallback receipt
   reservation, so a second tab or restarted browser cannot observe "no receipt"

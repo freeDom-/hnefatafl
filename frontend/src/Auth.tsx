@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -13,6 +15,9 @@ import AccountForms from './AccountForms';
 import { safeDestination } from './navigation';
 import { useI18n } from './i18n';
 import { validatePasswordLength } from './passwordPolicy';
+import type { RecoverySession } from './browserAnalysis/recovery';
+
+const OfflineRecovery = lazy(() => import('./OfflineRecovery'));
 
 export type Account = {
   id: string;
@@ -52,6 +57,7 @@ export default function Auth({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [recovery, setRecovery] = useState<RecoverySession | null>(null);
   // Both existing /auth/me reads and private profile reads use the same order.
   // Only successful observations advance the applied revision; a failed newer
   // request must not discard an earlier successful one. Generation/owner guards
@@ -79,6 +85,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     };
   }, []);
   function accept(session: Session, revision: number) {
+    setRecovery(null);
     let cachedAccount: string | null = null;
     try {
       cachedAccount = localStorage.getItem('hnefatafl-account-cache');
@@ -165,6 +172,11 @@ export default function Auth({ children }: { children: ReactNode }) {
     const expected = generation.current;
     const revision = ++readSequence.current;
     const controller = new AbortController();
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 5000);
     api<Session>('/auth/me', undefined, undefined, controller.signal)
       .then((session) => {
         if (alive && expected === generation.current) accept(session, revision);
@@ -172,12 +184,16 @@ export default function Auth({ children }: { children: ReactNode }) {
       .catch((error) => {
         if (!alive || expected !== generation.current || signingOut.current) return;
         void import('./browserAnalysis/sessionInvalidation').then((module) =>
-          error instanceof ApiError && (error.status === 401 || error.status === 403)
-            ? module.handleAuthenticationFailure(error)
-            : module.handleTransportFailure(),
+          module.handleStartupFailure(
+            error,
+            timedOut,
+            () => alive && expected === generation.current && !signingOut.current,
+            setRecovery,
+          ),
         );
       })
       .finally(() => {
+        clearTimeout(deadline);
         if (alive) setLoading(false);
       });
     const expired = () => {
@@ -187,6 +203,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     window.addEventListener('authentication-required', expired);
     return () => {
       alive = false;
+      clearTimeout(deadline);
       generation.current++;
       setCSRF('');
       controller.abort();
@@ -347,6 +364,13 @@ export default function Auth({ children }: { children: ReactNode }) {
       window.removeEventListener('permissions-changed', refresh);
     };
   }, [account?.id]);
+  if (recovery) {
+    return (
+      <Suspense fallback={null}>
+        <OfflineRecovery session={recovery} />
+      </Suspense>
+    );
+  }
   if (loading || signingOut.current)
     return (
       <main className="auth-screen" role="status">

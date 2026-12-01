@@ -13,14 +13,8 @@ export default function OfflineRecoveryEntry() {
 
   useEffect(() => {
     let alive = true;
-    let forced = new URLSearchParams(location.search).has('offline');
-    try {
-      forced = forced || sessionStorage.getItem('hnefatafl-origin-unreachable') === '1';
-    } catch {
-      // Query fallback remains.
-    }
     void import('./browserAnalysis/recovery')
-      .then((module) => module.loadOfflineRecovery(forced ? { online: false } : {}))
+      .then((module) => module.loadOfflineRecovery())
       .then((restored) => {
         if (alive) setSession(restored);
       })

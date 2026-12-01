@@ -36,22 +36,10 @@ export default function EntryRouter() {
     null,
   );
   const [failed, setFailed] = useState<boolean | null>(null);
-  const [originUnreachable, setOriginUnreachable] = useState(() => {
-    try {
-      return sessionStorage.getItem('hnefatafl-origin-unreachable') === '1';
-    } catch {
-      return false;
-    }
-  });
   useEffect(() => {
     const changed = () => setPublicRoute(/^\/watch(?:\/|$)/.test(location.pathname));
-    const unreachable = () => setOriginUnreachable(true);
     window.addEventListener('popstate', changed);
-    window.addEventListener('hnefatafl:origin-unreachable', unreachable);
-    return () => {
-      window.removeEventListener('popstate', changed);
-      window.removeEventListener('hnefatafl:origin-unreachable', unreachable);
-    };
+    return () => window.removeEventListener('popstate', changed);
   }, []);
   useEffect(() => {
     let alive = true;
@@ -60,9 +48,7 @@ export default function EntryRouter() {
     // advisor/debounce clocks must not prevent session/App initialization.
     // A complete offline browser restart enters the narrowly scoped recovery
     // entry, which restores one verified session or falls back to login.
-    const offline =
-      !publicRoute &&
-      (originUnreachable || !navigator.onLine || location.search.includes('offline'));
+    const offline = !publicRoute && !navigator.onLine;
     const module = offline
       ? loadRecoveryEntry()
       : publicRoute
@@ -78,7 +64,7 @@ export default function EntryRouter() {
     return () => {
       alive = false;
     };
-  }, [publicRoute, originUnreachable]);
+  }, [publicRoute]);
   const Entry = loaded?.publicRoute === publicRoute ? loaded.component : null;
   return (
     <EntryError key={publicRoute ? 'public' : 'account'}>

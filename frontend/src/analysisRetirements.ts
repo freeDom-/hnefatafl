@@ -172,20 +172,26 @@ function validPersistedRecord(value: unknown): RetirementRecord | null {
   return item as RetirementRecord;
 }
 
-function readPersisted(key: string): RetirementRecord | null {
+type PersistedState =
+  | { status: 'found'; record: RetirementRecord }
+  | { status: 'missing' }
+  | { status: 'invalid' }
+  | { status: 'unavailable' };
+
+function readPersistedState(key: string): PersistedState {
   const target = retirementStorage();
-  if (!target) return null;
+  if (!target) return { status: 'unavailable' };
   try {
     const encoded = target.getItem(storageKey(key));
-    if (!encoded) return null;
+    if (!encoded) return { status: 'missing' };
     const envelope = JSON.parse(encoded) as {
       schema?: unknown;
       key?: unknown;
       record?: unknown;
     } | null;
-    if (!envelope || envelope.schema !== STORAGE_SCHEMA) return null;
+    if (!envelope || envelope.schema !== STORAGE_SCHEMA) return { status: 'invalid' };
     const record = validPersistedRecord(envelope.record);
-    if (!record) return null;
+    if (!record) return { status: 'invalid' };
     const expected = retirementKey(
       record.account,
       record.basePath,
@@ -194,12 +200,17 @@ function readPersisted(key: string): RetirementRecord | null {
       record.cursor,
       record.revision,
     );
-    if (expected !== key) return null;
-    if (envelope.key !== undefined && envelope.key !== key) return null;
-    return record;
+    if (expected !== key) return { status: 'invalid' };
+    if (envelope.key !== undefined && envelope.key !== key) return { status: 'invalid' };
+    return { status: 'found', record };
   } catch {
-    return null;
+    return { status: 'unavailable' };
   }
+}
+
+function readPersisted(key: string): RetirementRecord | null {
+  const state = readPersistedState(key);
+  return state.status === 'found' ? state.record : null;
 }
 
 /** Persist one exact record and confirm no concurrent writer replaced it. */
@@ -415,7 +426,10 @@ export async function reserveLocalExecution(
   _account: string | null,
   signal?: AbortSignal,
 ): Promise<LocalExecutionAdmission> {
-  if (readPersisted(key)) return { ok: false, reason: 'retirement', token: null };
+  const state = readPersistedState(key);
+  if (state.status === 'found') return { ok: false, reason: 'retirement', token: null };
+  if (state.status !== 'missing') return { ok: false, reason: 'unavailable', token: null };
+  if (signal?.aborted) return { ok: false, reason: 'unavailable', token: null };
   const locks = lockManager();
   if (!locks) return { ok: false, reason: 'unavailable', token: null };
   let release!: () => void;
@@ -432,7 +446,7 @@ export async function reserveLocalExecution(
     acquired = await new Promise<boolean>((resolve, reject) => {
       const request = locks.request(
         localLockName(key),
-        { ifAvailable: true, mode: 'exclusive', signal },
+        { ifAvailable: true, mode: 'exclusive' },
         async (lock) => {
           if (!lock) {
             resolve(false);
@@ -467,10 +481,19 @@ export async function reserveLocalExecution(
     release();
     return { ok: false, reason: 'busy', token: null };
   }
-  // The operation must still be admissible after acquisition.
-  if (readPersisted(key)) {
+  if (signal?.aborted) {
     await releaseLocalExecution(key, token);
-    return { ok: false, reason: 'retirement', token: null };
+    return { ok: false, reason: 'unavailable', token: null };
+  }
+  // The operation must still be admissible after acquisition.
+  const after = readPersistedState(key);
+  if (after.status !== 'missing') {
+    await releaseLocalExecution(key, token);
+    return {
+      ok: false,
+      reason: after.status === 'found' ? 'retirement' : 'unavailable',
+      token: null,
+    };
   }
   return { ok: true, reason: null, token };
 }
@@ -491,28 +514,27 @@ export function localExecutionClaimOwner(key: string): string | null {
   return null;
 }
 
-/**
- * Check that no local operation currently owns this position. Called by fallback
- * admission under the per-position lock; a held lock means local work is active.
- */
-async function localOwnershipHeld(key: string): Promise<boolean | null> {
+async function withPositionOwnership<T>(
+  key: string,
+  task: () => Promise<T> | T,
+): Promise<T | null> {
   const locks = lockManager();
   if (!locks) return null;
-  try {
-    return await new Promise<boolean>((resolve) => {
-      locks
-        .request(localLockName(key), { ifAvailable: true, mode: 'exclusive' }, async (lock) => {
-          if (!lock) {
-            resolve(true);
-            return;
-          }
-          resolve(false);
-        })
-        .catch(() => resolve(true));
-    });
-  } catch {
-    return true;
-  }
+  return new Promise<T | null>((resolve) => {
+    locks
+      .request(localLockName(key), { ifAvailable: true, mode: 'exclusive' }, async (lock) => {
+        if (!lock) {
+          resolve(null);
+          return;
+        }
+        try {
+          resolve(await task());
+        } catch {
+          resolve(null);
+        }
+      })
+      .catch(() => resolve(null));
+  });
 }
 
 /**
@@ -529,26 +551,27 @@ export async function addRetirement(
   return withRetirementLock(async () => {
     const existing = records.get(key);
     if (existing) return existing.receipt === record.receipt;
-    const persisted = readPersisted(key);
-    if (persisted && persisted.receipt !== record.receipt) return false;
-    // Server fallback requires Web Locks for an atomic local/server admission;
-    // without them it fails safely instead of racing a local operation.
-    const held = await localOwnershipHeld(key);
-    if (held !== false) return false;
-    // Capacity is decided from durable ownership, not only this tab's cache, so
-    // concurrent tabs cannot jointly exceed the bounds.
-    const shared = persistedRecords();
-    if (shared.length >= MAX_GLOBAL_RETIREMENTS) return false;
-    let owned = 0;
-    for (const item of shared) if (item.account === record.account) owned += 1;
-    if (owned >= MAX_RETIREMENTS) return false;
-    if (options.requireDurable) {
-      if (!persistRecord(key, record)) return false;
-    } else {
-      persistRecord(key, record);
-    }
-    records.set(key, record);
-    return true;
+    // The position lock is held across the availability check and durable
+    // reservation, so a local operation cannot start between them.
+    return withPositionOwnership(key, () => {
+      const state = readPersistedState(key);
+      if (state.status === 'found') return state.record.receipt === record.receipt;
+      // Missing is the only safe proof of absence; inaccessible or invalid
+      // durable state must fail closed.
+      if (state.status !== 'missing') return false;
+      const shared = persistedRecords();
+      if (shared.length >= MAX_GLOBAL_RETIREMENTS) return false;
+      let owned = 0;
+      for (const item of shared) if (item.account === record.account) owned += 1;
+      if (owned >= MAX_RETIREMENTS) return false;
+      if (options.requireDurable) {
+        if (!persistRecord(key, record)) return false;
+      } else {
+        persistRecord(key, record);
+      }
+      records.set(key, record);
+      return true;
+    }).then((result) => result === true);
   });
 }
 
