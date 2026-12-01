@@ -164,13 +164,18 @@ def upgrade_online(data: Path, manifest_path: Path, expected_schema: int) -> Non
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("create-0.40", "upgrade-schema20", "upgrade-schema21"))
+    parser.add_argument(
+        "mode", choices=("create-0.40", "upgrade-schema20", "upgrade-schema21", "populate-0.43")
+    )
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     args = parser.parse_args()
     args.data.mkdir(parents=True, exist_ok=True)
     if args.mode == "create-0.40":
         create_040(args.data, args.manifest)
+    elif args.mode == "populate-0.43":
+        create_040(args.data, args.manifest)
+        upgrade_online(args.data, args.manifest, 26)
     else:
         upgrade_online(args.data, args.manifest, 20 if args.mode == "upgrade-schema20" else 21)
     return 0

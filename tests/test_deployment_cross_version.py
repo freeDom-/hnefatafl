@@ -236,6 +236,46 @@ def test_historical_040_updater_activates_corrected_app(tmp_path, schema):
     assert json.loads(smoke.read_text())["ok"], smoke.read_text()
 
 
+def test_previous_release_043_database_upgrades_with_populated_authority(tmp_path):
+    support.require_inputs()
+    tree = support.extract(support.REF_043, tmp_path / "historical-0.43")
+    assert support.package_version(tree) == "0.43"
+    assert support.schema_version(tree) == 26
+    data = tmp_path / "data"
+    manifest_path = tmp_path / "manifest.json"
+    support.fixture(FIXTURE, tree, "populate-0.43", data, manifest_path)
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["schema"] == 26
+    assert manifest["online_game_id"] and manifest["player_tournament_id"]
+
+    store = Store(data / "hnefatafl.sqlite3")
+    with store.connection() as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 3
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM accounts WHERE email_verified_at IS NOT NULL"
+            ).fetchone()[0]
+            == 3
+        )
+        assert connection.execute("SELECT COUNT(*) FROM games").fetchone()[0] >= 1
+        assert connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] >= 1
+        assert connection.execute("SELECT COUNT(*) FROM online_games").fetchone()[0] >= 1
+        assert connection.execute("SELECT COUNT(*) FROM player_tournaments").fetchone()[0] == 1
+        assert not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_participants'"
+        ).fetchone()
+        assert not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' "
+            "AND name='games_data_json_insert_guard'"
+        ).fetchone()
+        assert {
+            row[2] for row in connection.execute("PRAGMA foreign_key_list(account_tokens)")
+        } == {"accounts"}
+    Store(store.path)
+
+
 @pytest.mark.parametrize("schema", [15, 20], ids=["schema15-snapshot", "schema20-snapshot"])
 def test_historical_040_failed_activation_refuses_cross_schema_rollback(tmp_path, schema):
     old, schema20 = sources(tmp_path)

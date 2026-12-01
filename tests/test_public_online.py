@@ -191,12 +191,26 @@ def stored_analysis_key(state):
     ).hexdigest()
 
 
-def store_analysis(rig, game, key, report):
+def store_analysis(rig, game, key, report, *, legacy_invalid_json=False):
+    payload = json.dumps(report)
     with rig.store.connection() as c:
-        c.execute(
-            "INSERT INTO game_analysis(game_id,position_key,data) VALUES(?,?,?)",
-            (game["id"], key, json.dumps(report)),
-        )
+        trigger = c.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='game_analysis_data_json_insert_guard'"
+        ).fetchone()
+        if legacy_invalid_json:
+            # Simulate a pre-hardening historical row. Normal writes are rejected
+            # by the database trigger installed by the integrity migration.
+            assert trigger is not None
+            c.execute("DROP TRIGGER game_analysis_data_json_insert_guard")
+        try:
+            c.execute(
+                "INSERT INTO game_analysis(game_id,position_key,data) VALUES(?,?,?)",
+                (game["id"], key, payload),
+            )
+        finally:
+            if legacy_invalid_json:
+                c.execute(trigger[0])
 
 
 def analysis_snapshot(rig, game, key):
@@ -557,7 +571,7 @@ def test_public_replay_rejects_bool_non_finite_and_out_of_range_analysis_values(
         ],
         "hint": {"agent_id": "advisor", "move": {"source": 0, "target": state.size**2}},
     }
-    store_analysis(rig, game, key, report)
+    store_analysis(rig, game, key, report, legacy_invalid_json=True)
     before = analysis_snapshot(rig, game, key)
 
     response = client.get(f"{PUBLIC}/{game['id']}/replay")

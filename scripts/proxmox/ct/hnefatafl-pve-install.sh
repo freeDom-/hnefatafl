@@ -69,7 +69,8 @@ try:
             'scripts/proxmox/install/hnefatafl-install.sh',
             'scripts/linux/install.sh', 'scripts/linux/update.sh', 'scripts/linux/backup.sh',
             'scripts/linux/launcher.py',
-            'hnefatafl/deployment.py', 'hnefatafl/online_migrations.py',
+            'hnefatafl/deployment.py', 'hnefatafl/database_integrity.py',
+            'hnefatafl/online_migrations.py',
             'hnefatafl/league_migrations.py', 'hnefatafl/league_policy.py',
             'hnefatafl/league_recovery_migrations.py', 'hnefatafl/rating.py',
         }

@@ -25,6 +25,22 @@ def application(tmp_path):
     return create_app(tmp_path, online_background=False, account_background=False)
 
 
+def _rewind_games_to_schema15(c):
+    """Recreate the real pre-category games layout, without a future CHECK."""
+    c.execute("DROP INDEX IF EXISTS games_category_owner")
+    c.execute(
+        "CREATE TABLE games_legacy (id TEXT PRIMARY KEY, version INTEGER NOT NULL, "
+        "created_at TEXT NOT NULL, data TEXT NOT NULL, "
+        "owner_account_id TEXT REFERENCES accounts(id))"
+    )
+    c.execute(
+        "INSERT INTO games_legacy SELECT id,version,created_at,data,owner_account_id FROM games"
+    )
+    c.execute("DROP TABLE games")
+    c.execute("ALTER TABLE games_legacy RENAME TO games")
+    c.execute("CREATE INDEX games_owner ON games(owner_account_id)")
+
+
 def account(app, role="USER", name="Owner"):
     return app.state.auth.create_account(name, name.lower() + "@example.test", PASSWORD, role)
 
@@ -246,8 +262,7 @@ def test_legacy_single_player_record_survives_category_migration(tmp_path):
     # Rewind to schema 15: no additive category column, the single-player row
     # keeping its historical, pre-local meaning.
     with application.state.store.connection() as c:
-        c.execute("DROP INDEX IF EXISTS games_category_owner")
-        c.execute("ALTER TABLE games DROP COLUMN category")
+        _rewind_games_to_schema15(c)
         c.execute("PRAGMA user_version=15")
 
     upgraded = create_app(tmp_path, online_background=False, account_background=False)
@@ -339,8 +354,7 @@ def test_local_restart_keeps_seats_and_rejects_ai_analysis(application):
 def test_schema15_upgrade_adds_local_category_without_rewriting_history(tmp_path):
     store = Store(tmp_path / "db.sqlite3")
     with store.connection() as c:
-        c.execute("DROP INDEX IF EXISTS games_category_owner")
-        c.execute("ALTER TABLE games DROP COLUMN category")
+        _rewind_games_to_schema15(c)
         c.execute(
             "INSERT INTO games(id,version,created_at,data,owner_account_id) VALUES('old',0,'then',?,NULL)",
             ('{"id":"old","ruleset":"tablut","mode":"human-ai"}',),
@@ -391,6 +405,8 @@ def test_list_games_category_filter_preserves_owner_scope(tmp_path):
         ("local-2", "owner-2", "local"),
     ]
     with store.connection() as c:
+        for account_id in ("owner-1", "owner-2"):
+            _insert_account(c, account_id)
         for index, (game_id, account_id, category) in enumerate(records):
             c.execute(
                 "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
@@ -421,8 +437,7 @@ def test_list_games_category_filter_preserves_owner_scope(tmp_path):
 def test_list_games_exclusion_keeps_migrated_legacy_records(tmp_path):
     store = Store(tmp_path / "db.sqlite3")
     with store.connection() as c:
-        c.execute("DROP INDEX IF EXISTS games_category_owner")
-        c.execute("ALTER TABLE games DROP COLUMN category")
+        _rewind_games_to_schema15(c)
         c.execute(
             "INSERT INTO games(id,version,created_at,data,owner_account_id) "
             "VALUES('legacy',0,'then',?,NULL)",
@@ -437,7 +452,16 @@ def test_list_games_exclusion_keeps_migrated_legacy_records(tmp_path):
     assert upgraded.list_games(category="local") == []
 
 
+def _insert_account(c, account_id):
+    c.execute(
+        "INSERT OR IGNORE INTO accounts(id,username,email,password_hash,role,active,created_at) "
+        "VALUES(?,?,?,?, 'USER',1,0)",
+        (account_id, account_id, f"{account_id}@example.test", "hash"),
+    )
+
+
 def _insert_game(c, game_id, account_id, category, created_at):
+    _insert_account(c, account_id)
     c.execute(
         "INSERT INTO games(id,version,created_at,data,owner_account_id,category) "
         "VALUES(?,0,?,?,?,?)",
@@ -478,17 +502,16 @@ def test_single_player_listing_excludes_future_categories(tmp_path):
     with store.connection() as c:
         _insert_game(c, "solo-1", "owner-1", "account-single-player", "0001")
         _insert_game(c, "local-1", "owner-1", "local", "0002")
-        _insert_game(c, "tournament-1", "owner-1", "player-tournament", "0003")
+        # A future stored category requires an explicit schema/check change; it
+        # cannot silently enter the table through ordinary inserts.
+        with pytest.raises(sqlite3.IntegrityError, match="category"):
+            _insert_game(c, "tournament-1", "owner-1", "player-tournament", "0003")
     token = principal.set(owner)
     try:
         # A future category is never mistaken for a single-player record.
         assert {g["id"] for g in store.list_games(category="account-single-player")} == {"solo-1"}
-        # The generic unfiltered caller still sees every category.
-        assert {g["id"] for g in store.list_games()} == {
-            "solo-1",
-            "local-1",
-            "tournament-1",
-        }
+        # The generic unfiltered caller still sees every supported category.
+        assert {g["id"] for g in store.list_games()} == {"solo-1", "local-1"}
     finally:
         principal.reset(token)
 

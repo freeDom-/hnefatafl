@@ -29,9 +29,13 @@ def legacy(path, *, collision=None):
                 ),
             )
         c.execute(
-            "CREATE TABLE games(id TEXT PRIMARY KEY,version INTEGER NOT NULL,created_at TEXT NOT NULL,data TEXT NOT NULL,owner_account_id TEXT)"
+            "CREATE TABLE games(id TEXT PRIMARY KEY,version INTEGER NOT NULL,created_at TEXT NOT NULL,data TEXT NOT NULL)"
         )
-        c.execute("INSERT INTO games VALUES('game',0,'before','{}','one')")
+        c.execute("ALTER TABLE games ADD COLUMN owner_account_id TEXT REFERENCES accounts(id)")
+        c.execute(
+            "INSERT INTO games(id,version,created_at,data,owner_account_id) "
+            "VALUES('game',0,'before','{}','one')"
+        )
         c.execute("PRAGMA user_version=8")
 
 

@@ -55,7 +55,12 @@ def test_reviewed_league_preview_upgrades_preserving_authority_and_exact_retries
     current = join(service, rig, "Visitor")
     alias = join(service, rig, "Visitor")
 
-    with rig.store.connection() as c:
+    # The reviewed preview shape predates enforced foreign keys and is recreated
+    # with a TEMP table that references main tables, which SQLite only permits
+    # with enforcement off. This offline fixture connection never serves the app.
+    c = sqlite3.connect(rig.store.path)
+    try:
+        c.execute("PRAGMA foreign_keys=OFF")
         set_rating(c, rig.accounts["Visitor"]["id"], 1777.0)
         c.execute(
             """INSERT INTO league_active_players(account_id,game_id)
@@ -81,6 +86,9 @@ def test_reviewed_league_preview_upgrades_preserving_authority_and_exact_retries
         ):
             c.execute(f"DROP TABLE {table}")
         c.execute("PRAGMA user_version=22")
+        c.commit()
+    finally:
+        c.close()
 
     upgraded = Store(rig.store.path)
     with upgraded.connection() as c:

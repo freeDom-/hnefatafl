@@ -1,6 +1,7 @@
 """Current public identities are read projections, never edits to game history."""
 
 from contextlib import contextmanager
+import sqlite3
 
 import pytest
 
@@ -9,6 +10,22 @@ from record_fixtures import historical_game
 from test_personal import _finish_account, online, seed as seed, world as world
 from test_profile_identity import share_name
 from test_game_management import register_model
+
+
+def _delete_account_as_historical_orphan(app, account_id):
+    """Simulate a pre-enforcement historical row for display-only coverage.
+
+    Normal application connections reject this deletion. A dedicated fixture
+    connection keeps enforcement off so the read paths can be tested against the
+    kind of orphaned data an existing installation may contain.
+    """
+    connection = sqlite3.connect(app.state.store.path)
+    try:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def create(client, side="attackers"):
@@ -155,7 +172,7 @@ def test_unlinked_forged_ai_and_missing_account_records_never_rebind_by_name(wor
             "UPDATE games SET data=json_set(data,'$.players.attackers.name','Private deleted name') WHERE id=?",
             (missing["id"],),
         )
-        c.execute("DELETE FROM accounts WHERE id=?", (accounts["Keeper"]["id"],))
+    _delete_account_as_historical_orphan(app, accounts["Keeper"]["id"])
     unlinked = client.get(f"/api/games/{legacy['id']}").json()["players"]["attackers"]
     assert unlinked["name"] == "Archer" and "username" not in unlinked
     current = client.get(f"/api/games/{forged['id']}").json()["players"]
@@ -310,8 +327,8 @@ def test_unavailable_online_account_keeps_its_seat_without_disclosing_saved_name
     game = app.state.online.mutate(credentials["Archer"], game["id"], game["version"], "concede")[
         "game"
     ]
+    _delete_account_as_historical_orphan(app, accounts["Keeper"]["id"])
     with app.state.store.connection() as c:
-        c.execute("DELETE FROM accounts WHERE id=?", (accounts["Keeper"]["id"],))
         before = tuple(c.execute("SELECT * FROM online_games WHERE id=?", (game["id"],)).fetchone())
     detail = clients["Observer"].get(f"/api/online/games/{game['id']}").json()
     replay = clients["Archer"].get(f"/api/personal/online/{game['id']}/replay").json()
