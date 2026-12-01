@@ -199,7 +199,11 @@ authority, verifies matching columns/version, clears retained tables child-first
 inserts them parent-first and then pauses timeout processing with an audit row.
 League tables are part of this retained inventory. New authoritative online/league
 tables must be added to the appropriate ordered list and to restore tests;
-derived/cache tables must not silently become authority.
+derived/cache tables must not silently become authority. `online_creation_metrics`
+remains an observability table outside retained authority, but restore mutation
+safety includes it because retention/migration updates it separately. Missing
+metrics tables in older supported schemas remain tolerated and are recreated with
+defaults before live counters are copied.
 
 ## Database development and testing
 

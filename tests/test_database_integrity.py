@@ -1567,17 +1567,23 @@ def test_sqliteX_user_table_is_included_in_foreign_key_inventory(tmp_path):
 
 
 def test_retained_canonical_trigger_inventory_matches_fresh_schema(tmp_path):
-    from hnefatafl.online_migrations import ONLINE_TABLES, RETAINED_CANONICAL_TRIGGERS
+    from hnefatafl.online_migrations import (
+        ONLINE_TABLES,
+        RESTORE_MUTATED_TABLES,
+        RETAINED_CANONICAL_TRIGGERS,
+    )
 
+    assert set(RESTORE_MUTATED_TABLES) == set(ONLINE_TABLES) | {"online_creation_metrics"}
+    assert "online_creation_metrics" not in ONLINE_TABLES
     store = Store(tmp_path / "db.sqlite3")
-    placeholders = ",".join("?" for _ in ONLINE_TABLES)
+    placeholders = ",".join("?" for _ in RESTORE_MUTATED_TABLES)
     with store.connection() as connection:
         actual = {
             row[0]: row[1]
             for row in connection.execute(
                 f"SELECT name,sql FROM sqlite_master WHERE type='trigger' "
                 f"AND tbl_name COLLATE NOCASE IN ({placeholders})",
-                ONLINE_TABLES,
+                RESTORE_MUTATED_TABLES,
             )
         }
     assert set(actual) == set(RETAINED_CANONICAL_TRIGGERS)

@@ -56,7 +56,11 @@ ONLINE_TABLES = (
 )
 APPEND_ONLY = APPEND_ONLY_TABLES
 
-_RETAINED_TABLES = frozenset(ONLINE_TABLES)
+# Restore also rewrites this observability table separately while preserving its
+# non-authoritative role and historical absence tolerance. Keep it out of
+# ONLINE_TABLES/retained authority, but include it in mutation-safety validation.
+RESTORE_MUTATED_TABLES = (*ONLINE_TABLES, "online_creation_metrics")
+_RESTORE_TRIGGER_TABLES = frozenset(RESTORE_MUTATED_TABLES)
 _RETAINED_EXPLICIT_TRIGGER_SQL = {
     "league_achievement_progress_tier_insert_guard": f"""CREATE TRIGGER league_achievement_progress_tier_insert_guard
         BEFORE INSERT ON league_achievement_reconciliation
@@ -136,7 +140,7 @@ RETAINED_CANONICAL_TRIGGERS = {
             table, column, nullable, types, action
         )
         for table, column, _identifiers, nullable, types in JSON_GUARDED_DOCUMENTS
-        if table in _RETAINED_TABLES
+        if table in _RESTORE_TRIGGER_TABLES
         for action in (("insert", "update") if table not in APPEND_ONLY else ("insert",))
     },
     **_RETAINED_EXPLICIT_TRIGGER_SQL,
@@ -148,7 +152,7 @@ def validate_restore_mutation_safety(
 ) -> None:
     _validate_restore_mutation_safety(
         connection,
-        retained_tables=ONLINE_TABLES,
+        retained_tables=RESTORE_MUTATED_TABLES,
         canonical_retained_triggers=RETAINED_CANONICAL_TRIGGERS,
         snapshot_only=snapshot_only,
     )

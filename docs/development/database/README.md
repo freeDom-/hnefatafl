@@ -112,8 +112,9 @@ Consequences:
 - Restore mutation safety inventories incoming relationships using SQLite's
   case-insensitive identifier rules. It covers account/security replacement,
   capability cleanup, every retained online/rating/progression/league/tournament
-  table replaced by `retain_online_on_restore`, and the timeout gate/audit writes
-  used by snapshot-only recovery. Canonical triggers are allowed; unsupported
+  table replaced by `retain_online_on_restore`, the separately updated
+  `online_creation_metrics` observability counters, and the timeout gate/audit
+  writes used by snapshot-only recovery. Canonical triggers are allowed; unsupported
   custom relationships and triggers are rejected before any replacement.
 - Schema-27 migration preflight rejects unresolved orphans rather than weakening the
   constraint. Unusable orphaned sessions, verification/reset tokens and queued mail

@@ -445,3 +445,104 @@ def test_snapshot_only_rejects_noncanonical_gate_audit_trigger(deployment, tmp_p
     with sqlite3.connect(candidate) as connection:
         assert connection.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM online_gate_audit").fetchone()[0] == 1
+
+
+def _metrics(connection):
+    return {
+        row[0]: tuple(row[1:])
+        for row in connection.execute(
+            "SELECT reason,denials,last_denied_at,last_logged_at "
+            "FROM online_creation_metrics ORDER BY reason"
+        )
+    }
+
+
+def test_restore_retains_canonical_online_creation_metrics(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    with deployment.store.connection() as connection:
+        connection.execute(
+            "UPDATE online_creation_metrics SET denials=7,last_denied_at=11,last_logged_at=12 "
+            "WHERE reason='waiting_limit'"
+        )
+    deployment._prepare_restore_database(deployment.store.path, candidate)
+    with deployment.store.connection() as live:
+        expected = _metrics(live)
+    with sqlite3.connect(candidate) as restored:
+        assert _metrics(restored) == expected
+
+
+@pytest.mark.parametrize("event", ["UPDATE", "INSERT"])
+def test_restore_rejects_operator_triggers_on_creation_metrics(deployment, tmp_path, event):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute("CREATE TABLE operator_audit(value TEXT)")
+        raw.execute(
+            f"""CREATE TRIGGER operator_metrics_{event.lower()}
+            AFTER {event} ON ONLINE_CREATION_METRICS
+            BEGIN INSERT INTO operator_audit VALUES('touched'); END"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    with deployment.store.connection() as connection:
+        live_metrics = _metrics(connection)
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*operator trigger"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+    with sqlite3.connect(candidate) as restored:
+        assert restored.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+        assert _metrics(restored) == live_metrics
+    with deployment.store.connection() as connection:
+        assert _metrics(connection) == live_metrics
+        assert connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("action", ["CASCADE", "SET NULL", "SET DEFAULT"])
+def test_restore_rejects_incoming_relationship_to_creation_metrics(deployment, tmp_path, action):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute(
+            f"""CREATE TABLE operator_metrics_ref (
+            id TEXT PRIMARY KEY,
+            reason TEXT REFERENCES ONLINE_CREATION_METRICS(reason) ON DELETE {action})"""
+        )
+        raw.execute("INSERT INTO operator_metrics_ref VALUES('ref','waiting_limit')")
+        raw.execute("UPDATE online_creation_metrics SET denials=5 WHERE reason='creation_rate'")
+        raw.commit()
+    finally:
+        raw.close()
+    with deployment.store.connection() as connection:
+        live_metrics = _metrics(connection)
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*incoming foreign key"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+    with sqlite3.connect(candidate) as restored:
+        assert (
+            restored.execute("SELECT reason FROM operator_metrics_ref WHERE id='ref'").fetchone()[0]
+            == "waiting_limit"
+        )
+        assert _metrics(restored)["creation_rate"][0] == 5
+    with deployment.store.connection() as connection:
+        assert _metrics(connection) == live_metrics
+
+
+def test_restore_tolerates_missing_optional_creation_metrics_table(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    with deployment.store.connection() as connection:
+        connection.execute(
+            "UPDATE online_creation_metrics SET denials=9,last_denied_at=21,last_logged_at=22 "
+            "WHERE reason='creation_rate'"
+        )
+        expected = _metrics(connection)
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute("DROP TABLE online_creation_metrics")
+        raw.commit()
+    finally:
+        raw.close()
+
+    deployment._prepare_restore_database(deployment.store.path, candidate)
+    with sqlite3.connect(candidate) as restored:
+        assert _metrics(restored) == expected
