@@ -7000,7 +7000,7 @@ for name, validate in (
                 copy.execute("PRAGMA defer_foreign_keys=ON")
                 try:
                     try:
-                        support.validate_restore_mutation_safety(copy)
+                        support.validate_restore_mutation_safety(copy, snapshot_only=True)
                     except ValueError as error:
                         raise DeploymentError(f"Restore candidate rejected: {error}") from error
                     self.revoke_restore_capabilities(copy)

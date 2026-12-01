@@ -201,10 +201,16 @@ def configure_connection(
         raise RuntimeError("SQLite foreign-key enforcement could not be enabled")
 
 
+def _identifier_key(identifier: str) -> str:
+    """ASCII case folding, matching SQLite's identifier comparison."""
+    return "".join(chr(ord(char) + 32) if "A" <= char <= "Z" else char for char in identifier)
+
+
 def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
     return (
         connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE",
+            (table,),
         ).fetchone()
         is not None
     )
@@ -498,10 +504,102 @@ def ensure_json_guards(connection: sqlite3.Connection) -> None:
             )
 
 
+def _sql_token(prefix: str, content: str) -> str:
+    return f"{prefix}:{len(content)}:{content}"
+
+
+def _sql_tokens(sql: str) -> tuple[str, ...]:
+    """Conservative SQL tokenisation that preserves literal semantics."""
+    tokens: list[str] = []
+    index = 0
+    length = len(sql)
+    while index < length:
+        char = sql[index]
+        if char.isspace():
+            index += 1
+            continue
+        if sql.startswith("--", index):
+            newline = sql.find("\n", index + 2)
+            index = length if newline < 0 else newline + 1
+            continue
+        if sql.startswith("/*", index):
+            end = sql.find("*/", index + 2)
+            index = length if end < 0 else end + 2
+            continue
+        if char == "'":
+            end = index + 1
+            parts = []
+            while end < length:
+                if sql[end] == "'":
+                    if end + 1 < length and sql[end + 1] == "'":
+                        parts.append("''")
+                        end += 2
+                        continue
+                    end += 1
+                    break
+                parts.append(sql[end])
+                end += 1
+            tokens.append(_sql_token("S", "".join(parts)))
+            index = end
+            continue
+        if char in {'"', "`", "["}:
+            closing = "]" if char == "[" else char
+            end = index + 1
+            parts = []
+            while end < length:
+                if sql[end] == closing:
+                    if closing != "]" and end + 1 < length and sql[end + 1] == closing:
+                        parts.append(closing)
+                        end += 2
+                        continue
+                    if closing == "]" and end + 1 < length and sql[end + 1] == "]":
+                        parts.append("]")
+                        end += 2
+                        continue
+                    end += 1
+                    break
+                parts.append(sql[end])
+                end += 1
+            tokens.append(_sql_token("Q", _identifier_key("".join(parts))))
+            index = end
+            continue
+        if char.isdigit() or (char == "." and index + 1 < length and sql[index + 1].isdigit()):
+            end = index
+            while end < length and (sql[end].isalnum() or sql[end] in "._"):
+                end += 1
+            if end < length and sql[end] in "+-" and end > index and sql[end - 1] in "eE":
+                end += 1
+                while end < length and sql[end].isdigit():
+                    end += 1
+            tokens.append(_sql_token("R", _identifier_key(sql[index:end])))
+            index = end
+            continue
+        if char.isalpha() or char in "_$":
+            end = index + 1
+            while end < length and (sql[end].isalnum() or sql[end] in "_$"):
+                end += 1
+            tokens.append(_sql_token("I", _identifier_key(sql[index:end])))
+            index = end
+            continue
+        operator = sql[index : index + 2]
+        if operator in {"<=", ">=", "<>", "!=", "==", "||", "->", "<<", ">>", "::"}:
+            tokens.append(_sql_token("R", operator))
+            index += 2
+            continue
+        tokens.append(_sql_token("R", char))
+        index += 1
+    return tuple(tokens)
+
+
 def _normalise_schema_sql(sql: str) -> str:
-    return "".join(
-        sql.lower().replace('"', "").replace("`", "").replace("[", "").replace("]", "").split()
-    )
+    return "\x1f".join(_sql_tokens(sql))
+
+
+def _quoted_table_sql(sql: str, table: str) -> str:
+    prefix = f"CREATE TABLE {table}"
+    if not _normalise_schema_sql(sql[: len(prefix)]).startswith(_normalise_schema_sql(prefix)):
+        return sql
+    return 'CREATE TABLE "' + table.replace('"', '""') + '"' + sql[len(prefix) :]
 
 
 def validate_reconstruction_indexes(connection: sqlite3.Connection) -> None:
@@ -546,16 +644,18 @@ def validate_reconstruction_layouts(connection: sqlite3.Connection) -> None:
             "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone()
         actual_sql = row[0] if row else ""
-        supported_sql = {
-            _normalise_schema_sql(LEGACY_TABLE_SQL[table]),
-            _normalise_schema_sql(
-                {
-                    "games": GAMES_HARDENED_SQL,
-                    "account_tokens": ACCOUNT_TOKENS_HARDENED_SQL,
-                    "account_mail": ACCOUNT_MAIL_HARDENED_SQL,
-                }[table]
-            ),
-        }
+        expected_sql = (
+            LEGACY_TABLE_SQL[table],
+            {
+                "games": GAMES_HARDENED_SQL,
+                "account_tokens": ACCOUNT_TOKENS_HARDENED_SQL,
+                "account_mail": ACCOUNT_MAIL_HARDENED_SQL,
+            }[table],
+        )
+        supported_sql = set()
+        for expected in expected_sql:
+            supported_sql.add(_normalise_schema_sql(expected))
+            supported_sql.add(_normalise_schema_sql(_quoted_table_sql(expected, table)))
         if _normalise_schema_sql(actual_sql) not in supported_sql:
             raise DatabaseIntegrityError(
                 f"Table {table} has unsupported constraints or table options; "
@@ -567,7 +667,8 @@ def _application_tables(connection: sqlite3.Connection) -> list[str]:
     return [
         row[0]
         for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'"
         )
     ]
 
@@ -582,7 +683,7 @@ def _incoming_foreign_keys(
         for row in connection.execute(f"PRAGMA foreign_key_list({_quote_identifier(table)})"):
             grouped.setdefault(int(row[0]), []).append(row)
         for rows in grouped.values():
-            if rows[0][2] != parent:
+            if _identifier_key(rows[0][2]) != _identifier_key(parent):
                 continue
             child_columns = tuple(row[3] for row in sorted(rows, key=lambda row: row[1]))
             incoming.append((table, child_columns, rows[0][5], rows[0][6]))
@@ -593,7 +694,8 @@ def _attached_triggers(connection: sqlite3.Connection, table: str) -> list[str]:
     return [
         row[0]
         for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=? COLLATE NOCASE",
+            (table,),
         )
     ]
 
@@ -608,7 +710,7 @@ def validate_reconstruction_safety(connection: sqlite3.Connection) -> None:
     """Reject custom incoming relationships that DROP/rebuild could act on."""
     for parent in RECONSTRUCTED_TABLES:
         for child, columns, on_update, on_delete in _incoming_foreign_keys(connection, parent):
-            if parent == "games" and child == "game_participants":
+            if _identifier_key(parent) == "games" and _identifier_key(child) == "game_participants":
                 continue
             raise DatabaseIntegrityError(
                 f"Unsupported incoming foreign key "
@@ -659,9 +761,59 @@ def validate_cleanup_safety(
             )
 
 
-def validate_restore_mutation_safety(connection: sqlite3.Connection) -> None:
-    """Validate account replacement and capability cleanup before restore writes."""
+SNAPSHOT_RESTORE_MUTATED_TABLES = ("online_timeout_gate", "online_gate_audit")
+
+
+def validate_retained_restore_safety(
+    connection: sqlite3.Connection,
+    tables: Iterable[str],
+    canonical_triggers: dict[str, str],
+) -> None:
+    """Reject custom relationships/triggers on tables replaced during restore."""
+    table_keys = {_identifier_key(table) for table in tables}
+    allowed_triggers = {
+        _identifier_key(name): (name, sql) for name, sql in canonical_triggers.items()
+    }
+    for table in tables:
+        for child, columns, on_update, on_delete in _incoming_foreign_keys(connection, table):
+            if _identifier_key(child) in table_keys:
+                continue
+            raise DatabaseIntegrityError(
+                f"Restore replacement of {table} is unsafe because of incoming foreign key "
+                f"{_format_incoming_foreign_key(child, columns, on_update, on_delete)}"
+            )
+        for name in _attached_triggers(connection, table):
+            allowed = allowed_triggers.get(_identifier_key(name))
+            if allowed is None:
+                raise DatabaseIntegrityError(
+                    f"Restore replacement of {table} is unsafe because operator trigger "
+                    f"{name!r} is attached"
+                )
+            expected_name, expected_sql = allowed
+            actual_sql = _schema_sql(connection, "trigger", expected_name) or ""
+            if _normalise_schema_sql(actual_sql) != _normalise_schema_sql(expected_sql):
+                raise DatabaseIntegrityError(
+                    f"Restore replacement of {table} is unsafe because trigger "
+                    f"{name!r} is not canonical"
+                )
+
+
+def validate_restore_mutation_safety(
+    connection: sqlite3.Connection,
+    *,
+    retained_tables: Iterable[str] = (),
+    canonical_retained_triggers: dict[str, str] | None = None,
+    snapshot_only: bool = False,
+) -> None:
+    """Validate every table mutated by the selected restore mode."""
     validate_cleanup_safety(connection, RESTORE_CLEANUP_TABLES)
+    if snapshot_only:
+        validate_retained_restore_safety(
+            connection,
+            SNAPSHOT_RESTORE_MUTATED_TABLES,
+            canonical_retained_triggers or {},
+        )
+        return
     for table in RESTORE_REPLACED_TABLES:
         triggers = _attached_triggers(connection, table)
         if triggers:
@@ -670,11 +822,11 @@ def validate_restore_mutation_safety(connection: sqlite3.Connection) -> None:
                 f"{', '.join(sorted(triggers))} are attached"
             )
         for child, columns, on_update, on_delete in _incoming_foreign_keys(connection, table):
-            if table == "accounts" and on_delete == "NO ACTION":
+            if _identifier_key(table) == "accounts" and on_delete == "NO ACTION":
                 continue
             if (
-                table == "accounts"
-                and child in {"account_tokens", "account_mail"}
+                _identifier_key(table) == "accounts"
+                and _identifier_key(child) in {"account_tokens", "account_mail"}
                 and on_delete == "CASCADE"
             ):
                 continue
@@ -682,6 +834,7 @@ def validate_restore_mutation_safety(connection: sqlite3.Connection) -> None:
                 f"Restore replacement of {table} is unsafe because of incoming foreign key "
                 f"{_format_incoming_foreign_key(child, columns, on_update, on_delete)}"
             )
+    validate_retained_restore_safety(connection, retained_tables, canonical_retained_triggers or {})
 
 
 def _additional_indexes(
@@ -690,13 +843,14 @@ def _additional_indexes(
     """Capture operator indexes on a rebuilt table that are not recreated explicitly."""
     rows = connection.execute(
         "SELECT name,sql FROM sqlite_master "
-        "WHERE tbl_name=? AND type='index' AND sql IS NOT NULL ORDER BY name",
+        "WHERE tbl_name=? COLLATE NOCASE AND type='index' AND sql IS NOT NULL ORDER BY name",
         (table,),
     ).fetchall()
+    recreated_keys = {_identifier_key(name) for name in recreated}
     return [
         sql
         for name, sql in rows
-        if not name.startswith("sqlite_autoindex_") and name not in recreated
+        if not name.startswith("sqlite_autoindex_") and _identifier_key(name) not in recreated_keys
     ]
 
 
@@ -899,7 +1053,8 @@ def _rebuild_games(connection: sqlite3.Connection) -> None:
 
 def _schema_sql(connection: sqlite3.Connection, kind: str, name: str) -> str | None:
     row = connection.execute(
-        "SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)
+        "SELECT sql FROM sqlite_master WHERE type=? AND name=? COLLATE NOCASE",
+        (kind, name),
     ).fetchone()
     return row[0] if row else None
 
@@ -908,7 +1063,10 @@ def _verify_schema_sql(connection: sqlite3.Connection, kind: str, name: str, exp
     actual = _schema_sql(connection, kind, name)
     if actual is None:
         raise DatabaseIntegrityError(f"Required {kind} {name!r} is missing")
-    if _normalise_schema_sql(actual) != _normalise_schema_sql(expected):
+    supported = {_normalise_schema_sql(expected)}
+    if kind == "table":
+        supported.add(_normalise_schema_sql(_quoted_table_sql(expected, name)))
+    if _normalise_schema_sql(actual) not in supported:
         raise DatabaseIntegrityError(
             f"Required {kind} {name!r} does not match its canonical definition"
         )
