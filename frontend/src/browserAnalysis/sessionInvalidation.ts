@@ -20,41 +20,87 @@ const STORAGE_KEY = ANALYSIS_INVALIDATION_KEY;
 const STORAGE_SCHEMA = 1;
 const DENIAL_PREFIX = 'hnefatafl-analysis-denial-v1:';
 
+type DenialEvidence = {
+  schema: 2;
+  account: string;
+  global: boolean;
+  scopes: string[];
+  deniedAt: number;
+};
+
 function denialKey(account: string): string {
   return `${DENIAL_PREFIX}${account}`;
 }
 
-/** Durable, account-bound fail-closed gate for a known authorization denial. */
-export function denyOfflineRecovery(account: string): void {
+function readDenial(account: string): DenialEvidence | null {
+  const raw = globalThis.localStorage?.getItem(denialKey(account));
+  if (!raw) return null;
+  const value = JSON.parse(raw) as Record<string, unknown> | null;
+  if (!value || value.account !== account) return null;
+  // Schema 1 was account-wide; migrate it to a global gate conservatively.
+  if (value.schema === 1) {
+    return { schema: 2, account, global: true, scopes: [], deniedAt: 0 };
+  }
+  if (value.schema !== 2) throw new Error('Malformed denial evidence');
+  return {
+    schema: 2,
+    account,
+    global: value.global === true,
+    scopes: Array.isArray(value.scopes)
+      ? value.scopes.filter((scope): scope is string => typeof scope === 'string')
+      : [],
+    deniedAt: Number(value.deniedAt) || 0,
+  };
+}
+
+/**
+ * Persist denial evidence. Startup/session denial omits the scope and is
+ * account-wide; analysis denial names the exact grant context.
+ */
+export function denyOfflineRecovery(account: string, scope?: string): void {
   try {
-    globalThis.localStorage?.setItem(
-      denialKey(account),
-      JSON.stringify({ schema: 1, account, deniedAt: Date.now() }),
-    );
+    const current = readDenial(account);
+    const next: DenialEvidence = {
+      schema: 2,
+      account,
+      global: !scope || current?.global === true,
+      scopes: [...new Set([...(current?.scopes ?? []), ...(scope ? [scope] : [])])],
+      deniedAt: Date.now(),
+    };
+    globalThis.localStorage?.setItem(denialKey(account), JSON.stringify(next));
   } catch {
-    // If no durable storage exists, recovery itself cannot read a surviving
-    // grant; the limitation is documented.
+    // The caller still performs persistent invalidation. If no durable storage
+    // exists, recovery cannot read a grant from that storage either.
   }
 }
 
-export function offlineRecoveryDenied(account: string): boolean {
+export function offlineRecoveryDenied(account: string, scope?: string): boolean {
   try {
-    const raw = globalThis.localStorage?.getItem(denialKey(account));
-    if (!raw) return false;
-    const value = JSON.parse(raw) as { schema?: unknown; account?: unknown } | null;
-    return value?.schema === 1 && value.account === account;
+    const evidence = readDenial(account);
+    if (!evidence) return false;
+    if (evidence.global) return true;
+    return scope !== undefined && evidence.scopes.includes(scope);
   } catch {
-    // Inaccessible storage cannot prove the absence of a denial marker.
+    // Malformed or inaccessible denial evidence is conservative.
     return true;
   }
 }
 
-/** Clear the gate only after genuine successful online authorization. */
-export function clearOfflineDenial(account: string): void {
+/** Clear only the exact scope, or all evidence after conclusive invalidation. */
+export function clearOfflineDenial(account: string, scope?: string): void {
   try {
-    globalThis.localStorage?.removeItem(denialKey(account));
+    if (!scope) {
+      globalThis.localStorage?.removeItem(denialKey(account));
+      return;
+    }
+    const current = readDenial(account);
+    if (!current || current.global) return;
+    const scopes = current.scopes.filter((entry) => entry !== scope);
+    if (!scopes.length) globalThis.localStorage?.removeItem(denialKey(account));
+    else
+      globalThis.localStorage?.setItem(denialKey(account), JSON.stringify({ ...current, scopes }));
   } catch {
-    // A later genuine online authorization can retry.
+    // Conservative failure leaves the gate in place.
   }
 }
 
@@ -138,6 +184,7 @@ export async function invalidateOfflineSession(account: string): Promise<number>
       // Storage unavailable is an optional-readiness failure, not a reason to
       // break logout. No grant can be restored from an unavailable store.
     }
+    if (epoch > 0) clearOfflineDenial(account);
     persistAndBroadcast(account, epoch);
     return epoch;
   })();

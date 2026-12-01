@@ -709,27 +709,60 @@ export class BrowserAnalysisRuntime {
   }
 
   /** Apply an availability result and invalidate obsolete runtime state. */
-  private holdActiveRuntimeLease(runtimeId: string): void {
+  private activeLeaseId: string | null = null;
+
+  private releaseActiveRuntimeLease(): void {
     this.activeLeaseRelease?.();
     this.activeLeaseRelease = null;
+    this.activeLeaseId = null;
+  }
+
+  private async acquireActiveRuntimeLease(
+    runtimeId: string,
+    signal: AbortSignal,
+  ): Promise<'held' | 'unavailable' | 'cancelled'> {
+    if (this.activeLeaseId === runtimeId && this.activeLeaseRelease) return 'held';
+    this.releaseActiveRuntimeLease();
     const locks = (navigator as { locks?: { request?: unknown } } | undefined)?.locks as
       | {
           request: (
             name: string,
-            options: { mode: 'shared' },
+            options: { mode: 'shared'; signal?: AbortSignal },
             callback: () => Promise<void>,
           ) => Promise<void>;
         }
       | undefined;
-    if (!locks || typeof locks.request !== 'function') return;
+    if (
+      !locks ||
+      typeof locks.request !== 'function' ||
+      typeof (locks as { query?: unknown }).query !== 'function'
+    ) {
+      return 'unavailable';
+    }
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.activeLeaseRelease = release;
-    void locks
-      .request(`${ACTIVE_RUNTIME_LOCK_PREFIX}${runtimeId}`, { mode: 'shared' }, () => gate)
-      .catch(() => undefined);
+    return new Promise((resolve) => {
+      void locks
+        .request(
+          `${ACTIVE_RUNTIME_LOCK_PREFIX}${runtimeId}`,
+          { mode: 'shared', signal },
+          async () => {
+            this.activeLeaseRelease = release;
+            this.activeLeaseId = runtimeId;
+            resolve('held');
+            await gate;
+          },
+        )
+        .catch((error) => {
+          resolve(
+            signal.aborted || (error as { name?: string })?.name === 'AbortError'
+              ? 'cancelled'
+              : 'unavailable',
+          );
+        });
+    });
   }
 
   private applyAvailability(payload: Availability): void {
@@ -768,7 +801,7 @@ export class BrowserAnalysisRuntime {
       // Runtime identity changed: no worker, module or model from the previous
       // identity may be reused or allowed to publish results.
       this.disposeRuntime('Runtime identity changed');
-      this.holdActiveRuntimeLease(next.runtimeId);
+      this.releaseActiveRuntimeLease();
       this.verifiedGroups.clear();
       this.offlineReadyGroups.clear();
       this.manifest = next;
@@ -951,6 +984,13 @@ export class BrowserAnalysisRuntime {
         return this.getStatus();
       }
       op.runtimeId = this.runtimeId;
+      const lease = await this.acquireActiveRuntimeLease(
+        this.runtimeId ?? '',
+        op.controller.signal,
+      );
+      if (lease === 'cancelled') {
+        throw new BrowserAnalysisError('cancelled', 'Runtime initialization was cancelled', false);
+      }
       this.assertOwned(op);
       for (const [name, supported] of REQUIRED_CAPABILITIES) {
         if (!supported()) {
@@ -1110,6 +1150,12 @@ export class BrowserAnalysisRuntime {
         readiness = Boolean(
           await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID),
         );
+      }
+      if (readiness && typeof this.runtimeCache.hasExpectedFiles === 'function') {
+        const required = manifest.files.filter((file) =>
+          group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+        );
+        readiness = await this.runtimeCache.hasExpectedFiles(manifest.runtimeId, required);
       }
       if (controllerBuild !== ANALYSIS_BUILD_ID || !readiness) {
         this.offlineReadyGroups.delete(groupKey);
@@ -2164,8 +2210,7 @@ export class BrowserAnalysisRuntime {
     const context = this.context;
     const retirementId = this.registerRetirement(captured);
     this.moduleCache.clear();
-    this.activeLeaseRelease?.();
-    this.activeLeaseRelease = null;
+    this.releaseActiveRuntimeLease();
     this.manifest = null;
     this.runtimeId = null;
     this.enabled = false;

@@ -327,23 +327,23 @@ export async function recoveryAuthorizationCurrent(
   if (typeof persistence.accountEpoch !== 'function') return true;
   const epoch = await persistence.accountEpoch(session.accountId);
   if (epoch !== session.epoch) return false;
-  const stored = await persistence.loadGrant(
-    grantKey(
-      session.accountId,
-      session.basePath,
-      session.gameId,
-      session.version,
-      session.revision,
-      session.runtimeId,
-      session.model
-        ? {
-            publicationId: session.model.publicationId,
-            onnxSha256: session.model.onnxSha256,
-          }
-        : null,
-    ),
+  const key = grantKey(
     session.accountId,
+    session.basePath,
+    session.gameId,
+    session.version,
+    session.revision,
+    session.runtimeId,
+    session.model
+      ? {
+          publicationId: session.model.publicationId,
+          onnxSha256: session.model.onnxSha256,
+        }
+      : null,
   );
+  const { offlineRecoveryDenied } = await import('./sessionInvalidation');
+  if (offlineRecoveryDenied(session.accountId, key)) return false;
+  const stored = await persistence.loadGrant(key, session.accountId);
   return Boolean(stored && stored.epoch === epoch);
 }
 

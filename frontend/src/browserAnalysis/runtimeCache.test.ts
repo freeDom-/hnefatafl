@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   RuntimeAssetCache,
   runtimeContentType,
@@ -62,6 +62,42 @@ function seed(caches: FakeCaches, value = payload) {
       headers: new Headers({ 'content-length': String(value.byteLength) }),
     });
 }
+
+class FakeLocks {
+  held = new Map<string, number>();
+  async request(
+    name: string,
+    options: { mode?: 'shared' | 'exclusive'; ifAvailable?: boolean } = {},
+    callback: (lock: unknown) => Promise<unknown>,
+  ) {
+    const shared = options.mode === 'shared';
+    const active = this.held.get(name) ?? 0;
+    if (active && !shared) {
+      if (options.ifAvailable) return callback(null);
+      throw new Error('blocked');
+    }
+    this.held.set(name, active + 1);
+    try {
+      return await callback({});
+    } finally {
+      const remaining = (this.held.get(name) ?? 1) - 1;
+      if (remaining) this.held.set(name, remaining);
+      else this.held.delete(name);
+    }
+  }
+  async query() {
+    return { held: [...this.held.keys()].map((name) => ({ name })) };
+  }
+}
+
+let locks: FakeLocks;
+beforeEach(() => {
+  locks = new FakeLocks();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+});
+afterEach(() => {
+  delete (navigator as { locks?: unknown }).locks;
+});
 
 describe('runtime MIME types', () => {
   it('serves ES modules, workers, WASM and Python with their real types', () => {
@@ -244,6 +280,32 @@ describe('persistent runtime Cache Storage', () => {
     );
     expect(result.admitted).toBe(false);
     expect(loads).toBe(0);
+  });
+
+  it('cannot evict a runtime while another tab holds its shared lease', async () => {
+    const caches = new FakeCaches();
+    const cache = await caches.open('hnefatafl-analysis-runtime-v1');
+    const oldUrl = '/browser-analysis/runtime/aaaaaaaaaaaaaaaa/runtime/old.js';
+    await cache.put(oldUrl, new Response(payload));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    void locks.request(
+      'hnefatafl-analysis-active-runtime-v1:aaaaaaaaaaaaaaaa',
+      { mode: 'shared' },
+      () => gate,
+    );
+    const asset = new RuntimeAssetCache(caches);
+    const file = { path: 'runtime/new.js', bytes: payload.byteLength, sha256: digest };
+    const blocked = await asset.prepare('bbbbbbbbbbbbbbbb', [file], async () => payload.buffer, 12);
+    expect(blocked.admitted).toBe(false);
+    await expect(cache.match(oldUrl)).resolves.toBeDefined();
+    release();
+    await Promise.resolve();
+    const allowed = await asset.prepare('bbbbbbbbbbbbbbbb', [file], async () => payload.buffer, 12);
+    expect(allowed.admitted).toBe(true);
+    await expect(cache.match(oldUrl)).resolves.toBeUndefined();
   });
 
   it('does not count content-length as authoritative stored size', async () => {

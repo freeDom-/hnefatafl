@@ -13,6 +13,8 @@ import {
   handleAuthenticationFailure,
   invalidateOfflineSession,
   offlineRecoveryDenied,
+  denyOfflineRecovery,
+  clearOfflineDenial,
   onOfflineInvalidation,
 } from './sessionInvalidation';
 
@@ -67,6 +69,16 @@ describe('cross-tab invalidation coordination', () => {
     expect(offlineRecoveryDenied('another-account')).toBe(false);
     localStorage.removeItem('hnefatafl-analysis-denial-v1:denied-account');
     localStorage.removeItem('hnefatafl-account-cache');
+  });
+
+  it('scopes a new grant clearance so an unrelated denied grant stays blocked', () => {
+    denyOfflineRecovery('account-scoped', 'grant-a');
+    expect(offlineRecoveryDenied('account-scoped')).toBe(false);
+    expect(offlineRecoveryDenied('account-scoped', 'grant-a')).toBe(true);
+    clearOfflineDenial('account-scoped', 'grant-b');
+    expect(offlineRecoveryDenied('account-scoped', 'grant-a')).toBe(true);
+    clearOfflineDenial('account-scoped', 'grant-a');
+    expect(offlineRecoveryDenied('account-scoped', 'grant-a')).toBe(false);
   });
 
   it('advances the epoch and broadcasts once for concurrent logical invalidations', async () => {

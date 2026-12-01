@@ -876,6 +876,23 @@ it('does not retire known unresolved work when only its durable record disappear
   await releaseLocalExecution(key, allowed.token);
 });
 
+it('blocks fallback and browser_only admission when durable evidence is missing', async () => {
+  const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+  expect(await addRetirement(key, record('known'))).toBe(true);
+  localStorage.removeItem(`${PREFIX}${encodeURIComponent(key)}`);
+  expect(await addRetirement(key, record('replacement'), { requireDurable: true })).toBe(false);
+  const locked = await reserveLocalExecution(key, 'account-1');
+  expect(locked.reason).toBe('retirement');
+  delete (navigator as { locks?: unknown }).locks;
+  const uncoordinated = await reserveLocalExecution(key, 'account-1', undefined, true);
+  expect(uncoordinated.ok).toBe(false);
+  expect(uncoordinated.reason).toBe('retirement');
+  expect(await settleRetirement(key, 'known')).toBe(true);
+  const after = await reserveLocalExecution(key, 'account-1', undefined, true);
+  expect(after.ok).toBe(true);
+  await releaseLocalExecution(key, after.token);
+});
+
 it('an obsolete release cannot remove a newer operation claim', async () => {
   const key = retirementKey('account-1', '/games', 'token', 0, 0, 1);
   const older = await reserveLocalExecution(key, 'account-1');

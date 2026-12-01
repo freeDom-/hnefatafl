@@ -91,12 +91,38 @@ function declaredBytes(response: Response): number | null {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-async function withAdmissionLock<T>(task: () => Promise<T>): Promise<T> {
-  const locks = (navigator as { locks?: { request?: unknown } } | undefined)?.locks as
-    | { request: <R>(name: string, callback: () => Promise<R>) => Promise<R> }
-    | undefined;
-  if (locks && typeof locks.request === 'function') return locks.request(ADMISSION_LOCK, task);
-  return task();
+type BrowserLocks = {
+  request: <R>(
+    name: string,
+    options: { mode?: 'exclusive' | 'shared'; ifAvailable?: boolean; signal?: AbortSignal },
+    callback: (lock: unknown) => Promise<R> | R,
+  ) => Promise<R>;
+  query?: () => Promise<{ held?: Array<{ name?: string }> }>;
+};
+
+function browserLocks(): BrowserLocks | null {
+  const locks = (navigator as { locks?: BrowserLocks } | undefined)?.locks;
+  return locks && typeof locks.request === 'function' ? locks : null;
+}
+
+async function withAdmissionLock<T>(task: () => Promise<T>): Promise<T | null> {
+  const locks = browserLocks();
+  if (!locks) return null;
+  return locks.request(ADMISSION_LOCK, {}, task);
+}
+
+async function withVictimLock(runtimeId: string, task: () => Promise<boolean>): Promise<boolean> {
+  const locks = browserLocks();
+  if (!locks) return false;
+  try {
+    return await locks.request(
+      `${ACTIVE_RUNTIME_LOCK_PREFIX}${runtimeId}`,
+      { mode: 'exclusive', ifAvailable: true },
+      async (lock) => (lock ? task() : false),
+    );
+  } catch {
+    return false;
+  }
 }
 
 function runtimeAssetUrlFor(runtimeId: string, path: string): string {
@@ -182,7 +208,7 @@ export class RuntimeAssetCache {
     if (!Number.isSafeInteger(incomingBytes) || incomingBytes < 0 || incomingBytes > maxBytes) {
       return false;
     }
-    return withAdmissionLock(async () => {
+    const result = await withAdmissionLock(async () => {
       const cache = await this.bucket(true);
       if (!cache) return false;
       try {
@@ -194,7 +220,13 @@ export class RuntimeAssetCache {
             .sort((left, right) => right.bytes - left.bytes);
           for (const victim of victims) {
             if (used + incomingBytes <= maxBytes) break;
-            if (await cache.delete(victim.url).catch(() => false)) used -= victim.bytes;
+            await withVictimLock(victim.identity, async () => {
+              if (await cache.delete(victim.url).catch(() => false)) {
+                used -= victim.bytes;
+                return true;
+              }
+              return false;
+            });
           }
         }
         this.admittedBytes = used;
@@ -203,6 +235,28 @@ export class RuntimeAssetCache {
         return false;
       }
     });
+    return result ?? false;
+  }
+
+  /** Cheap readiness presence check: size metadata, never full hashing. */
+  async hasExpectedFiles(runtimeId: string, files: RuntimeFile[]): Promise<boolean> {
+    const cache = await this.bucket(false);
+    if (!cache) return false;
+    try {
+      for (const file of files) {
+        const response = await cache.match(runtimeAssetUrlFor(runtimeId, file.path));
+        if (!response) return false;
+        const raw = response.headers.get('x-hnefatafl-bytes');
+        if (raw !== null) {
+          if (Number(raw) !== file.bytes) return false;
+        } else if ((await response.arrayBuffer()).byteLength !== file.bytes) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -216,7 +270,7 @@ export class RuntimeAssetCache {
     load: (file: RuntimeFile) => Promise<ArrayBuffer | null>,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
   ): Promise<{ admitted: boolean; complete: boolean; verified: Set<string> }> {
-    return withAdmissionLock(async () => {
+    const result = await withAdmissionLock(async () => {
       const verified = new Set<string>();
       const cache = await this.bucket(true);
       if (!cache) return { admitted: false, complete: false, verified };
@@ -243,7 +297,13 @@ export class RuntimeAssetCache {
             .sort((left, right) => right.bytes - left.bytes);
           for (const victim of victims) {
             if (used + incoming <= maxBytes) break;
-            if (await cache.delete(victim.url).catch(() => false)) used -= victim.bytes;
+            await withVictimLock(victim.identity, async () => {
+              if (await cache.delete(victim.url).catch(() => false)) {
+                used -= victim.bytes;
+                return true;
+              }
+              return false;
+            });
           }
         }
         if (used + incoming > maxBytes) return { admitted: false, complete: false, verified };
@@ -266,6 +326,7 @@ export class RuntimeAssetCache {
         return { admitted: false, complete: false, verified };
       }
     });
+    return result ?? { admitted: false, complete: false, verified: new Set() };
   }
 
   /** Verified cached bytes, repairing a wrong MIME entry or deleting corruption. */
@@ -342,7 +403,7 @@ export class RuntimeAssetCache {
     keep = 2,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
   ): Promise<number> {
-    return withAdmissionLock(async () => {
+    const result = await withAdmissionLock(async () => {
       const cache = await this.bucket(false);
       if (!cache) return 0;
       try {
@@ -384,6 +445,7 @@ export class RuntimeAssetCache {
         return 0;
       }
     });
+    return result ?? 0;
   }
 
   async clearAll(): Promise<void> {

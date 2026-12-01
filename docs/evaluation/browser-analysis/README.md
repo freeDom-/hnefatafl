@@ -70,6 +70,10 @@ Files retain their original names and revisions; superseded runs are not deleted
   correcting active-runtime protection, denial lifecycle, retirement evidence,
   shell accounting and readiness invalidation:
   [`browser-analysis-phase6-bb01-bb06-2026-12-01.json`](evidence/browser-analysis-phase6-bb01-bb06-2026-12-01.json).
+  The CC correction adds actual victim-runtime locking, scoped denial evidence,
+  unresolved-receipt admission in every path, shell rollback accounting and
+  resource-presence readiness checks:
+  [`browser-analysis-phase6-cc01-cc06-2026-12-01.json`](evidence/browser-analysis-phase6-cc01-cc06-2026-12-01.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

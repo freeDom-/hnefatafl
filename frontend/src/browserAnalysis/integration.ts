@@ -214,6 +214,7 @@ const modelLeases = new Map<
   }
 >();
 let lastPolicySignature: string | null = null;
+let lastAuthorizationScope: string | null = null;
 let onlineValidationRequired = true;
 let lastOnlineValidationAt = 0;
 let authorizationRevision = 0;
@@ -341,6 +342,7 @@ export function invalidateAnalysisAuthorization(
   accountId: string | null,
   origin: 'local' | 'remote' = 'local',
   epoch?: number,
+  scopeKey?: string,
 ): void {
   if (account !== accountId) return;
   contextLeases.clear();
@@ -350,8 +352,9 @@ export function invalidateAnalysisAuthorization(
   authorizationRevision += 1;
   if (accountId) {
     // Bind fail-closed evidence before asynchronous deletion. An ordinary later
-    // auth/me response must not clear it.
-    denyOfflineRecovery(accountId);
+    // auth/me response must not clear it; scoped evidence leaves unrelated
+    // grants blocked only for their own context.
+    denyOfflineRecovery(accountId, scopeKey);
     if (origin === 'local') {
       // Originating an invalidation commits the epoch and broadcasts once.
       void invalidateOfflineSession(accountId);
@@ -1660,6 +1663,15 @@ async function issueOfflineGrant(
   if (!input.accountId) return null;
   if (!(await persistence.available())) return null;
   const epoch = await persistence.accountEpoch(input.accountId);
+  const scope = grantKey(
+    input.accountId,
+    input.basePath,
+    input.game.id,
+    input.game.version,
+    revision,
+    runtimeId,
+    model,
+  );
   let stored;
   try {
     stored = await requestOfflineGrant(
@@ -1682,13 +1694,13 @@ async function issueOfflineGrant(
     if (error instanceof OfflineGrantVerificationError) {
       // A response that claims authorization but fails its own signature or
       // binding is an integrity failure, not optional-readiness degradation.
-      invalidateAnalysisAuthorization(input.accountId);
+      invalidateAnalysisAuthorization(input.accountId, 'local', undefined, scope);
       throw failure('integrity', error.message, false, error.code);
     }
     if (error instanceof ApiError) {
       const code = error.code ?? '';
       if (error.status === 401 || error.status === 403 || code === 'analysis_unauthorized') {
-        invalidateAnalysisAuthorization(input.accountId);
+        invalidateAnalysisAuthorization(input.accountId, 'local', undefined, scope);
         throw failure(
           'unauthorized',
           'The server denied offline analysis authorization',
@@ -1704,7 +1716,7 @@ async function issueOfflineGrant(
       ) {
         // A deleted replay, changed revision or inaccessible game invalidates
         // that account's affected persisted context and grants.
-        invalidateAnalysisAuthorization(input.accountId);
+        invalidateAnalysisAuthorization(input.accountId, 'local', undefined, scope);
         void persistence.deleteGame(input.accountId, input.basePath, input.game.id);
         throw failure('unauthorized', 'The analysis context is no longer authorized', false, code);
       }
@@ -1726,7 +1738,7 @@ async function issueOfflineGrant(
         );
       }
       if (code === 'analysis_browser_disabled') {
-        invalidateAnalysisAuthorization(input.accountId);
+        invalidateAnalysisAuthorization(input.accountId, 'local', undefined, scope);
         void retireAnalysisServiceWorker();
         throw failure('disabled', 'Browser analysis was disabled by the deployment', false, code);
       }
@@ -1775,7 +1787,7 @@ async function issueOfflineGrant(
   if (!payload) return null;
   // A new applicable online grant supersedes the denial gate only after its
   // signature, context, policy and model bindings validate.
-  clearOfflineDenial(input.accountId);
+  clearOfflineDenial(input.accountId, scope);
   return { expiresAt: payload.expires_at };
 }
 
@@ -1798,9 +1810,9 @@ async function restoreOfflineGrant(
     model,
   );
   if (offlineRecoveryDenied(input.accountId)) return null;
-  if (offlineRecoveryDenied(input.accountId)) return null;
   const stored = await persistence.loadGrant(key, input.accountId);
   if (!stored) return null;
+  if (offlineRecoveryDenied(input.accountId, key)) return null;
   const keys = await persistence.loadGrantKeys();
   const sha = await grantContextSha(input, context, revision);
   const payload = await validateGrantRecord(
@@ -2050,6 +2062,20 @@ async function localAttempt(
     }
   }
 
+  {
+    const revision = Number(context.advisor?.revision ?? input.settings.revision);
+    lastAuthorizationScope = input.accountId
+      ? grantKey(
+          input.accountId,
+          input.basePath,
+          input.game.id,
+          input.game.version,
+          revision,
+          runtimeId,
+          model,
+        )
+      : null;
+  }
   // Persistent authorization is verified only after the exact algorithm/model
   // is known. Offline execution never renews it; online issuance replaces the
   // previous grant only after a genuine successful context read.
@@ -2315,8 +2341,14 @@ async function runLocalAnalysisUnreserved(
     if (classified.category === 'unauthorized') {
       // A known authorization denial is not optional storage degradation. It
       // invalidates this account's persisted grants and contexts so a restart
-      // cannot restore a denied authorization.
-      invalidateAnalysisAuthorization(input.accountId);
+      // cannot restore a denied authorization. The evidence is scoped to this
+      // exact context/grant so an unrelated newly issued grant cannot clear it.
+      invalidateAnalysisAuthorization(
+        input.accountId,
+        'local',
+        undefined,
+        lastAuthorizationScope ?? undefined,
+      );
     } else if (classified.category === 'model-unavailable') {
       // A known model-publication revocation also invalidates persisted grants,
       // including when the denial arrives outside grant issuance.

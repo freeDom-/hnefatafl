@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "date": "2026-12-01",
+  "scope": "Phase 6 CC01-CC06 ownership and resilience corrections",
+  "build_fingerprint": "2001b5df2d763c68a1da9f2691f3bf59a8262f83dd4b4d3ef27b77bcb3f6754c",
+  "build": {"javascript_raw": 599926, "javascript_gzip": 191058, "css_raw": 115563},
+  "runtime": {"runtime_id": "6a47df4522aa6003", "bytes": 48106704, "model": "structural smoke 4x0, 32 MCTS iterations"},
+  "probes": [
+    {"name": "Brandubh cold Jarl/restart", "checks": 27, "passed": 27},
+    {"name": "Tablut cold Jarl/restart", "checks": 27, "passed": 27},
+    {"name": "Copenhagen cold Jarl/restart", "checks": 27, "passed": 27},
+    {"name": "Cold neural MCTS", "checks": 28, "passed": 28},
+    {"name": "Origin unreachable with navigator.onLine true", "checks": 27, "passed": 27},
+    {"name": "Startup denial plus offline restart", "checks": 12, "passed": 12},
+    {"name": "Outstanding receipt after restart", "checks": 12, "passed": 12}
+  ],
+  "implemented": {
+    "CC01": "Runtime initialization awaits shared lease acquisition. Admission obtains a nonblocking exclusive victim-runtime lock and holds it through deletion; retention uses the same global admission boundary. Missing Web Locks fail optional persistent admission rather than claiming bounded storage.",
+    "CC02": "Denial evidence is generation/context scoped. Unrelated new grants clear only their exact scope; conclusive epoch invalidation clears the account gate; malformed/inaccessible evidence remains conservative.",
+    "CC03": "All local, fallback and browser_only admission paths preserve known unresolved in-memory receipts; missing durable storage is never retirement evidence.",
+    "CC04": "Shell admission normalizes URL identity, decrements entry count on deletion, reconciles stale metadata, rolls back failed first/replacement writes, and serializes mandatory publication.",
+    "CC05": "Readiness presence is checked against actual runtime Cache entries (size metadata, no rehash); missing entries invalidate positive state and enter the existing repair/promotion path."
+  },
+  "validation": {
+    "frontend": "208 focused tests pass including two-instance victim-lock regression and missing-durable/browser_only retirement tests",
+    "database": "schema-27 backend fixture used for production probes",
+    "ci": "pending final head"
+  },
+  "not_completed": [
+    "Real two-tab production active-runtime eviction measurement",
+    "Actual quota exhaustion/browser eviction and interrupted preparation",
+    "Controlled IndexedDB invalidation failure in production denial probe",
+    "Concurrent retirement and pin publication production probes",
+    "Two-build worker upgrade/rollback with older tabs",
+    "Server-only/disabled retirement and live expiry/revocation during preparation",
+    "Sustained-memory lifecycle and UI screenshot refresh"
+  ],
+  "limitations": [
+    "No claim is made for unperformed resilience scenarios.",
+    "Without Web Locks persistent preparation remains unavailable/uncoordinated and online-only execution is preserved.",
+    "Structural smoke model is not competitive-model acceptance."
+  ]
+}

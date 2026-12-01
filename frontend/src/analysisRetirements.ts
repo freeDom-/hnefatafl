@@ -458,6 +458,9 @@ export async function reserveLocalExecution(
   signal?: AbortSignal,
   allowServerDisabled = false,
 ): Promise<LocalExecutionAdmission> {
+  // Known unresolved work remains authoritative even if its durable copy was
+  // deleted or storage became inaccessible.
+  if (records.has(key)) return { ok: false, reason: 'retirement', token: null };
   const state = readPersistedState(key);
   if (state.status === 'found') return { ok: false, reason: 'retirement', token: null };
   if (state.status !== 'missing') return { ok: false, reason: 'unavailable', token: null };
@@ -466,6 +469,7 @@ export async function reserveLocalExecution(
   if (!locks) {
     // Without cross-tab ownership, local work is only safe when deployment
     // policy disables server computation entirely, so no fallback can overlap.
+    if (records.has(key)) return { ok: false, reason: 'retirement', token: null };
     return allowServerDisabled
       ? { ok: true, reason: null, token: `server-disabled:${key}` }
       : { ok: false, reason: 'unavailable', token: null };
@@ -518,6 +522,10 @@ export async function reserveLocalExecution(
   if (!acquired) {
     release();
     return { ok: false, reason: 'busy', token: null };
+  }
+  if (records.has(key)) {
+    await releaseLocalExecution(key, token);
+    return { ok: false, reason: 'retirement', token: null };
   }
   if (signal?.aborted) {
     await releaseLocalExecution(key, token);
@@ -601,9 +609,11 @@ export async function addRetirement(
         return true;
       }
       // Missing is the only safe proof of absence; inaccessible or invalid
-      // durable state must fail closed.
+      // durable state must fail closed. Known unresolved in-memory ownership is
+      // never overwritten by a new fallback reservation.
       if (state.status !== 'missing') return false;
-      records.delete(key);
+      const existing = records.get(key);
+      if (existing && existing.receipt !== record.receipt) return false;
       const shared = scanPersistedRecords();
       if (!shared.available || !shared.complete || shared.invalid) return false;
       if (shared.records.length >= MAX_GLOBAL_RETIREMENTS) return false;

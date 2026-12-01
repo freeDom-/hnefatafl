@@ -883,7 +883,18 @@ Phase 3 is not complete.
   | W05 | navigator.onLine is a hint; transport failure selects account recovery; explicit denial never eligible | Superseded by Y01: the failed production entry exposed the login form before the asynchronous recovery decision completed. |
   | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
-- **BB01–BB06 final phase-6 corrections (2026-12-01):**
+- **CC01–CC06 final phase-6 corrections (2026-12-01):**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | CC01 | Runtime init awaits a shared lease. Eviction takes a nonblocking exclusive victim-runtime lock and holds it through deletion; retention uses the shared boundary. | Two-cache-instance victim-lock Vitest; real two-tab production eviction remains open. |
+  | CC02 | Denial evidence is account-global for session denial and grant-scoped for analysis denial; new grants clear only their scope, successful epoch invalidation clears all. | Invalidation/scoped-gate Vitest; controlled failure production probe remains open. |
+  | CC03 | Every local/fallback/browser_only admission checks known in-memory receipts; missing durable storage never removes them. | Retirement 45/45 including missing-durable browser_only regression. |
+  | CC04 | Shell admission normalizes URLs, decrements entry count, reconciles stale metadata, rolls back failed writes and serializes mandatory publication. | Source/format checks; dedicated SW mutation tests remain open. |
+  | CC05 | Readiness checks actual Cache entries by size metadata; missing entries invalidate and repair via promotion. | Core production matrix; eviction/controller-replacement production probes remain open. |
+  | CC06 | Core matrix rerun. | 160/160 checks on build `2001b5df…`; listed resilience scenarios remain unperformed. |
+
+- **BB01–BB06 final phase-6 corrections (2026-12-01):**- **BB01–BB06 final phase-6 corrections (2026-12-01):**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |
