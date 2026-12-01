@@ -94,6 +94,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     let changed =
       acceptedAccount.current !== null && acceptedAccount.current.id !== session.account.id;
     try {
+      sessionStorage.removeItem('hnefatafl-origin-unreachable');
       if (localStorage.getItem('hnefatafl-account-cache') !== session.account.id) {
         changed = true;
         localStorage.removeItem('hnefatafl-game');
@@ -171,7 +172,7 @@ export default function Auth({ children }: { children: ReactNode }) {
       .catch((error) => {
         if (!alive || expected !== generation.current || signingOut.current) return;
         void import('./browserAnalysis/sessionInvalidation').then((module) =>
-          error instanceof ApiError
+          error instanceof ApiError && (error.status === 401 || error.status === 403)
             ? module.handleAuthenticationFailure(error)
             : module.handleTransportFailure(),
         );

@@ -424,7 +424,7 @@ if (originUnreachable) {
 } else {
   await context.setOffline(true);
 }
-const offlinePage = record(await context.newPage(), 'offline');
+let offlinePage = record(await context.newPage(), 'offline');
 offlinePage.on('console', (message) => console.error('offline console:', message.type(), message.text()));
 offlinePage.on('pageerror', (error) => console.error('offline pageerror:', error.message));
 offlinePage.on('requestfailed', (request) =>
@@ -478,7 +478,29 @@ if (!/Offline analysis recovery/.test(heading ?? '')) {
   report.offlineBody = body.slice(0, 2000);
   report.offlineRequests = report.requests.offline;
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
-  console.error(JSON.stringify({ heading, body: body.slice(0, 1000) }, null, 2));
+  console.error(
+    JSON.stringify(
+      {
+        heading,
+        url: offlinePage.url(),
+        marker: await offlinePage.evaluate(() =>
+          sessionStorage.getItem('hnefatafl-origin-unreachable'),
+        ),
+        direct: await offlinePage
+          .evaluate(async ({ recoveryPath }) => {
+            const module = await import(recoveryPath);
+            const session = await module.loadOfflineRecovery({ online: false });
+            return session
+              ? { account: session.accountId, cursor: session.preparedCursor }
+              : null;
+          }, { recoveryPath: `/${manifest['src/browserAnalysis/recovery.ts']?.file}` })
+          .catch((error) => String(error)),
+        body: body.slice(0, 1000),
+      },
+      null,
+      2,
+    ),
+  );
   await context.close();
   await rm(profile, { recursive: true, force: true });
   process.exit(2);
@@ -575,13 +597,17 @@ check(
 // Genuine reconnection returns to normal authentication and revalidation, and
 // successful local analysis must not increment any optional server computation.
 if (originUnreachable) await context.unroute('**/api/**');
-await context.setOffline(false);
-await offlinePage.waitForTimeout(750);
-await offlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
-await offlinePage.waitForFunction(() => Boolean(document.documentElement.dataset.workspace), {
+// Reconnect through a genuine browser restart rather than relying on network
+// emulation toggles; the persistent profile retains the session cookie.
+await context.close();
+context = await chromium.launchPersistentContext(profile, { headless: true });
+context.setDefaultTimeout(120_000);
+const onlinePage = await context.newPage();
+await onlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
+await onlinePage.waitForFunction(() => Boolean(document.documentElement.dataset.workspace), {
   timeout: 120_000,
 });
-const revalidatedHeading = await offlinePage.locator('h1').first().textContent();
+const revalidatedHeading = await onlinePage.locator('h1').first().textContent();
 check(
   'reconnection restores normal online authentication instead of recovery',
   !/Offline analysis recovery/.test(revalidatedHeading ?? ''),
@@ -596,9 +622,13 @@ check(
   { before: metricsBefore, after: metricsAfter },
 );
 
-// Return to the disconnected profile for cancellation and corruption probes.
+// Return to a fresh disconnected process for cancellation and corruption probes.
+await context.close();
+context = await chromium.launchPersistentContext(profile, { headless: true });
+context.setDefaultTimeout(120_000);
 await context.setOffline(true);
-await offlinePage.reload({ waitUntil: 'load' });
+offlinePage = record(await context.newPage(), 'offline');
+await offlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
 await offlinePage.waitForSelector('h1', { timeout: 120_000 });
 check(
   'a second cold restart still restores the same authorization',

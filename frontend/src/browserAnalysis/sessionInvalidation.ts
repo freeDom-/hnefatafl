@@ -161,10 +161,14 @@ function installIngestion(): void {
 
 /** A genuine transport failure may enter the narrow recovery surface once. */
 export function handleTransportFailure(): void {
-  if (typeof location === 'undefined') return;
-  if (!new URLSearchParams(location.search).has('offline')) {
-    location.replace(`${location.pathname}?offline=1`);
+  try {
+    globalThis.sessionStorage?.setItem('hnefatafl-origin-unreachable', '1');
+  } catch {
+    // The in-page event below still opens recovery for this document.
   }
+  globalThis.setTimeout(() => {
+    globalThis.dispatchEvent?.(new Event('hnefatafl:origin-unreachable'));
+  }, 0);
 }
 
 /** Startup authentication rejection invalidates the cached offline identity. */
