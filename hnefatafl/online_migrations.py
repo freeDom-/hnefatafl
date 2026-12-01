@@ -3,9 +3,21 @@
 import sqlite3
 import time
 
+from .database_integrity import (
+    APPEND_ONLY_TABLES,
+    INTEGRITY_SCHEMA_VERSION as INTEGRITY_SCHEMA_VERSION,
+    JSON_GUARDED_DOCUMENTS,
+    append_only_trigger_sql,
+    configure_connection as configure_connection,
+    json_guard_sql,
+    validate_restore_candidate as validate_restore_candidate,
+    validate_restore_mutation_safety as _validate_restore_mutation_safety,
+)
 from .league_migrations import LEAGUE_TABLES, migrate_leagues
+from .league_policy import TIERS
+from .rating import INITIAL_RATING
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 ONLINE_TABLES = (
     "online_matches",
     "online_games",
@@ -42,19 +54,108 @@ ONLINE_TABLES = (
     "player_tournament_settlement_queue",
     *LEAGUE_TABLES,
 )
-APPEND_ONLY = (
-    "replay_analysis_completions",
-    "online_moves",
-    "online_results",
-    "online_void_audit",
-    "online_gate_audit",
-    "player_tournament_audit",
-    "league_audit",
-    # A confirmed achievement and a granted portrait are permanent: no update or
-    # delete path exists, including for a later result correction or void.
-    "achievement_awards",
-    "account_portraits",
-)
+APPEND_ONLY = APPEND_ONLY_TABLES
+
+# Restore also rewrites this observability table separately while preserving its
+# non-authoritative role and historical absence tolerance. Keep it out of
+# ONLINE_TABLES/retained authority, but include it in mutation-safety validation.
+RESTORE_MUTATED_TABLES = (*ONLINE_TABLES, "online_creation_metrics")
+_RESTORE_TRIGGER_TABLES = frozenset(RESTORE_MUTATED_TABLES)
+_RETAINED_EXPLICIT_TRIGGER_SQL = {
+    "league_achievement_progress_tier_insert_guard": f"""CREATE TRIGGER league_achievement_progress_tier_insert_guard
+        BEFORE INSERT ON league_achievement_reconciliation
+        WHEN NEW.progress_tier IS NOT NULL
+          AND (NEW.progress_tier<1 OR NEW.progress_tier>{len(TIERS)})
+        BEGIN SELECT RAISE(ABORT,'Invalid league achievement progress tier'); END""",
+    "league_achievement_progress_tier_update_guard": f"""CREATE TRIGGER league_achievement_progress_tier_update_guard
+        BEFORE UPDATE OF progress_tier ON league_achievement_reconciliation
+        WHEN NEW.progress_tier IS NOT NULL
+          AND (NEW.progress_tier<1 OR NEW.progress_tier>{len(TIERS)})
+        BEGIN SELECT RAISE(ABORT,'Invalid league achievement progress tier'); END""",
+    "league_queue_rating_delete": f"""CREATE TRIGGER league_queue_rating_delete
+        AFTER DELETE ON player_ratings
+        BEGIN UPDATE league_queue SET rating={INITIAL_RATING},opponent_joined_at=NULL,opponent_account=NULL
+        WHERE account_id=OLD.account_id AND ruleset=OLD.pool; END""",
+    "league_queue_rating_insert": """CREATE TRIGGER league_queue_rating_insert
+        AFTER INSERT ON player_ratings
+        BEGIN UPDATE league_queue SET rating=NEW.rating,opponent_joined_at=NULL,opponent_account=NULL
+        WHERE account_id=NEW.account_id AND ruleset=NEW.pool; END""",
+    "league_queue_rating_update": """CREATE TRIGGER league_queue_rating_update
+        AFTER UPDATE OF rating ON player_ratings
+        WHEN NEW.rating<>OLD.rating
+        BEGIN UPDATE league_queue SET rating=NEW.rating,opponent_joined_at=NULL,opponent_account=NULL
+        WHERE account_id=NEW.account_id AND ruleset=NEW.pool; END""",
+    "online_clock_configuration_immutable": """CREATE TRIGGER online_clock_configuration_immutable
+        BEFORE UPDATE ON online_games
+        WHEN NEW.time_control<>OLD.time_control OR NEW.increment_seconds<>OLD.increment_seconds
+        BEGIN SELECT RAISE(ABORT,'Online time control is immutable'); END""",
+    "online_configuration_immutable": """CREATE TRIGGER online_configuration_immutable
+        BEFORE UPDATE ON online_games
+        WHEN NEW.id<>OLD.id OR NEW.creator_id<>OLD.creator_id OR NEW.match_id<>OLD.match_id OR NEW.leg<>OLD.leg
+          OR (OLD.creator_side IS NOT NULL AND NEW.creator_side IS NOT OLD.creator_side)
+          OR NEW.ruleset<>OLD.ruleset OR NEW.ruleset_version<>OLD.ruleset_version
+          OR NEW.creation_request<>OLD.creation_request
+          OR NEW.time_per_move<>OLD.time_per_move OR NEW.category<>OLD.category
+          OR NEW.rated_intent<>OLD.rated_intent OR NEW.created_at<>OLD.created_at
+          OR (OLD.started_at IS NOT NULL AND (NEW.started_at IS NOT OLD.started_at
+              OR NEW.creator_side IS NOT OLD.creator_side OR NEW.attackers_id IS NOT OLD.attackers_id OR NEW.defenders_id IS NOT OLD.defenders_id))
+        BEGIN SELECT RAISE(ABORT,'Online configuration and activated seats are immutable'); END""",
+    "online_match_immutable": """CREATE TRIGGER online_match_immutable
+        BEFORE UPDATE ON online_matches
+        WHEN NEW.id<>OLD.id OR NEW.creator_id<>OLD.creator_id OR NEW.side_selection<>OLD.side_selection
+          OR NEW.mode<>OLD.mode OR NEW.ruleset<>OLD.ruleset OR NEW.ruleset_version<>OLD.ruleset_version
+          OR NEW.time_per_move<>OLD.time_per_move OR NEW.created_at<>OLD.created_at
+          OR NEW.rated<>OLD.rated
+          OR NEW.time_control<>OLD.time_control OR NEW.increment_seconds<>OLD.increment_seconds
+          OR (OLD.activated_at IS NOT NULL AND (NEW.activated_at IS NOT OLD.activated_at
+              OR NEW.opponent_id IS NOT OLD.opponent_id OR NEW.first_creator_side IS NOT OLD.first_creator_side))
+        BEGIN SELECT RAISE(ABORT,'Match configuration and admitted participants are immutable'); END""",
+    "online_transition_guard": """CREATE TRIGGER online_transition_guard
+        BEFORE UPDATE ON online_games
+        WHEN NEW.version<>OLD.version+1 OR NEW.updated_at<OLD.updated_at OR NOT (
+            (OLD.status='waiting' AND NEW.status IN ('active','cancelled','voided')) OR
+            (OLD.status='active' AND NEW.status IN ('active','completed','voided')) OR
+            (OLD.status IN ('completed','cancelled') AND NEW.status='voided'))
+        BEGIN SELECT RAISE(ABORT,'Invalid online transition'); END""",
+}
+for _action in ("insert", "update"):
+    _RETAINED_EXPLICIT_TRIGGER_SQL[
+        f"online_clock_{_action}_guard"
+    ] = f"""CREATE TRIGGER online_clock_{_action}_guard
+        BEFORE {_action.upper()} ON online_games
+        WHEN (NEW.time_control='total' AND NEW.started_at IS NOT NULL
+              AND (NEW.attackers_remaining_us IS NULL OR NEW.defenders_remaining_us IS NULL))
+          OR (NEW.time_control='per_move'
+              AND (NEW.attackers_remaining_us IS NOT NULL OR NEW.defenders_remaining_us IS NOT NULL))
+        BEGIN SELECT RAISE(ABORT,'Invalid online clock balances'); END"""
+
+RETAINED_CANONICAL_TRIGGERS = {
+    **{
+        f"{table}_{action}_immutable": append_only_trigger_sql(table, action)
+        for table in APPEND_ONLY
+        for action in ("update", "delete")
+    },
+    **{
+        f"{table}_{column}_json_{action}_guard": json_guard_sql(
+            table, column, nullable, types, action
+        )
+        for table, column, _identifiers, nullable, types in JSON_GUARDED_DOCUMENTS
+        if table in _RESTORE_TRIGGER_TABLES
+        for action in (("insert", "update") if table not in APPEND_ONLY else ("insert",))
+    },
+    **_RETAINED_EXPLICIT_TRIGGER_SQL,
+}
+
+
+def validate_restore_mutation_safety(
+    connection: sqlite3.Connection, *, snapshot_only: bool = False
+) -> None:
+    _validate_restore_mutation_safety(
+        connection,
+        retained_tables=RESTORE_MUTATED_TABLES,
+        canonical_retained_triggers=RETAINED_CANONICAL_TRIGGERS,
+        snapshot_only=snapshot_only,
+    )
 
 
 def migrate_online(c: sqlite3.Connection) -> None:
@@ -500,10 +601,8 @@ def migrate_online(c: sqlite3.Connection) -> None:
     # Schema 23 is additive; it does not reset accounts, games or training data.
     migrate_leagues(c)
     for table in APPEND_ONLY:
-        for action in ("UPDATE", "DELETE"):
-            c.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{action.lower()}_immutable
-                BEFORE {action} ON {table}
-                BEGIN SELECT RAISE(ABORT,'Online audit and accepted moves are append-only'); END""")
+        for action in ("update", "delete"):
+            c.execute(append_only_trigger_sql(table, action, if_not_exists=True))
     # Schema 16: account-owned same-device local 1v1 games share the account-game
     # engine, so they live in `games` beside single-player records. A dedicated
     # category keeps them out of single-player/vs-AI statistics and gives them

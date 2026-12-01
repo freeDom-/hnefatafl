@@ -243,7 +243,12 @@ that queue with cursor and accumulated-standing state. Schema 26 adds
 account/season/ruleset evidence generations, league-sequence keyset indexes and
 equivalent progress-tier guards for fresh and upgraded tables. A correction that
 superseded a peak before it was recorded cannot reconstruct that lost historical
-peak.
+peak. Schema 27 enables and verifies SQLite foreign-key enforcement on every
+application connection, adds cascading account references to verification/reset
+tokens and queued mail, constrains `games.category` and JSON document columns, and
+removes the never-written `game_participants` table. Its preflight refuses to discard
+unresolved orphaned or malformed data; see
+[Updating](updating.md#schema-27-integrity-preflight).
 
 The migration also recognizes the earlier League development schema. It
 preserves official games, live queue entries and recorded request outcomes.

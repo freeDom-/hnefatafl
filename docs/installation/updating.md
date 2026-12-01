@@ -544,6 +544,51 @@ reports the affected filesystem. Restore reliable access and run
 `hnefatafl-update --recover`. Read-only commands continue to inspect the
 visible metadata without synchronizing the directory.
 
+### Schema 27 integrity preflight
+
+The schema-27 startup migration verifies the database before changing it. If the
+service reports a foreign-key violation, unsupported `games.category`, malformed JSON
+or a populated `game_participants` table, the upgrade is blocked and the previous
+schema remains committed. Preserve the pre-deployment snapshot and inspect the live
+database with the service stopped. The migration rebuilds `games`, `account_tokens`
+and `account_mail` transactionally; allow temporary disk space for those copies and
+keep the verified snapshot until startup and integrity checks succeed.
+
+```sh
+sqlite3 /var/lib/hnefatafl/hnefatafl.sqlite3 'PRAGMA user_version;'
+sqlite3 /var/lib/hnefatafl/hnefatafl.sqlite3 'PRAGMA foreign_key_check;'
+sqlite3 /var/lib/hnefatafl/hnefatafl.sqlite3 'PRAGMA integrity_check;'
+```
+
+The startup diagnostic names the table, column, record identifier and missing parent,
+allowed value or unsupported schema element. Resolve the reported rows or custom
+relationships without deleting historical games, accounts, statistics or audit
+records, then start the same release again. Additional columns, constraints or
+incoming foreign keys on reconstructed tables are intentionally rejected rather than
+silently discarded. Do not set `PRAGMA foreign_keys=OFF`, edit SQLite schema metadata
+or discard a populated `game_participants` table to bypass the preflight. Empty
+`game_participants` tables and unusable orphaned sessions, tokens and queued mail are
+handled automatically.
+If the affected rows cannot be reconciled, export the evidence and
+[restore](#cross-schema-automatic-recovery-is-fail-closed) the verified
+pre-upgrade snapshot with the previous release.
+
+### Restore candidate validation
+
+Automatic restore prepares the candidate with verified foreign-key enforcement and
+rejects unsupported incoming account relationships or cleanup triggers before
+replacing account rows. It also inventories every retained online, rating,
+progression, league and player-tournament table that restore replaces, plus the
+separately updated `online_creation_metrics` counters, using SQLite's
+case-insensitive identifier rules, and permits only canonical application triggers.
+Snapshot-only recovery applies the same check to the timeout gate/audit writes it
+performs. Integrity, foreign-key, JSON, category and canonical schema-guard
+checks run before the candidate is committed or published. Account and online/league
+authority is retained in the reviewed order; checks are deferred only across the
+account-row replacement. A rejected candidate is rolled back and the live database,
+verified snapshot, deployment gate and recovery journal remain in place. Startup then
+repeats the normal migration preflight for the restored schema.
+
 ### Cross-schema automatic recovery is fail-closed
 
 See [deployment internals](../development/deployment.md#retention-snapshots-and-schema-authority) for snapshot/schema guarantees.
@@ -551,8 +596,8 @@ See [deployment internals](../development/deployment.md#retention-snapshots-and-
 Creating an automatic pre-deployment snapshot is **not** a guarantee that an
 automatic rollback can complete. After a successful migration the live database
 uses a newer schema than the pre-deployment snapshot. Existing account/online
-schema-authority checks refuse to replace a schema-26 live database with an older
-snapshot, including schema 15, 20, 21, 22, 23, 24 or 25. This preserves authoritative online,
+schema-authority checks refuse to replace a schema-27 live database with an older
+snapshot, including schema 15, 20, 21, 22, 23, 24, 25 or 26. This preserves authoritative online,
 tournament and security state. The corrected updater performs a read-only
 compatibility preflight before stopping a healthy service for an explicit
 `--rollback`; a schema mismatch is refused before service stop, data replacement or

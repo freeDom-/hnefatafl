@@ -27,6 +27,7 @@ REQUIRED = (
     *(
         f"hnefatafl/{name}.py"
         for name in (
+            "database_integrity",
             "online_migrations",
             "league_migrations",
             "league_policy",

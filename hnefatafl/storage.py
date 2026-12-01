@@ -17,6 +17,12 @@ from .identities import rune_for_ordinal
 from .account_policy import public_account_name
 from .security_context import owner_scope, principal
 from .account_migrations import migrate_accounts
+from .database_integrity import (
+    configure_connection,
+    integrity_migration_required,
+    migrate_database_integrity,
+    validate_pre_migration,
+)
 from .profile_migrations import migrate_profiles
 from .online_migrations import SCHEMA_VERSION, migrate_online
 
@@ -76,6 +82,12 @@ class Store:
             schema = connection.execute("PRAGMA user_version").fetchone()[0]
             if schema > SCHEMA_VERSION:
                 raise ValueError("This database uses a newer unsupported schema")
+            # Schema-27 validation must precede expression indexes and historical
+            # backfills that decode JSON or depend on valid relationships.
+            integrity_required = integrity_migration_required(connection)
+            validated_json: frozenset[tuple[str, str]] = frozenset()
+            if integrity_required:
+                validated_json = frozenset(validate_pre_migration(connection))
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS jobs_status ON jobs(json_extract(data, '$.status'))"
             )
@@ -134,7 +146,6 @@ class Store:
                 "CREATE INDEX IF NOT EXISTS session_account ON sessions(account_id)",
                 "CREATE TABLE IF NOT EXISTS auth_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, started REAL NOT NULL, attempts INTEGER NOT NULL)",
-                "CREATE TABLE IF NOT EXISTS game_participants (game_id TEXT NOT NULL REFERENCES games(id), side TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES accounts(id), PRIMARY KEY(game_id,side))",
             ):
                 connection.execute(statement)
             for table in ("games", "players"):
@@ -149,6 +160,14 @@ class Store:
             migrate_accounts(connection)
             migrate_online(connection)
             migrate_profiles(connection)
+            # Version 27 validates existing data, rebuilds only the tables that
+            # need new constraints, and verifies the result before the schema
+            # version is published.
+            migrate_database_integrity(
+                connection,
+                preflight_complete=integrity_required,
+                validated_json=validated_json,
+            )
             connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         # Reserve historical humans, including tombstones, in a stable order.
         # Saved game JSON and model/checkpoint bytes are never rewritten.
@@ -191,11 +210,11 @@ class Store:
             )
         reusable = False
         try:
-            if reuse_writer:
-                # Apply the writer's settings on every lease, including after
-                # a short matchmaking lease or a database replacement.
-                connection.execute("PRAGMA foreign_keys=ON")
-                connection.execute(f"PRAGMA busy_timeout={wait_ms}")
+            # Apply the shared settings on every lease. The writer is reused, so
+            # a previous lease (or a test/tool) may have changed them; fresh
+            # connections still need the same verified enforcement. Foreign keys
+            # are enabled before the caller can start a transaction.
+            configure_connection(connection, wait_ms=wait_ms, apply_busy_timeout=reuse_writer)
             yield connection
             connection.commit()
             reusable = True

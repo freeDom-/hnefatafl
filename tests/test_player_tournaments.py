@@ -1760,10 +1760,32 @@ def test_match_listing_batches_tournament_and_legs_for_large_pages(
                     1,
                 ),
             )
+            # Legs reference authoritative online games. Synthetic rows must
+            # satisfy those declared foreign keys now that enforcement is active.
+            game_id = f"large-game-{index:03d}"
+            c.execute(
+                """INSERT INTO online_matches(id,creator_id,opponent_id,side_selection,mode,
+                ruleset,ruleset_version,time_per_move,created_at,activated_at,first_creator_side)
+                VALUES(?,?,?,'random','single','brandubh','1',60,1,1,'attackers')""",
+                (f"large-match-game-{index:03d}", seat_a, seat_b),
+            )
+            c.execute(
+                """INSERT INTO online_games(id,creation_request,match_id,leg,creator_id,
+                creator_side,attackers_id,ruleset,ruleset_version,time_per_move,status,
+                version,created_at,updated_at,position)
+                VALUES(?,?,?,1,?,'attackers',?,'brandubh','1',60,'voided',0,1,1,'{}')""",
+                (
+                    game_id,
+                    f"large-request-{index:03d}",
+                    f"large-match-game-{index:03d}",
+                    seat_a,
+                    seat_a,
+                ),
+            )
             c.execute(
                 """INSERT INTO player_tournament_legs(match_id,leg,game_id,attackers_id,defenders_id,created_at)
                 VALUES(?,?,?,?,?,?)""",
-                (match_id, 1, f"large-game-{index:03d}", seat_a, seat_b, 1),
+                (match_id, 1, game_id, seat_a, seat_b, 1),
             )
 
     statements: list[str] = []

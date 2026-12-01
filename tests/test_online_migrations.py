@@ -36,7 +36,20 @@ def schema9(path):
             c.execute(f"DROP TABLE {table}")
         c.execute("DROP TABLE online_creation_metrics")
         c.execute("DROP INDEX IF EXISTS games_category_owner")
-        c.execute("ALTER TABLE games DROP COLUMN category")
+        # Real schema-9 tables predate both the category column and the schema-27
+        # JSON CHECK. Rebuild the synthetic fixture instead of leaving a future
+        # CHECK that no released schema-9 installation can contain.
+        c.execute(
+            "CREATE TABLE games_legacy (id TEXT PRIMARY KEY, version INTEGER NOT NULL, "
+            "created_at TEXT NOT NULL, data TEXT NOT NULL, "
+            "owner_account_id TEXT REFERENCES accounts(id))"
+        )
+        c.execute(
+            "INSERT INTO games_legacy SELECT id,version,created_at,data,owner_account_id FROM games"
+        )
+        c.execute("DROP TABLE games")
+        c.execute("ALTER TABLE games_legacy RENAME TO games")
+        c.execute("CREATE INDEX games_owner ON games(owner_account_id)")
         for field in (
             "country_code",
             "city",

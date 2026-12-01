@@ -150,7 +150,9 @@ def test_durable_game_uses_engine_first_player_and_fresh_precise_deadlines(rig):
         )
         assert c.execute("SELECT COUNT(*) FROM online_moves").fetchone()[0] == 1
         assert c.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM game_participants").fetchone()[0] == 0
+        assert not c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_participants'"
+        ).fetchone()
 
 
 @pytest.mark.parametrize("seconds", [True, False, "60", 60.0, 59, 1209601, None])
