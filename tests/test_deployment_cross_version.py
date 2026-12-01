@@ -236,7 +236,6 @@ def test_historical_040_updater_activates_corrected_app(tmp_path, schema):
     assert json.loads(smoke.read_text())["ok"], smoke.read_text()
 
 
-@pytest.mark.parametrize("schema", [15, 20], ids=["schema15-snapshot", "schema20-snapshot"])
 def test_previous_release_043_database_upgrades_with_populated_authority(tmp_path):
     support.require_inputs()
     tree = support.extract(support.REF_043, tmp_path / "historical-0.43")
@@ -277,6 +276,7 @@ def test_previous_release_043_database_upgrades_with_populated_authority(tmp_pat
     Store(store.path)
 
 
+@pytest.mark.parametrize("schema", [15, 20], ids=["schema15-snapshot", "schema20-snapshot"])
 def test_historical_040_failed_activation_refuses_cross_schema_rollback(tmp_path, schema):
     old, schema20 = sources(tmp_path)
     data, manifest = historical_data(tmp_path, old, schema20, schema)

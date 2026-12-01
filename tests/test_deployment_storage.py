@@ -24,6 +24,7 @@ from hnefatafl.deployment import (
     FilesystemInfo,
     MIB,
     StorageError,
+    UPDATER_SUPPORT_MODULES,
     atomic_json,
     checksum,
     normalized_config,
@@ -654,13 +655,7 @@ def updater_archive(path, *, abi=3):
         "scripts/linux/update.sh": (repo / "scripts/linux/update.sh").read_bytes(),
         "scripts/linux/backup.sh": (repo / "scripts/linux/backup.sh").read_bytes(),
     }
-    for name in (
-        "online_migrations",
-        "league_migrations",
-        "league_policy",
-        "league_recovery_migrations",
-        "rating",
-    ):
+    for name in UPDATER_SUPPORT_MODULES:
         entries[f"hnefatafl/{name}.py"] = (repo / f"hnefatafl/{name}.py").read_bytes()
     archive(path, entries)
     return path
@@ -1278,13 +1273,7 @@ def test_invalid_updater_source_is_not_installed(tmp_path):
             "scripts/linux/backup.sh": b"#!/bin/sh\nexit 0\n",
             **{
                 f"hnefatafl/{name}.py": (repo / f"hnefatafl/{name}.py").read_bytes()
-                for name in (
-                    "online_migrations",
-                    "league_migrations",
-                    "league_policy",
-                    "league_recovery_migrations",
-                    "rating",
-                )
+                for name in UPDATER_SUPPORT_MODULES
             },
         },
     )
