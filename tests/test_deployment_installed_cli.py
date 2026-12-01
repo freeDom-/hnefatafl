@@ -23,6 +23,7 @@ from hnefatafl.deployment import Deployment, atomic_json
 
 REPO = Path(__file__).resolve().parents[1]
 SUPPORT = (
+    "database_integrity",
     "online_migrations",
     "league_migrations",
     "league_policy",
