@@ -18,6 +18,45 @@ const CHANNEL = 'hnefatafl-analysis-invalidation-v1';
 export const ANALYSIS_INVALIDATION_KEY = 'hnefatafl-analysis-invalidation-v1';
 const STORAGE_KEY = ANALYSIS_INVALIDATION_KEY;
 const STORAGE_SCHEMA = 1;
+const DENIAL_PREFIX = 'hnefatafl-analysis-denial-v1:';
+
+function denialKey(account: string): string {
+  return `${DENIAL_PREFIX}${account}`;
+}
+
+/** Durable, account-bound fail-closed gate for a known authorization denial. */
+export function denyOfflineRecovery(account: string): void {
+  try {
+    globalThis.localStorage?.setItem(
+      denialKey(account),
+      JSON.stringify({ schema: 1, account, deniedAt: Date.now() }),
+    );
+  } catch {
+    // If no durable storage exists, recovery itself cannot read a surviving
+    // grant; the limitation is documented.
+  }
+}
+
+export function offlineRecoveryDenied(account: string): boolean {
+  try {
+    const raw = globalThis.localStorage?.getItem(denialKey(account));
+    if (!raw) return false;
+    const value = JSON.parse(raw) as { schema?: unknown; account?: unknown } | null;
+    return value?.schema === 1 && value.account === account;
+  } catch {
+    // Inaccessible storage cannot prove the absence of a denial marker.
+    return true;
+  }
+}
+
+/** Clear the gate only after genuine successful online authorization. */
+export function clearOfflineDenial(account: string): void {
+  try {
+    globalThis.localStorage?.removeItem(denialKey(account));
+  } catch {
+    // A later genuine online authorization can retry.
+  }
+}
 
 export interface Invalidation {
   schema: number;
@@ -163,7 +202,6 @@ function installIngestion(): void {
 /** Resolve one startup failure without applying state from an obsolete session. */
 export async function resolveStartupFailure(
   error: unknown,
-  timedOut: boolean,
   isCurrent: () => boolean,
 ): Promise<import('./recovery').RecoverySession | null> {
   if (error instanceof ApiError) {
@@ -176,7 +214,7 @@ export async function resolveStartupFailure(
   const transport =
     error instanceof ApiError ||
     error instanceof TypeError ||
-    (error instanceof DOMException && error.name === 'AbortError' && timedOut);
+    (error instanceof DOMException && error.name === 'AbortError');
   if (!transport || !isCurrent()) return null;
   try {
     const module = await import('./recovery');
@@ -192,6 +230,9 @@ export async function handleAuthenticationFailure(error: unknown): Promise<void>
   if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) return;
   try {
     const cached = globalThis.localStorage?.getItem('hnefatafl-account-cache');
+    // Commit the fail-closed gate before touching IndexedDB. Even if the deletion
+    // transaction later fails, recovery refuses this account until genuine login.
+    if (cached) denyOfflineRecovery(cached);
     // Complete the epoch advance and storage deletion before startup can show
     // the login form. Failures remain conservative: nothing is renewed here.
     if (cached) await invalidateOfflineSession(cached);

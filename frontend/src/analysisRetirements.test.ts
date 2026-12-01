@@ -294,7 +294,7 @@ describe('analysis retirement records', () => {
     );
     localStorage.removeItem(name);
     window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
-    expect(retirementFor(key)?.receipt).toBe('current');
+    expect(retirementFor(key)).toBeUndefined();
   });
 
   it('removes only the exact receipt with explicit evidence', async () => {

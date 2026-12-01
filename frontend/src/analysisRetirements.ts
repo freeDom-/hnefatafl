@@ -404,6 +404,17 @@ export function retirementKey(
 }
 
 export function retirementFor(key: string): RetirementRecord | undefined {
+  const state = readPersistedState(key);
+  if (state.status === 'found') {
+    records.set(key, state.record);
+    return state.record;
+  }
+  if (state.status === 'missing') {
+    // Durable absence supersedes a stale in-memory copy. Inaccessible or invalid
+    // storage is not evidence of retirement and keeps the conservative copy.
+    records.delete(key);
+    return undefined;
+  }
   return records.get(key);
 }
 
@@ -1102,8 +1113,9 @@ export async function runServerFallback(
         const replacement = retirementFor(request.key);
         if (replacement) return observedOutcome(await observe(replacement), signal);
         record = undefined;
-      } else if (retirementFor(request.key) !== record) {
-        return serverFailure(true);
+      } else {
+        const current = retirementFor(request.key);
+        if (!current || current.receipt !== record.receipt) return serverFailure(true);
       }
     }
     return serverFailure(true);

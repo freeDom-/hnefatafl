@@ -21,11 +21,14 @@ import argparse
 import os
 import subprocess
 import sys
+import json
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PASSWORD = "fixture-only-password-123"
+MARKER = ".hnefatafl-fixture.json"
+MARKER_SCHEMA = 1
 
 
 def run(*args: str) -> None:
@@ -38,11 +41,44 @@ def main() -> None:
     parser.add_argument("--ruleset", default="brandubh", choices=("brandubh", "tablut", "copenhagen"))
     parser.add_argument("--fetch", action="store_true", help="Fetch missing pinned runtime assets")
     parser.add_argument(
+        "--validate-only",
+        action="store_true",
+        help="Validate that the target is disposable or marked, then exit",
+    )
+    parser.add_argument(
         "--asset-cache", type=Path, help="Reuse a previously downloaded pyodide/ort cache"
     )
     args = parser.parse_args()
     data = args.data_dir.resolve()
+    marker = data / MARKER
+    if data.exists() and not data.is_dir():
+        parser.error("--data-dir must be a directory")
+    if data.is_dir() and any(data.iterdir()):
+        try:
+            recorded = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            recorded = None
+        if (
+            not isinstance(recorded, dict)
+            or recorded.get("schema") != MARKER_SCHEMA
+            or recorded.get("kind") != "hnefatafl-browser-analysis-fixture"
+        ):
+            parser.error("Refusing to modify an unrecognized existing data directory")
+    if args.validate_only:
+        print(json.dumps({"data_dir": str(data), "accepted": True}))
+        return
     data.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        json.dumps(
+            {
+                "schema": MARKER_SCHEMA,
+                "kind": "hnefatafl-browser-analysis-fixture",
+                "disposable": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     from hnefatafl.auth import Auth, SecuritySettings
     from hnefatafl.browser_models import PublishedModelStore

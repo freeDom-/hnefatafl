@@ -12,6 +12,7 @@ import {
   ANALYSIS_INVALIDATION_KEY,
   handleAuthenticationFailure,
   invalidateOfflineSession,
+  offlineRecoveryDenied,
   onOfflineInvalidation,
 } from './sessionInvalidation';
 
@@ -55,6 +56,16 @@ describe('cross-tab invalidation coordination', () => {
     handleAuthenticationFailure(new TypeError('network unavailable'));
     await Promise.resolve();
     expect(invalidateAccount).not.toHaveBeenCalled();
+    localStorage.removeItem('hnefatafl-account-cache');
+  });
+
+  it('fails closed with an account-bound denial marker even when deletion fails', async () => {
+    localStorage.setItem('hnefatafl-account-cache', 'denied-account');
+    invalidateAccount.mockResolvedValueOnce(-1);
+    await handleAuthenticationFailure(new ApiError(403, 'denied'));
+    expect(offlineRecoveryDenied('denied-account')).toBe(true);
+    expect(offlineRecoveryDenied('another-account')).toBe(false);
+    localStorage.removeItem('hnefatafl-analysis-denial-v1:denied-account');
     localStorage.removeItem('hnefatafl-account-cache');
   });
 

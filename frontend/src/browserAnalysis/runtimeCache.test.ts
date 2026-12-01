@@ -206,6 +206,46 @@ describe('persistent runtime Cache Storage', () => {
     await expect(asset.admit('0123456789abcdef', 13, 12)).resolves.toBe(false);
   });
 
+  it('reserves the shared group before any insertion and reuses verified entries', async () => {
+    const caches = new FakeCaches();
+    const digestFn = async () => digest;
+    const first = new RuntimeAssetCache(caches, undefined, digestFn);
+    const second = new RuntimeAssetCache(caches, undefined, digestFn);
+    const file = { path: 'runtime/one.js', bytes: payload.byteLength, sha256: digest };
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return payload.buffer as ArrayBuffer;
+    };
+    const one = await first.prepare('0123456789abcdef', [file], load, 1024);
+    expect(one.admitted).toBe(true);
+    expect(one.complete).toBe(true);
+    expect(one.verified.has(file.path)).toBe(true);
+    expect(loads).toBe(1);
+    const two = await second.prepare('0123456789abcdef', [file], load, 1024);
+    expect(two.complete).toBe(true);
+    expect(two.verified.has(file.path)).toBe(true);
+    expect(loads).toBe(1);
+  });
+
+  it('rejects an oversized group before invoking the loader', async () => {
+    const caches = new FakeCaches();
+    const cache = new RuntimeAssetCache(caches);
+    const file = { path: 'runtime/big.js', bytes: 20, sha256: digest };
+    let loads = 0;
+    const result = await cache.prepare(
+      '0123456789abcdef',
+      [file],
+      async () => {
+        loads += 1;
+        return new ArrayBuffer(20);
+      },
+      12,
+    );
+    expect(result.admitted).toBe(false);
+    expect(loads).toBe(0);
+  });
+
   it('does not count content-length as authoritative stored size', async () => {
     const caches = new FakeCaches();
     const cache = await caches.open('hnefatafl-analysis-runtime-v1');

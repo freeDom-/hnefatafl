@@ -2205,6 +2205,25 @@ describe('browser analysis runtime — persistent offline restoration', () => {
         return bytes.sha256 === file.sha256 ? bytes.bytes : null;
       },
       putVerified: async () => true,
+      prepare: async (
+        id: string,
+        files: Array<{ path: string; sha256: string; bytes: number }>,
+        load: (file: {
+          path: string;
+          sha256: string;
+          bytes: number;
+        }) => Promise<ArrayBuffer | null>,
+      ) => {
+        const verified = new Set<string>();
+        let complete = true;
+        for (const file of files) {
+          const url = `/browser-analysis/runtime/${id}/${file.path}`;
+          if (await runtimeCache.getVerified(url, file)) verified.add(file.path);
+          else if ((await load(file)) !== null) verified.add(file.path);
+          else complete = false;
+        }
+        return { admitted: true, complete, verified };
+      },
       list: async () => [],
       clear: async () => undefined,
     };

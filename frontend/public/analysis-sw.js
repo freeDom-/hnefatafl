@@ -126,7 +126,7 @@ self.addEventListener('install', (event) => {
       try {
         const cache = await caches.open(SHELL_CACHE);
         const response = await fetch(SHELL, { credentials: 'same-origin', cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) throw new Error('Mandatory application shell response failed');
         // A shell without a security policy must not become an offline HTML
         // response; installation fails closed and is retried by the browser.
         const headers = {};
@@ -134,7 +134,8 @@ self.addEventListener('install', (event) => {
           const value = response.headers.get(name);
           if (value) headers[name] = value;
         }
-        if (!headers['content-security-policy']) return;
+        if (!headers['content-security-policy'])
+          throw new Error('Mandatory application shell has no CSP');
         const body = await response.clone().text();
         await cache.put(SHELL, response);
         await writeJson(cache, SHELL_META, { schema: 1, headers, savedAt: Date.now() });
@@ -144,11 +145,12 @@ self.addEventListener('install', (event) => {
         while ((match = pattern.exec(body)) !== null) urls.add(match[1]);
         await Promise.all(
           [...urls].map(async (url) => {
-            try {
-              const asset = await fetch(url, { credentials: 'same-origin' });
-              if (asset.ok) await cache.put(url, asset);
-            } catch {
-              /* Optional shell asset. */
+            const asset = await fetch(url, { credentials: 'same-origin' });
+            if (!asset.ok) throw new Error(`Mandatory shell asset failed: ${url}`);
+            const copy = asset.clone();
+            const bytes = (await copy.arrayBuffer()).byteLength;
+            if (!(await storeShellResponse(cache, SHELL_CACHE, url, asset, bytes))) {
+              throw new Error(`Mandatory shell asset exceeded the cache budget: ${url}`);
             }
           }),
         );
@@ -294,12 +296,23 @@ self.addEventListener('message', (event) => {
             throw new Error('Mandatory inventory is empty, oversized or invalid');
           }
           const cache = await caches.open(SHELL_CACHE);
-          await writeJson(cache, MANDATORY, {
-            schema: 1,
-            build: BUILD,
-            urls: requested,
-            savedAt: Date.now(),
-          });
+          let total = 0;
+          for (const url of requested) {
+            const response = await cache.match(url);
+            if (!response) throw new Error('Mandatory resource is missing from the shell cache');
+            total += (await response.arrayBuffer()).byteLength;
+          }
+          if (requested.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES) {
+            throw new Error('Mandatory inventory exceeds the shell budget');
+          }
+          await withShellLock(() =>
+            writeJson(cache, MANDATORY, {
+              schema: 1,
+              build: BUILD,
+              urls: requested,
+              savedAt: Date.now(),
+            }),
+          );
           const saved = await readJson(cache, MANDATORY);
           ok =
             saved?.build === BUILD &&
@@ -403,6 +416,78 @@ const SHELL_MAX_ENTRIES = 96;
 const SHELL_MAX_BYTES = 16 * 1024 * 1024;
 const shellSizeMetadata = new Map();
 
+async function withShellLock(task) {
+  const locks = self.navigator && self.navigator.locks;
+  if (locks && typeof locks.request === 'function') {
+    return locks.request('hnefatafl-analysis-shell-admission-v1', task);
+  }
+  // Cache Storage writes still fail safely without a lock; mandatory readiness
+  // is not published if the subsequent verification cannot see every entry.
+  return task();
+}
+
+async function protectedShellKeys(cache) {
+  const keys = new Set([
+    new URL(SHELL, self.location.origin).href,
+    new URL(SHELL_META, self.location.origin).href,
+    new URL(PINS, self.location.origin).href,
+    new URL(MANDATORY, self.location.origin).href,
+  ]);
+  try {
+    const mandatory = await readJson(cache, MANDATORY);
+    for (const url of mandatory?.urls ?? []) {
+      if (typeof url === 'string') keys.add(new URL(url, self.location.origin).href);
+    }
+  } catch {
+    /* No mandatory inventory. */
+  }
+  return keys;
+}
+
+async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
+    const requests = await cache.keys();
+    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
+    const protectedKeys = await protectedShellKeys(cache);
+    let total = 0;
+    for (const request of requests) {
+      let size = sizes.get(request.url);
+      if (size === undefined) {
+        const response = await cache.match(request);
+        size = response ? (await response.arrayBuffer()).byteLength : 0;
+        sizes.set(request.url, size);
+      }
+      total += size;
+    }
+    const previous = sizes.get(url) ?? 0;
+    const count = requests.length + (requests.some((request) => request.url === url) ? 0 : 1);
+    const evictable = requests
+      .filter((request) => !protectedKeys.has(request.url) && request.url !== url)
+      .map((request) => ({ url: request.url, bytes: sizes.get(request.url) ?? 0 }))
+      .sort((left, right) => right.bytes - left.bytes);
+    while (
+      evictable.length &&
+      (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES)
+    ) {
+      const victim = evictable.shift();
+      if (await cache.delete(victim.url)) {
+        total -= victim.bytes;
+        sizes.delete(victim.url);
+      }
+    }
+    if (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES) return false;
+    sizes.set(url, bytes);
+    shellSizeMetadata.set(cacheName, sizes);
+    return true;
+}
+
+async function storeShellResponse(cache, cacheName, request, response, bytes) {
+  return withShellLock(async () => {
+    if (!(await admitShellInsertionLocked(cache, cacheName, request.url, bytes))) return false;
+    await cache.put(request, response);
+    return true;
+  });
+}
+
 async function trimShellCache(cache, cacheName) {
   try {
     const requests = await cache.keys();
@@ -457,13 +542,7 @@ async function networkFirst(request, cacheName) {
         const cache = await caches.open(cacheName);
         const copy = response.clone();
         const bytes = (await copy.arrayBuffer()).byteLength;
-        await cache.put(request, response.clone());
-        const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
-        sizes.set(request.url, bytes);
-        shellSizeMetadata.set(cacheName, sizes);
-        // Application assets are bounded: never retain every historically
-        // visited chunk indefinitely.
-        await trimShellCache(cache, cacheName);
+        await storeShellResponse(cache, cacheName, request, response.clone(), bytes);
       } catch {
         /* Optional storage. */
       }

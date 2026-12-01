@@ -2081,6 +2081,12 @@ async function localAttempt(
         trimLeases();
       }
     } else if (freshAuthorization || (model && !modelLeaseValid(input, model, runtimeId))) {
+      // An already healthy runtime returns before the initialization promotion
+      // path. Promote explicitly without interrupting search or rebuilding it.
+      if (!offline) {
+        await api.promoteOfflineReadiness({ signal: input.signal }).catch(() => false);
+        assertCurrent();
+      }
       const issued = await issueOfflineGrant(input, context, runtimeId, revision, model);
       if (issued) {
         // Warm the deferred recovery chunks while online so a complete browser
@@ -2093,18 +2099,22 @@ async function localAttempt(
         const inventory = await loadRecoveryInventory();
         let graphLoaded = inventory !== null;
         if (inventory) {
-          const mandatoryPublished = await setMandatoryRecoveryAssets(
-            ANALYSIS_BUILD_ID,
-            inventory.urls,
-          );
-          graphLoaded = mandatoryPublished && (await warmOfflineAssets(inventory.urls));
-          try {
-            await import('./recovery');
-            await import('../OfflineRecoveryEntry');
-          } catch {
+          // Populate verified shell entries first, then publish and acknowledge
+          // the complete mandatory inventory, then load deferred recovery code.
+          graphLoaded = await warmOfflineAssets(inventory.urls);
+          const mandatoryPublished =
+            graphLoaded && (await setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, inventory.urls));
+          if (mandatoryPublished) {
+            try {
+              await import('./recovery');
+              await import('../OfflineRecoveryEntry');
+            } catch {
+              graphLoaded = false;
+            }
+            if (graphLoaded) graphLoaded = await warmOfflineAssets(inventory.urls);
+          } else {
             graphLoaded = false;
           }
-          if (graphLoaded) graphLoaded = await warmOfflineAssets(inventory.urls);
         }
         await persistence.saveRuntimeReadiness(
           runtimeId,

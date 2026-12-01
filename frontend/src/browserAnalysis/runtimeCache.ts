@@ -80,6 +80,10 @@ async function withAdmissionLock<T>(task: () => Promise<T>): Promise<T> {
   return task();
 }
 
+function runtimeAssetUrlFor(runtimeId: string, path: string): string {
+  return `${ANALYSIS_RUNTIME_PREFIX}${runtimeId}/${path.replace(/^\/+/, '')}`;
+}
+
 export class RuntimeAssetCache {
   private admittedBytes: number | null = null;
 
@@ -182,6 +186,65 @@ export class RuntimeAssetCache {
     });
   }
 
+  /**
+   * Hold the shared admission boundary through verification, eviction and all
+   * persistent insertions for one runtime group. The reservation therefore
+   * covers the actual writes instead of expiring after the capacity check.
+   */
+  async prepare(
+    activeRuntimeId: string,
+    files: RuntimeFile[],
+    load: (file: RuntimeFile) => Promise<ArrayBuffer | null>,
+    maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
+  ): Promise<{ admitted: boolean; complete: boolean; verified: Set<string> }> {
+    return withAdmissionLock(async () => {
+      const verified = new Set<string>();
+      const cache = await this.bucket(true);
+      if (!cache) return { admitted: false, complete: false, verified };
+      try {
+        const scanned = await this.scan(cache);
+        let used = scanned.total;
+        const missing: RuntimeFile[] = [];
+        for (const file of files) {
+          if (await this.getVerified(runtimeAssetUrlFor(activeRuntimeId, file.path), file)) {
+            verified.add(file.path);
+          } else {
+            missing.push(file);
+          }
+        }
+        const incoming = missing.reduce((total, file) => total + file.bytes, 0);
+        if (incoming > maxBytes) return { admitted: false, complete: false, verified };
+        if (used + incoming > maxBytes) {
+          const victims = scanned.entries
+            .filter((entry) => entry.identity && entry.identity !== activeRuntimeId)
+            .sort((left, right) => right.bytes - left.bytes);
+          for (const victim of victims) {
+            if (used + incoming <= maxBytes) break;
+            if (await cache.delete(victim.url).catch(() => false)) used -= victim.bytes;
+          }
+        }
+        if (used + incoming > maxBytes) return { admitted: false, complete: false, verified };
+        this.admittedBytes = used;
+        let complete = true;
+        for (const file of missing) {
+          // Integrity/download failures propagate so executable verification
+          // cannot be weakened; only a failed optional cache write degrades.
+          const bytes = await load(file);
+          if (!bytes) {
+            complete = false;
+            continue;
+          }
+          const url = runtimeAssetUrlFor(activeRuntimeId, file.path);
+          if (await this.putVerified(url, bytes, file)) verified.add(file.path);
+          else complete = false;
+        }
+        return { admitted: true, complete, verified };
+      } catch {
+        return { admitted: false, complete: false, verified };
+      }
+    });
+  }
+
   /** Verified cached bytes, repairing a wrong MIME entry or deleting corruption. */
 
   async getVerified(
@@ -260,11 +323,14 @@ export class RuntimeAssetCache {
     if (!cache) return 0;
     try {
       const scanned = await this.scan(cache);
-      const identities = new Map<string, { urls: string[]; bytes: number }>();
+      const identities = new Map<
+        string,
+        { urls: Array<{ url: string; bytes: number }>; bytes: number }
+      >();
       for (const entry of scanned.entries) {
         if (!entry.identity) continue;
         const current = identities.get(entry.identity) ?? { urls: [], bytes: 0 };
-        current.urls.push(entry.url);
+        current.urls.push({ url: entry.url, bytes: entry.bytes });
         current.bytes += entry.bytes;
         identities.set(entry.identity, current);
       }
@@ -278,16 +344,17 @@ export class RuntimeAssetCache {
         total += entry.bytes;
       }
       let removed = 0;
+      let removedBytes = 0;
       for (const [identity, entry] of identities) {
         if (retained.has(identity)) continue;
-        for (const url of entry.urls) {
-          if (await cache.delete(url).catch(() => false)) removed += 1;
+        for (const item of entry.urls) {
+          if (await cache.delete(item.url)) {
+            removed += 1;
+            removedBytes += item.bytes;
+          }
         }
       }
-      this.admittedBytes = Math.max(
-        0,
-        (this.admittedBytes ?? 0) - (total - (identities.get(activeRuntimeId)?.bytes ?? 0)),
-      );
+      this.admittedBytes = Math.max(0, (this.admittedBytes ?? 0) - removedBytes);
       return removed;
     } catch {
       return 0;

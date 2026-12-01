@@ -271,6 +271,15 @@ export async function loadOfflineRecovery(
   if (online) return null;
   const persistence = options.persistence ?? new AnalysisPersistence();
   if (!(await persistence.available())) return null;
+  const { offlineRecoveryDenied } = await import('./sessionInvalidation');
+  const cachedAccount = (() => {
+    try {
+      return globalThis.localStorage?.getItem('hnefatafl-account-cache') ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (cachedAccount && offlineRecoveryDenied(cachedAccount)) return null;
   const keys = await persistence.loadGrantKeys();
   if (!keys.length) return null;
   const clock = new OfflineClock();

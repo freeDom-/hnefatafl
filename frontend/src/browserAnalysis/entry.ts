@@ -60,6 +60,7 @@ export interface BrowserAnalysisApi {
     skipProbe?: boolean;
     offline?: boolean;
   }): Promise<RuntimeStatus>;
+  promoteOfflineReadiness(options?: { signal?: AbortSignal }): Promise<boolean>;
   listModels(options?: {
     signal?: AbortSignal;
     offline?: boolean;
@@ -103,6 +104,7 @@ export async function createBrowserAnalysis(
   return {
     availability: (options) => runtime.availability(options),
     initialize: (initOptions) => runtime.initialize(initOptions),
+    promoteOfflineReadiness: (promoteOptions) => runtime.promoteOfflineReadiness(promoteOptions),
     listModels: (options) => runtime.listModels(options),
     downloadModel: (model, hooks) => runtime.downloadModel(model, hooks),
     runSearch: (request, searchOptions) => runtime.runSearch(request, searchOptions),

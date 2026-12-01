@@ -62,6 +62,10 @@ Files retain their original names and revisions; superseded runs are not deleted
   rulesets, neural MCTS, startup denial and the outstanding receipt. The summary
   and raw reports are indexed by
   [`browser-analysis-phase6-z01-z06-2026-12-01.json`](evidence/browser-analysis-phase6-z01-z06-2026-12-01.json).
+  The AA correction preserved that 160/160 matrix on build `f63a7163…` and adds
+  bounded shared admission, denial fail-closed, shell admission, healthy-runtime
+  promotion and fixture guarding:
+  [`browser-analysis-phase6-aa01-aa07-2026-12-01.json`](evidence/browser-analysis-phase6-aa01-aa07-2026-12-01.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

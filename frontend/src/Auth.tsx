@@ -85,10 +85,10 @@ export default function Auth({ children }: { children: ReactNode }) {
     };
   }, []);
   function accept(session: Session, revision: number) {
-    setRecovery(null);
     let cachedAccount: string | null = null;
     try {
       cachedAccount = localStorage.getItem('hnefatafl-account-cache');
+      localStorage.removeItem(`hnefatafl-analysis-denial-v1:${session.account.id}`);
     } catch {
       // Optional cache.
     }
@@ -172,11 +172,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     const expected = generation.current;
     const revision = ++readSequence.current;
     const controller = new AbortController();
-    let timedOut = false;
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, 5000);
+    const deadline = setTimeout(() => controller.abort(), 5000);
     api<Session>('/auth/me', undefined, undefined, controller.signal)
       .then((session) => {
         if (alive && expected === generation.current) accept(session, revision);
@@ -188,7 +184,6 @@ export default function Auth({ children }: { children: ReactNode }) {
         const module = await import('./browserAnalysis/sessionInvalidation');
         const restored = await module.resolveStartupFailure(
           error,
-          timedOut,
           () => alive && expected === generation.current && !signingOut.current,
         );
         if (restored && alive && expected === generation.current && !signingOut.current) {

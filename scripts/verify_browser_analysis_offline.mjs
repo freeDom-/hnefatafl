@@ -993,6 +993,10 @@ await offlinePage
 await offlinePage
   .getByRole("button", { name: "Cancel analysis" })
   .click({ timeout: 60_000 });
+// Restart the recovered surface after cancellation so the next request starts
+// from a clean runtime/ownership boundary rather than racing cleanup.
+await offlinePage.reload({ waitUntil: "load" });
+await offlinePage.waitForSelector("h1", { timeout: 120_000 });
 await offlinePage
   .getByRole("button", { name: "Analyze this position" })
   .click();

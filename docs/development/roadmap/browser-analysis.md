@@ -883,7 +883,19 @@ Phase 3 is not complete.
   | W05 | navigator.onLine is a hint; transport failure selects account recovery; explicit denial never eligible | Superseded by Y01: the failed production entry exposed the login form before the asynchronous recovery decision completed. |
   | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
-- **Z01–Z06 final corrections (2026-12-01):**
+- **AA01–AA07 final phase-6 corrections (2026-12-01):**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | AA01 | Runtime-cache preparation now holds one shared admission lock through verification, eviction and insertion; only missing bytes are reserved; deletion accounting subtracts actual removed bytes. | Admission/reuse/oversize Vitest; production classical/neural caches stayed within 64 MiB. Concurrent real-tab preparation and quota probes remain open. |
+  | AA02 | Known 401/403 commits an account-bound denial marker before invalidation; recovery refuses the account until genuine online login clears it. Failed deletion cannot make a surviving grant recoverable. | Production startup 401 + offline restart 12/12. Controlled IndexedDB-abort production probe remains open. |
+  | AA03 | Shell insertions are admitted before `cache.put` under a shared shell lock; mandatory metadata publication verifies every resource and the aggregate budget. Install fails on missing shell/CSP/mandatory asset. | Core production matrix passes. Quota/eviction and concurrent shell probe remain open. |
+  | AA04 | A healthy runtime exposes bounded readiness promotion; missing resources use the shared admission path; readiness advances only after complete verification, pins and successful persistence. | Production neural/base readiness passed; two-build controller-change probe remains open. |
+  | AA05 | Installation and shell prerequisites fail closed. | Source/tests; two-build upgrade, older-tab activation and Phase 5 rollback production probes remain open. |
+  | AA06 | Preparation retains verification status, not full resource buffers. | Runtime-cache/runtime tests; sustained-memory Phase 6 transitions remain open. |
+  | AA07 | Fixture script rejects unrecognized existing data and supports marked reuse/`--validate-only`. | Two focused pytest cases pass. |
+
+- **Z01–Z06 final corrections (2026-12-01):**- **Z01–Z06 final corrections (2026-12-01):**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |

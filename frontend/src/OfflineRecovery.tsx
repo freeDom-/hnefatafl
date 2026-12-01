@@ -194,10 +194,9 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   );
 
   const cancel = () => {
+    // Keep the operation's generation and pending gate until its own cleanup
+    // settles. An immediate second click must not overlap the cancelled run.
     controller.current?.abort();
-    generation.current += 1;
-    setPending(false);
-    setStage(undefined);
   };
 
   const move = (delta: number) => {

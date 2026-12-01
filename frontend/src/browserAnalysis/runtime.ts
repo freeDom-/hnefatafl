@@ -31,6 +31,7 @@ import {
   type ObservedPlacement,
   type ProviderRequest,
   type RuntimeDisposalOutcome,
+  type RuntimeFile,
   type RuntimeManifest,
   type RuntimeStatus,
   type SearchRequest,
@@ -860,6 +861,29 @@ export class BrowserAnalysisRuntime {
     return this.awaitCaller(promise, options.signal);
   }
 
+  /**
+   * Bounded promotion for an already healthy online runtime. This does not
+   * recreate workers or re-run a search; it only re-verifies and persists the
+   * required resource groups, publishes compatible pins and records readiness.
+   */
+  async promoteOfflineReadiness(options: { signal?: AbortSignal } = {}): Promise<boolean> {
+    if (this.disposed || this.offlineRuntime || !this.jarl || !this.manifest) return false;
+    if (this.status.state !== 'ready' && this.status.state !== 'searching') return false;
+    const op = this.begin(null, options.signal);
+    try {
+      await this.verifyRuntimeAssets(op, 'base');
+      if (this.neural) await this.verifyRuntimeAssets(op, 'neural');
+      return (
+        this.offlineReadyGroups.has(`${this.manifest.runtimeId}:base`) &&
+        (!this.neural || this.offlineReadyGroups.has(`${this.manifest.runtimeId}:neural`))
+      );
+    } catch {
+      return false;
+    } finally {
+      this.finish(op);
+    }
+  }
+
   private async initializeInternal(options: {
     signal?: AbortSignal;
     skipProbe?: boolean;
@@ -1018,6 +1042,31 @@ export class BrowserAnalysisRuntime {
     return path.startsWith('ort/') || path.startsWith('neural-');
   }
 
+  private async prepareRuntimeGroup(
+    manifest: NonNullable<BrowserAnalysisRuntime['manifest']>,
+    op: Operation,
+    files: RuntimeFile[],
+  ): Promise<{ admitted: boolean; complete: boolean; verified: Set<string> }> {
+    const load = async (file: RuntimeFile) => {
+      this.assertOwned(op, 'Runtime download was superseded');
+      if (this.offlineRuntime) return null;
+      const result = await this.downloads.download(
+        {
+          key: `runtime:${manifest.runtimeId}:${file.path}`,
+          url: runtimeAssetUrl(manifest, file.path),
+          expectedBytes: file.bytes,
+          sha256: file.sha256,
+          cacheable: false,
+          immutable: true,
+        },
+        { signal: op.controller.signal },
+      );
+      this.assertOwned(op, 'Runtime download was superseded');
+      return result.bytes;
+    };
+    return this.runtimeCache.prepare(manifest.runtimeId, files, load);
+  }
+
   private async verifyRuntimeAssets(
     op: Operation,
     group: 'base' | 'neural' = 'base',
@@ -1044,28 +1093,11 @@ export class BrowserAnalysisRuntime {
         );
         this.assertOwned(op, 'Runtime pin promotion was superseded');
         if (publication === 'published') {
-          let complete = true;
-          for (const file of files) {
-            this.assertOwned(op, 'Runtime promotion was superseded');
-            const url = runtimeAssetUrl(manifest, file.path);
-            if (await this.runtimeCache.getVerified(url, file)) continue;
-            const result = await this.downloads.download(
-              {
-                key: `runtime:${manifest.runtimeId}:${file.path}`,
-                url,
-                expectedBytes: file.bytes,
-                sha256: file.sha256,
-                cacheable: false,
-                immutable: true,
-              },
-              { signal: op.controller.signal },
-            );
-            this.assertOwned(op, 'Runtime promotion download was superseded');
-            if (!(await this.runtimeCache.putVerified(url, result.bytes, file))) {
-              complete = false;
-              break;
-            }
-          }
+          const prepared = await this.prepareRuntimeGroup(manifest, op, files);
+          let complete =
+            prepared.admitted &&
+            prepared.complete &&
+            files.every((file) => prepared.verified.has(file.path));
           if (complete && typeof this.persistence.saveRuntimeReadiness === 'function') {
             complete = await this.persistence.saveRuntimeReadiness(
               manifest.runtimeId,
@@ -1120,61 +1152,37 @@ export class BrowserAnalysisRuntime {
     const files = manifest.files.filter((file) =>
       group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
     );
-    const cachedBytes = new Map<string, ArrayBuffer | null>();
-    for (const file of files) {
-      this.assertOwned(op, 'Runtime cache verification was superseded');
-      cachedBytes.set(
-        file.path,
-        await this.runtimeCache.getVerified(runtimeAssetUrl(manifest, file.path), file),
-      );
-    }
-    const missingBytes = files.reduce(
-      (total, file) => total + (cachedBytes.get(file.path) ? 0 : file.bytes),
-      0,
-    );
-    let complete =
-      typeof this.runtimeCache.admit !== 'function' ||
-      (await this.runtimeCache.admit(manifest.runtimeId, missingBytes));
-    if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
-    for (const file of files) {
-      this.assertOwned(op, 'Runtime download was superseded');
-      const url = runtimeAssetUrl(manifest, file.path);
-      const cached = cachedBytes.get(file.path);
-      if (cached) continue;
-      if (this.offlineRuntime) throw missingOfflineAsset(file);
-      const spec: DownloadSpec = {
-        key: `runtime:${manifest.runtimeId}:${file.path}`,
-        url,
-        expectedBytes: file.bytes,
-        sha256: file.sha256,
-        cacheable: false,
-        immutable: true,
-      };
-      const result = await this.downloads.download(spec, { signal: op.controller.signal });
-      this.assertOwned(op, 'Runtime download was superseded');
-      // Retain only bytes that the download manager already size/digest-verified.
-      if (!(await this.runtimeCache.putVerified(url, result.bytes, file))) complete = false;
-    }
-    this.assertOwned(op, 'Runtime download was superseded');
-    if (complete) {
+    const prepared = await this.prepareRuntimeGroup(manifest, op, files);
+    if (!prepared.admitted && !this.offlineRuntime) {
+      // Optional persistence is unavailable. Ordinary verified online execution
+      // still downloads and checks every required resource.
       for (const file of files) {
-        if (!(await this.runtimeCache.getVerified(runtimeAssetUrl(manifest, file.path), file))) {
-          complete = false;
-          break;
-        }
+        if (prepared.verified.has(file.path)) continue;
+        const result = await this.downloads.download(
+          {
+            key: `runtime:${manifest.runtimeId}:${file.path}`,
+            url: runtimeAssetUrl(manifest, file.path),
+            expectedBytes: file.bytes,
+            sha256: file.sha256,
+            cacheable: false,
+            immutable: true,
+          },
+          { signal: op.controller.signal },
+        );
+        this.assertOwned(op, 'Runtime download was superseded');
+        if (result.bytes.byteLength === file.bytes) prepared.verified.add(file.path);
       }
     }
-    // Bind delivery to the exact bytes that just passed verification and keep
-    // only bounded compatible runtime identities.
+    let complete =
+      prepared.admitted &&
+      prepared.complete &&
+      files.every((file) => prepared.verified.has(file.path));
+    if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
     if (typeof this.runtimeCache.retainIdentities === 'function') {
       await this.runtimeCache.retainIdentities(manifest.runtimeId, 2);
     }
     this.assertOwned(op, 'Runtime retention was superseded');
     if (!complete || !pinsPublished) {
-      if (this.offlineRuntime) throw missingOfflineAsset(files[0]);
-      // Online analysis continues with the verified transfer, but this resource
-      // set is not persisted and therefore not ready offline. The in-process
-      // verification still completes so repeated searches do not refetch it.
       this.verifiedGroups.add(groupKey);
       return;
     }
