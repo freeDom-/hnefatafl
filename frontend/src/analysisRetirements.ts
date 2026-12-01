@@ -94,25 +94,31 @@ type PersistedScan = {
   records: RetirementRecord[];
   available: boolean;
   complete: boolean;
+  invalid: boolean;
 };
 
 function scanPersistedRecords(): PersistedScan {
   const target = retirementStorage();
-  if (!target) return { records: [], available: false, complete: false };
+  if (!target) return { records: [], available: false, complete: false, invalid: false };
   const result: RetirementRecord[] = [];
+  let invalid = false;
   try {
     for (let index = 0; index < target.length; index += 1) {
       const name = target.key(index);
       if (!name) continue;
       const key = keyFromStorage(name);
       if (key === null) continue;
-      const record = readPersisted(key);
-      if (record) result.push(record);
+      const state = readPersistedState(key);
+      if (state.status === 'found') result.push(state.record);
+      else if (state.status === 'invalid') invalid = true;
+      else if (state.status === 'unavailable') {
+        return { records: result, available: true, complete: false, invalid };
+      }
     }
   } catch {
-    return { records: result, available: true, complete: false };
+    return { records: result, available: true, complete: false, invalid };
   }
-  return { records: result, available: true, complete: true };
+  return { records: result, available: true, complete: true, invalid };
 }
 
 function writeSettlement(key: string, receipt: string): void {
@@ -243,8 +249,9 @@ function deletePersisted(key: string, receipt: string): void {
   const target = retirementStorage();
   if (!target) return;
   try {
-    const existing = readPersisted(key);
-    if (existing && existing.receipt !== receipt) return;
+    const state = readPersistedState(key);
+    if (state.status === 'unavailable' || state.status === 'invalid') return;
+    if (state.status === 'found' && state.record.receipt !== receipt) return;
     target.removeItem(storageKey(key));
   } catch {
     // Storage failure never changes the authoritative in-memory decision.
@@ -586,7 +593,7 @@ export async function addRetirement(
       if (state.status !== 'missing') return false;
       records.delete(key);
       const shared = scanPersistedRecords();
-      if (!shared.available || !shared.complete) return false;
+      if (!shared.available || !shared.complete || shared.invalid) return false;
       if (shared.records.length >= MAX_GLOBAL_RETIREMENTS) return false;
       let owned = 0;
       for (const item of shared.records) if (item.account === record.account) owned += 1;

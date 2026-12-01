@@ -22,6 +22,7 @@ import { sha256Hex, type DigestFn } from './storage';
 export const ANALYSIS_RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 export const ANALYSIS_RUNTIME_PREFIX = '/browser-analysis/runtime/';
 export const ANALYSIS_RUNTIME_TOTAL_BYTES = 64 * 1024 * 1024;
+const ADMISSION_LOCK = 'hnefatafl-analysis-runtime-admission-v1';
 
 export interface CacheStorageLike {
   open(name: string): Promise<CacheLike>;
@@ -62,7 +63,26 @@ export function isExecutableRuntimePath(path: string): boolean {
   return /\.(?:mjs|js|wasm)$/i.test(path.split('?')[0]);
 }
 
+function declaredBytes(response: Response): number | null {
+  // Content-Length can describe transport encoding or be absent. Only the
+  // admission header written from verified bytes is authoritative.
+  const raw = response.headers.get('x-hnefatafl-bytes');
+  if (raw === null || raw === '') return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+async function withAdmissionLock<T>(task: () => Promise<T>): Promise<T> {
+  const locks = (navigator as { locks?: { request?: unknown } } | undefined)?.locks as
+    | { request: <R>(name: string, callback: () => Promise<R>) => Promise<R> }
+    | undefined;
+  if (locks && typeof locks.request === 'function') return locks.request(ADMISSION_LOCK, task);
+  return task();
+}
+
 export class RuntimeAssetCache {
+  private admittedBytes: number | null = null;
+
   constructor(
     private readonly caches: CacheStorageLike | null = browserCaches(),
     private readonly cacheName: string = ANALYSIS_RUNTIME_CACHE,
@@ -101,13 +121,69 @@ export class RuntimeAssetCache {
       headers: {
         'content-type': runtimeContentType(url),
         'content-length': String(file.bytes),
+        'x-hnefatafl-bytes': String(file.bytes),
         'x-content-sha256': file.sha256,
         'cache-control': 'public, max-age=31536000, immutable',
       },
     });
   }
 
-  /** Return verified cached bytes, repairing a wrong MIME entry or deleting corruption. */
+  private async scan(cache: CacheLike): Promise<{
+    total: number;
+    entries: Array<{ url: string; bytes: number; identity: string }>;
+  }> {
+    const entries: Array<{ url: string; bytes: number; identity: string }> = [];
+    let total = 0;
+    for (const request of await cache.keys()) {
+      const response = await cache.match(request.url);
+      if (!response) continue;
+      const declared = declaredBytes(response);
+      const bytes = declared ?? (await response.arrayBuffer()).byteLength;
+      const match = /\/browser-analysis\/runtime\/([0-9a-f]{16})\//.exec(request.url);
+      entries.push({ url: request.url, bytes, identity: match?.[1] ?? '' });
+      total += bytes;
+    }
+    return { total, entries };
+  }
+
+  /**
+   * Reserve aggregate capacity before writing a runtime group. Non-active
+   * identities are evicted first; the incoming group may never exceed the cap
+   * and the active identity is never a victim.
+   */
+  async admit(
+    activeRuntimeId: string,
+    incomingBytes: number,
+    maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
+  ): Promise<boolean> {
+    if (!Number.isSafeInteger(incomingBytes) || incomingBytes < 0 || incomingBytes > maxBytes) {
+      return false;
+    }
+    return withAdmissionLock(async () => {
+      const cache = await this.bucket(true);
+      if (!cache) return false;
+      try {
+        const { total, entries } = await this.scan(cache);
+        let used = total;
+        if (used + incomingBytes > maxBytes) {
+          const victims = entries
+            .filter((entry) => entry.identity && entry.identity !== activeRuntimeId)
+            .sort((left, right) => right.bytes - left.bytes);
+          for (const victim of victims) {
+            if (used + incomingBytes <= maxBytes) break;
+            if (await cache.delete(victim.url).catch(() => false)) used -= victim.bytes;
+          }
+        }
+        this.admittedBytes = used;
+        return used + incomingBytes <= maxBytes;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  /** Verified cached bytes, repairing a wrong MIME entry or deleting corruption. */
+
   async getVerified(
     url: string,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
@@ -142,8 +218,15 @@ export class RuntimeAssetCache {
     if (bytes.byteLength !== file.bytes || (await this.digestFn(bytes)) !== file.sha256) {
       return false;
     }
+    if (
+      this.admittedBytes !== null &&
+      this.admittedBytes + file.bytes > ANALYSIS_RUNTIME_TOTAL_BYTES
+    ) {
+      return false;
+    }
     try {
       await cache.put(url, this.response(url, bytes, file));
+      if (this.admittedBytes !== null) this.admittedBytes += file.bytes;
       return true;
     } catch {
       return false;
@@ -176,17 +259,14 @@ export class RuntimeAssetCache {
     const cache = await this.bucket(false);
     if (!cache) return 0;
     try {
-      const requests = await cache.keys();
+      const scanned = await this.scan(cache);
       const identities = new Map<string, { urls: string[]; bytes: number }>();
-      for (const request of requests) {
-        const match = /\/browser-analysis\/runtime\/([0-9a-f]{16})\//.exec(request.url);
-        if (!match) continue;
-        const response = await cache.match(request.url);
-        const bytes = response ? (await response.arrayBuffer()).byteLength : 0;
-        const entry = identities.get(match[1]) ?? { urls: [], bytes: 0 };
-        entry.urls.push(request.url);
-        entry.bytes += bytes;
-        identities.set(match[1], entry);
+      for (const entry of scanned.entries) {
+        if (!entry.identity) continue;
+        const current = identities.get(entry.identity) ?? { urls: [], bytes: 0 };
+        current.urls.push(entry.url);
+        current.bytes += entry.bytes;
+        identities.set(entry.identity, current);
       }
       const retained = new Set<string>([activeRuntimeId]);
       let total = identities.get(activeRuntimeId)?.bytes ?? 0;
@@ -204,6 +284,10 @@ export class RuntimeAssetCache {
           if (await cache.delete(url).catch(() => false)) removed += 1;
         }
       }
+      this.admittedBytes = Math.max(
+        0,
+        (this.admittedBytes ?? 0) - (total - (identities.get(activeRuntimeId)?.bytes ?? 0)),
+      );
       return removed;
     } catch {
       return 0;
@@ -227,9 +311,10 @@ export class RuntimeAssetCache {
       const entries: { url: string; bytes: number }[] = [];
       for (const request of requests) {
         const response = await cache.match(request.url);
+        if (!response) continue;
         entries.push({
           url: request.url,
-          bytes: response ? (await response.arrayBuffer()).byteLength : 0,
+          bytes: declaredBytes(response) ?? (await response.arrayBuffer()).byteLength,
         });
       }
       return entries;

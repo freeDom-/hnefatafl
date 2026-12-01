@@ -190,6 +190,35 @@ describe('persistent runtime Cache Storage', () => {
     await expect(cache.clear()).resolves.toBeUndefined();
   });
 
+  it('admits the active group before allocation and evicts only other identities', async () => {
+    const caches = new FakeCaches();
+    const cache = await caches.open('hnefatafl-analysis-runtime-v1');
+    const other = '/browser-analysis/runtime/1111111111111111/runtime/old.js';
+    await cache.put(other, new Response(payload));
+    const asset = new RuntimeAssetCache(caches);
+    await expect(asset.admit('0123456789abcdef', 4, 10)).resolves.toBe(true);
+    await expect(cache.match(other)).resolves.toBeUndefined();
+  });
+
+  it('rejects an incoming group larger than the aggregate budget before writing', async () => {
+    const caches = new FakeCaches();
+    const asset = new RuntimeAssetCache(caches);
+    await expect(asset.admit('0123456789abcdef', 13, 12)).resolves.toBe(false);
+    await expect(
+      asset.putVerified(url, new Uint8Array(13).buffer, { bytes: 13, sha256: digest }),
+    ).resolves.toBe(false);
+  });
+
+  it('does not count content-length as authoritative stored size', async () => {
+    const caches = new FakeCaches();
+    const cache = await caches.open('hnefatafl-analysis-runtime-v1');
+    await cache.put(url, new Response(payload, { headers: { 'content-length': '999' } }));
+    const asset = new RuntimeAssetCache(caches);
+    await expect(asset.list()).resolves.toEqual([
+      { url: new URL(url, 'http://localhost').href, bytes: payload.byteLength },
+    ]);
+  });
+
   it('lists verified runtime storage usage without counting unrelated caches', async () => {
     const caches = new FakeCaches();
     await (await caches.open('unrelated')).put('/api/private', new Response('no'));

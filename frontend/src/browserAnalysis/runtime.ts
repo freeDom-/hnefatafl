@@ -1027,9 +1027,13 @@ export class BrowserAnalysisRuntime {
     const groupKey = `${manifest.runtimeId}:${group}`;
     if (this.verifiedGroups.has(groupKey)) {
       // A group first verified while the compatible worker was unavailable can
-      // be promoted once that worker controls the page, without redownloading
-      // already verified resources or recreating the runtime.
+      // be promoted once that worker controls the page. Promotion re-confirms
+      // every required resource and the readiness write instead of trusting
+      // the earlier online-only download.
       if (!this.offlineRuntime && !this.offlineReadyGroups.has(groupKey)) {
+        const files = manifest.files.filter((file) =>
+          group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+        );
         const publication = await pinRuntimeAssets(
           manifest.runtimeId,
           manifest.files.map((file) => ({
@@ -1039,23 +1043,41 @@ export class BrowserAnalysisRuntime {
           })),
         );
         this.assertOwned(op, 'Runtime pin promotion was superseded');
-        const files = manifest.files.filter((file) =>
-          group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
-        );
-        if (
-          publication === 'published' &&
-          typeof this.persistence.saveRuntimeReadiness === 'function'
-        ) {
-          await this.persistence.saveRuntimeReadiness(
-            manifest.runtimeId,
-            group,
-            files.length,
-            true,
-            undefined,
-            ANALYSIS_BUILD_ID,
-          );
-          this.assertOwned(op, 'Runtime readiness promotion was superseded');
-          this.offlineReadyGroups.add(groupKey);
+        if (publication === 'published') {
+          let complete = true;
+          for (const file of files) {
+            this.assertOwned(op, 'Runtime promotion was superseded');
+            const url = runtimeAssetUrl(manifest, file.path);
+            if (await this.runtimeCache.getVerified(url, file)) continue;
+            const result = await this.downloads.download(
+              {
+                key: `runtime:${manifest.runtimeId}:${file.path}`,
+                url,
+                expectedBytes: file.bytes,
+                sha256: file.sha256,
+                cacheable: false,
+                immutable: true,
+              },
+              { signal: op.controller.signal },
+            );
+            this.assertOwned(op, 'Runtime promotion download was superseded');
+            if (!(await this.runtimeCache.putVerified(url, result.bytes, file))) {
+              complete = false;
+              break;
+            }
+          }
+          if (complete && typeof this.persistence.saveRuntimeReadiness === 'function') {
+            complete = await this.persistence.saveRuntimeReadiness(
+              manifest.runtimeId,
+              group,
+              files.length,
+              true,
+              undefined,
+              ANALYSIS_BUILD_ID,
+            );
+            this.assertOwned(op, 'Runtime readiness promotion was superseded');
+          }
+          if (complete) this.offlineReadyGroups.add(groupKey);
         }
       }
       return;
@@ -1095,15 +1117,29 @@ export class BrowserAnalysisRuntime {
       // establish this build's offline readiness.
       pinsPublished = publication === 'published';
     }
-    let complete = true;
     const files = manifest.files.filter((file) =>
       group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
     );
+    const cachedBytes = new Map<string, ArrayBuffer | null>();
+    for (const file of files) {
+      this.assertOwned(op, 'Runtime cache verification was superseded');
+      cachedBytes.set(
+        file.path,
+        await this.runtimeCache.getVerified(runtimeAssetUrl(manifest, file.path), file),
+      );
+    }
+    const missingBytes = files.reduce(
+      (total, file) => total + (cachedBytes.get(file.path) ? 0 : file.bytes),
+      0,
+    );
+    let complete =
+      typeof this.runtimeCache.admit !== 'function' ||
+      (await this.runtimeCache.admit(manifest.runtimeId, missingBytes));
+    if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
     for (const file of files) {
       this.assertOwned(op, 'Runtime download was superseded');
       const url = runtimeAssetUrl(manifest, file.path);
-      const cached = await this.runtimeCache.getVerified(url, file);
-      this.assertOwned(op, 'Runtime cache verification was superseded');
+      const cached = cachedBytes.get(file.path);
       if (cached) continue;
       if (this.offlineRuntime) throw missingOfflineAsset(file);
       const spec: DownloadSpec = {
@@ -1120,6 +1156,14 @@ export class BrowserAnalysisRuntime {
       if (!(await this.runtimeCache.putVerified(url, result.bytes, file))) complete = false;
     }
     this.assertOwned(op, 'Runtime download was superseded');
+    if (complete) {
+      for (const file of files) {
+        if (!(await this.runtimeCache.getVerified(runtimeAssetUrl(manifest, file.path), file))) {
+          complete = false;
+          break;
+        }
+      }
+    }
     // Bind delivery to the exact bytes that just passed verification and keep
     // only bounded compatible runtime identities.
     if (typeof this.runtimeCache.retainIdentities === 'function') {
@@ -1134,8 +1178,9 @@ export class BrowserAnalysisRuntime {
       this.verifiedGroups.add(groupKey);
       return;
     }
+    let ready = false;
     if (typeof this.persistence.saveRuntimeReadiness === 'function') {
-      await this.persistence.saveRuntimeReadiness(
+      ready = await this.persistence.saveRuntimeReadiness(
         manifest.runtimeId,
         group,
         files.length,
@@ -1146,7 +1191,7 @@ export class BrowserAnalysisRuntime {
       this.assertOwned(op, 'Runtime readiness publication was superseded');
     }
     this.verifiedGroups.add(groupKey);
-    this.offlineReadyGroups.add(groupKey);
+    if (ready) this.offlineReadyGroups.add(groupKey);
   }
 
   private async loadRuntimeModule(op: Operation, name: string): Promise<AnyRecord> {

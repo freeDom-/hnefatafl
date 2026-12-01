@@ -152,8 +152,11 @@ self.addEventListener('install', (event) => {
             }
           }),
         );
-      } catch {
-        /* Offline installation is retried by the browser. */
+      } catch (error) {
+        // A missing shell, CSP or metadata is an unresolved mandatory
+        // preparation failure. Fail installation so the browser retries instead
+        // of publishing a worker that cannot meet the offline contract.
+        throw error;
       }
     })(),
   );
@@ -398,10 +401,12 @@ async function runtimeResponse(request) {
 
 const SHELL_MAX_ENTRIES = 96;
 const SHELL_MAX_BYTES = 16 * 1024 * 1024;
+const shellSizeMetadata = new Map();
 
-async function trimShellCache(cache) {
+async function trimShellCache(cache, cacheName) {
   try {
     const requests = await cache.keys();
+    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
     const protectedKeys = new Set([
       new URL(SHELL, self.location.origin).href,
       new URL(SHELL_META, self.location.origin).href,
@@ -417,16 +422,19 @@ async function trimShellCache(cache) {
       /* Optional inventory. */
     }
     const evictable = requests.filter((request) => !protectedKeys.has(request.url));
-    const sizes = new Map();
     let total = 0;
     for (const request of requests) {
-      const response = await cache.match(request.url);
-      // Cache Storage retains decoded bodies; Content-Length may be absent or
-      // describe the transport encoding. Count the actual stored bytes.
-      const bytes = response ? (await response.arrayBuffer()).byteLength : 0;
-      sizes.set(request.url, bytes);
+      let bytes = sizes.get(request.url);
+      if (bytes === undefined) {
+        const response = await cache.match(request.url);
+        // Once per worker lifetime, reconcile legacy entries from the actual
+        // stored body; subsequent inserts use the retained size metadata.
+        bytes = response ? (await response.arrayBuffer()).byteLength : 0;
+        sizes.set(request.url, bytes);
+      }
       total += bytes;
     }
+    shellSizeMetadata.set(cacheName, sizes);
     while (
       evictable.length > 0 &&
       (evictable.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES)
@@ -434,6 +442,7 @@ async function trimShellCache(cache) {
       const victim = evictable.shift();
       await cache.delete(victim).catch(() => undefined);
       total -= sizes.get(victim.url) ?? 0;
+      sizes.delete(victim.url);
     }
   } catch {
     /* Optional storage. */
@@ -446,10 +455,15 @@ async function networkFirst(request, cacheName) {
     if (response.ok && response.status === 200) {
       try {
         const cache = await caches.open(cacheName);
+        const copy = response.clone();
+        const bytes = (await copy.arrayBuffer()).byteLength;
         await cache.put(request, response.clone());
+        const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
+        sizes.set(request.url, bytes);
+        shellSizeMetadata.set(cacheName, sizes);
         // Application assets are bounded: never retain every historically
         // visited chunk indefinitely.
-        await trimShellCache(cache);
+        await trimShellCache(cache, cacheName);
       } catch {
         /* Optional storage. */
       }

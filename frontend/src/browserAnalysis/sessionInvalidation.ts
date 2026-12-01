@@ -188,13 +188,16 @@ export async function resolveStartupFailure(
 }
 
 /** Startup authentication rejection invalidates the cached offline identity. */
-export function handleAuthenticationFailure(error: unknown): void {
+export async function handleAuthenticationFailure(error: unknown): Promise<void> {
   if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) return;
   try {
     const cached = globalThis.localStorage?.getItem('hnefatafl-account-cache');
-    if (cached) void invalidateOfflineSession(cached);
+    // Complete the epoch advance and storage deletion before startup can show
+    // the login form. Failures remain conservative: nothing is renewed here.
+    if (cached) await invalidateOfflineSession(cached);
   } catch {
-    // Optional account cache.
+    // Inaccessible storage cannot manufacture authorization; ordinary login
+    // remains available and any surviving grant still needs online validation.
   }
 }
 
