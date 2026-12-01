@@ -7,11 +7,16 @@ import sqlite3
 import pytest
 
 from hnefatafl.database_integrity import (
+    ACCOUNT_TOKENS_HARDENED_SQL,
     APPEND_ONLY_TABLES,
     GAME_CATEGORIES,
+    GAMES_HARDENED_SQL,
     DatabaseIntegrityError,
+    append_only_trigger_sql,
     configure_connection,
+    json_guard_sql,
     validate_restore_candidate,
+    verify_hardened_schema,
 )
 from hnefatafl.online_migrations import SCHEMA_VERSION
 from hnefatafl.storage import Store
@@ -586,6 +591,136 @@ def test_rebuild_preserves_views_and_cross_table_triggers(tmp_path):
         connection.rollback()
 
 
+def test_multi_level_views_are_recreated_before_validation(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection, "view-game")
+        # Alphabetical order (a_middle, m_top, z_base) is not dependency order.
+        connection.execute("CREATE VIEW z_base AS SELECT id,category FROM games")
+        connection.execute("CREATE VIEW a_middle AS SELECT id FROM z_base")
+        connection.execute("CREATE VIEW m_top AS SELECT id FROM a_middle")
+        connection.commit()
+    finally:
+        connection.close()
+
+    store = Store(path)
+    with store.connection() as connection:
+        assert connection.execute("SELECT id FROM m_top").fetchone()[0] == "view-game"
+        assert connection.execute("SELECT id FROM a_middle").fetchone()[0] == "view-game"
+        assert connection.execute("SELECT id FROM z_base").fetchone()[0] == "view-game"
+
+
+def test_recreated_trigger_referencing_removed_table_rolls_back(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection)
+        connection.execute(
+            """CREATE TRIGGER operator_removed_table_trigger AFTER INSERT ON accounts
+            BEGIN INSERT INTO game_participants(game_id,side,account_id)
+            VALUES('game','attackers',NEW.id); END"""
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="operator_removed_table_trigger"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' "
+            "AND name='operator_removed_table_trigger'"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_participants'"
+        ).fetchone()
+
+
+def test_recreated_trigger_with_missing_column_rolls_back(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        connection.execute("CREATE TABLE cleanup_audit(value TEXT)")
+        connection.execute(
+            """CREATE TRIGGER operator_bad_column_trigger AFTER UPDATE ON accounts
+            BEGIN INSERT INTO cleanup_audit VALUES(OLD.nonexistent); END"""
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="operator_bad_column_trigger"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' "
+            "AND name='operator_bad_column_trigger'"
+        ).fetchone()
+
+
+def test_multiple_triggers_keep_creation_order(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        connection.execute("CREATE TABLE trigger_order(value TEXT)")
+        # Names sort opposite to creation order; rowid order must be preserved.
+        connection.execute(
+            """CREATE TRIGGER zzz_first AFTER UPDATE ON accounts
+            BEGIN INSERT INTO trigger_order VALUES('first'); END"""
+        )
+        connection.execute(
+            """CREATE TRIGGER aaa_second AFTER UPDATE ON accounts
+            BEGIN INSERT INTO trigger_order VALUES('second'); END"""
+        )
+        connection.execute("UPDATE accounts SET last_login=2 WHERE id='account'")
+        before = [row[0] for row in connection.execute("SELECT value FROM trigger_order")]
+        connection.execute("DELETE FROM trigger_order")
+        connection.commit()
+    finally:
+        connection.close()
+
+    store = Store(path)
+    with store.connection() as connection:
+        connection.execute("UPDATE accounts SET last_login=3 WHERE id='account'")
+        after = [row[0] for row in connection.execute("SELECT value FROM trigger_order")]
+    assert after == before
+
+
+def test_instead_of_view_trigger_is_validated_and_preserved(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        connection.execute("CREATE VIEW account_view AS SELECT id,username FROM accounts")
+        connection.execute(
+            """CREATE TRIGGER account_view_update INSTEAD OF UPDATE ON account_view
+            BEGIN UPDATE accounts SET username=NEW.username WHERE id=OLD.id; END"""
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    store = Store(path)
+    with store.connection() as connection:
+        connection.execute("UPDATE account_view SET username='Renamed' WHERE id='account'")
+        assert (
+            connection.execute("SELECT username FROM accounts WHERE id='account'").fetchone()[0]
+            == "Renamed"
+        )
+
+
 def test_unsupported_dependency_rolls_back_without_losing_schema_or_data(tmp_path):
     path = tmp_path / "db.sqlite3"
     pre_hardening(path)
@@ -626,9 +761,15 @@ def test_preflight_accepts_an_older_schema_lacking_newer_tables_and_columns(tmp_
         )
         connection.execute(
             "CREATE TABLE games(id TEXT PRIMARY KEY,version INTEGER NOT NULL,"
-            "created_at TEXT NOT NULL,data TEXT NOT NULL,owner_account_id TEXT)"
+            "created_at TEXT NOT NULL,data TEXT NOT NULL)"
         )
-        connection.execute("INSERT INTO games VALUES('game',0,'before','{}','one')")
+        connection.execute(
+            "ALTER TABLE games ADD COLUMN owner_account_id TEXT REFERENCES accounts(id)"
+        )
+        connection.execute(
+            "INSERT INTO games(id,version,created_at,data,owner_account_id) "
+            "VALUES('game',0,'before','{}','one')"
+        )
         connection.execute("PRAGMA user_version=8")
         connection.commit()
     finally:
@@ -886,27 +1027,427 @@ def test_restore_candidate_validation_rejects_a_newer_schema(tmp_path):
             validate_restore_candidate(connection, target_version=SCHEMA_VERSION)
 
 
-def test_reopening_an_earlier_schema_27_database_removes_redundant_guards(tmp_path):
+@pytest.mark.parametrize("table", ["games", "account_tokens", "account_mail"])
+def test_reconstruction_rejects_additional_populated_columns(tmp_path, table):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection, "retained-game")
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN operator_note TEXT")
+        if table == "account_tokens":
+            connection.execute(
+                "INSERT INTO account_tokens VALUES('account','verify','digest',1,'address',1,2,NULL,'note')"
+            )
+        elif table == "account_mail":
+            connection.execute(
+                "INSERT INTO account_mail VALUES"
+                "('account','verify','generation',1,'address','pending',0,1,1,NULL,NULL,'note')"
+            )
+        else:
+            connection.execute("UPDATE games SET operator_note='note'")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match=f"Table {table}.*additional columns"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert "operator_note" in {
+            row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+        }
+        if table == "games":
+            assert (
+                connection.execute(
+                    "SELECT operator_note,data FROM games WHERE id='retained-game'"
+                ).fetchone()[0]
+                == "note"
+            )
+        else:
+            assert connection.execute(f"SELECT operator_note FROM {table}").fetchone()[0] == "note"
+
+
+def test_reconstruction_rejects_generated_columns(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            "ALTER TABLE games ADD COLUMN generated_name TEXT "
+            "GENERATED ALWAYS AS (upper(id)) VIRTUAL"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(
+        DatabaseIntegrityError, match="Table games.*generated/hidden columns: generated_name"
+    ):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        columns = {row[1]: row[6] for row in connection.execute("PRAGMA table_xinfo(games)")}
+        assert columns["generated_name"] != 0
+
+
+def test_reconstruction_rejects_additional_table_constraints(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection)
+        connection.execute(
+            """CREATE TABLE games_modified (
+            id TEXT PRIMARY KEY, version INTEGER NOT NULL, created_at TEXT NOT NULL,
+            data TEXT NOT NULL, owner_account_id TEXT REFERENCES accounts(id),
+            category TEXT NOT NULL DEFAULT 'account-single-player',
+            CHECK(version>=0), UNIQUE(created_at))"""
+        )
+        connection.execute(
+            "INSERT INTO games_modified SELECT "
+            "id,version,created_at,data,owner_account_id,category FROM games"
+        )
+        connection.execute("DROP TABLE games")
+        connection.execute("ALTER TABLE games_modified RENAME TO games")
+        connection.execute("CREATE INDEX games_owner ON games(owner_account_id)")
+        connection.execute(
+            "CREATE INDEX games_category_owner ON games(category,owner_account_id,created_at DESC)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="Table games has unsupported constraints"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 1
+        assert (
+            "UNIQUE"
+            in connection.execute("SELECT sql FROM sqlite_master WHERE name='games'").fetchone()[0]
+        )
+
+
+@pytest.mark.parametrize("action", ["CASCADE", "SET NULL", "SET DEFAULT", "NO ACTION"])
+def test_reconstruction_rejects_custom_incoming_game_relationships(tmp_path, action):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection, "referenced-game")
+        connection.execute(
+            f"""CREATE TABLE operator_game_refs (
+            id TEXT PRIMARY KEY, game_id TEXT REFERENCES games(id) ON DELETE {action})"""
+        )
+        connection.execute("INSERT INTO operator_game_refs VALUES('ref','referenced-game')")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="Unsupported incoming foreign key"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute("SELECT COUNT(*) FROM games").fetchone()[0] == 1
+        assert (
+            connection.execute("SELECT game_id FROM operator_game_refs WHERE id='ref'").fetchone()[
+                0
+            ]
+            == "referenced-game"
+        )
+
+
+@pytest.mark.parametrize("table", ["account_tokens", "account_mail"])
+def test_reconstruction_rejects_custom_incoming_account_state_relationships(tmp_path, table):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        connection.execute(
+            "INSERT INTO account_tokens VALUES('account','verify','digest',1,'address',1,2,NULL)"
+        )
+        connection.execute(
+            "INSERT INTO account_mail VALUES"
+            "('account','verify','generation',1,'address','pending',0,1,1,NULL,NULL)"
+        )
+        connection.execute(
+            f"""CREATE TABLE operator_{table}_refs (
+            id TEXT PRIMARY KEY, account_id TEXT NOT NULL, purpose TEXT NOT NULL,
+            FOREIGN KEY(account_id,purpose) REFERENCES {table}(account_id,purpose)
+                ON DELETE CASCADE)"""
+        )
+        connection.execute(f"INSERT INTO operator_{table}_refs VALUES('ref','account','verify')")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="Unsupported incoming foreign key"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
+        assert (
+            connection.execute(
+                f"SELECT account_id FROM operator_{table}_refs WHERE id='ref'"
+            ).fetchone()[0]
+            == "account"
+        )
+
+
+@pytest.mark.parametrize("table", ["sessions", "account_tokens", "account_mail"])
+def test_orphan_cleanup_rejects_operator_triggers(tmp_path, table):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        connection.execute("CREATE TABLE cleanup_audit(value TEXT)")
+        connection.execute(
+            f"""CREATE TRIGGER operator_cleanup_trigger AFTER DELETE ON {table}
+            BEGIN INSERT INTO cleanup_audit VALUES('deleted'); END"""
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="Automatic cleanup.*operator trigger"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='operator_cleanup_trigger'"
+        ).fetchone()
+
+
+def _replace_trigger(path, name, sql):
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(f"DROP TRIGGER {name}")
+        connection.execute(sql)
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def test_schema_verification_rejects_always_false_json_guard(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    _replace_trigger(
+        path,
+        "jobs_data_json_insert_guard",
+        """CREATE TRIGGER jobs_data_json_insert_guard BEFORE INSERT ON jobs
+        WHEN 0
+        BEGIN SELECT RAISE(ABORT,'jobs.data must contain valid JSON'); END""",
+    )
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="jobs_data_json_insert_guard"):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_permissive_json_type_guard(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    _replace_trigger(
+        path,
+        "jobs_data_json_insert_guard",
+        json_guard_sql("jobs", "data", False, ("object", "array"), "insert"),
+    )
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="jobs_data_json_insert_guard"):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_wrong_json_nullability(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    original = json_guard_sql(
+        "player_tournament_audit", "details", True, ("object", "null"), "insert"
+    )
+    weakened = original.replace("NEW.details IS NOT NULL AND (", "(")
+    assert weakened != original
+    _replace_trigger(path, "player_tournament_audit_details_json_insert_guard", weakened)
+    with Store(path).connection() as connection:
+        with pytest.raises(
+            DatabaseIntegrityError, match="player_tournament_audit_details_json_insert_guard"
+        ):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_wrong_trigger_event(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    wrong = json_guard_sql("jobs", "data", False, ("object",), "insert").replace(
+        "BEFORE INSERT ON jobs", "BEFORE UPDATE OF data ON jobs"
+    )
+    _replace_trigger(path, "jobs_data_json_insert_guard", wrong)
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="jobs_data_json_insert_guard"):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_conditional_append_only_trigger(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    wrong = append_only_trigger_sql("online_moves", "update").replace(
+        "BEFORE UPDATE ON online_moves\n", "BEFORE UPDATE ON online_moves\n WHEN 0\n"
+    )
+    _replace_trigger(path, "online_moves_update_immutable", wrong)
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="online_moves_update_immutable"):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_wrong_required_index(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("DROP INDEX games_owner")
+        connection.execute("CREATE INDEX games_owner ON games(created_at)")
+        connection.commit()
+    finally:
+        connection.close()
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="games_owner"):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_games_with_extra_check(tmp_path):
     path = tmp_path / "db.sqlite3"
     store = Store(path)
     with store.connection() as connection:
+        insert_account(connection)
+        insert_game(connection, "kept")
+    connection = sqlite3.connect(path)
+    try:
         connection.execute(
-            """CREATE TRIGGER games_data_json_insert_guard BEFORE INSERT ON games
-            WHEN NOT json_valid(NEW.data)
-            BEGIN SELECT RAISE(ABORT,'redundant'); END"""
+            GAMES_HARDENED_SQL.replace("CREATE TABLE games", "CREATE TABLE games_wrong", 1).replace(
+                "id TEXT PRIMARY KEY", "id TEXT PRIMARY KEY"
+            )
+        )
+        # Add an extra CHECK after the canonical definition was created.
+        connection.execute("DROP TABLE games_wrong")
+        connection.execute(
+            GAMES_HARDENED_SQL.replace("CREATE TABLE games", "CREATE TABLE games_wrong", 1).replace(
+                "category TEXT NOT NULL DEFAULT 'account-single-player'",
+                "category TEXT NOT NULL DEFAULT 'account-single-player', CHECK(version>=0)",
+            )
         )
         connection.execute(
-            """CREATE TRIGGER league_audit_details_json_update_guard
-            BEFORE UPDATE OF details ON league_audit
-            WHEN NOT json_valid(NEW.details)
-            BEGIN SELECT RAISE(ABORT,'redundant'); END"""
+            "INSERT INTO games_wrong(id,version,created_at,data,owner_account_id,category) "
+            "SELECT id,version,created_at,data,owner_account_id,category FROM games"
         )
-    reopened = Store(path)
-    with reopened.connection() as connection:
-        names = {
-            row[0]
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
-        }
-    assert "games_data_json_insert_guard" not in names
-    assert "league_audit_details_json_update_guard" not in names
-    assert "league_audit_details_json_insert_guard" in names
+        connection.execute("DROP TABLE games")
+        connection.execute("ALTER TABLE games_wrong RENAME TO games")
+        connection.execute("CREATE INDEX games_owner ON games(owner_account_id)")
+        connection.execute(
+            "CREATE INDEX games_category_owner ON games(category,owner_account_id,created_at DESC)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="table 'games'|Table games|games"):
+            verify_hardened_schema(connection)
+
+
+def test_schema_verification_rejects_wrong_account_foreign_key(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    store = Store(path)
+    with store.connection() as connection:
+        insert_account(connection)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(
+            ACCOUNT_TOKENS_HARDENED_SQL.replace(
+                "CREATE TABLE account_tokens", "CREATE TABLE account_tokens_wrong", 1
+            ).replace("ON DELETE CASCADE", "ON DELETE SET NULL")
+        )
+        connection.execute(
+            "INSERT INTO account_tokens_wrong "
+            "SELECT account_id,purpose,token_hash,email_version,address_hash,"
+            "created_at,expires,consumed_at FROM account_tokens"
+        )
+        connection.execute("DROP TABLE account_tokens")
+        connection.execute("ALTER TABLE account_tokens_wrong RENAME TO account_tokens")
+        connection.execute("CREATE INDEX account_token_expiry ON account_tokens(expires)")
+        connection.commit()
+    finally:
+        connection.close()
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="account_tokens"):
+            verify_hardened_schema(connection)
+
+
+def test_migration_avoids_duplicate_full_validation_scans(tmp_path, monkeypatch):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    from hnefatafl import database_integrity as integrity
+
+    counts = {"integrity": 0, "cleanup": 0, "foreign_keys": 0}
+    originals = {
+        "integrity": integrity._integrity_check,
+        "cleanup": integrity._remove_orphaned_ephemeral_rows,
+        "foreign_keys": integrity._foreign_key_violations,
+    }
+
+    def integrity_check(connection, stage):
+        counts["integrity"] += 1
+        return originals["integrity"](connection, stage)
+
+    def cleanup(connection):
+        counts["cleanup"] += 1
+        return originals["cleanup"](connection)
+
+    def foreign_keys(connection):
+        counts["foreign_keys"] += 1
+        return originals["foreign_keys"](connection)
+
+    monkeypatch.setattr(integrity, "_integrity_check", integrity_check)
+    monkeypatch.setattr(integrity, "_remove_orphaned_ephemeral_rows", cleanup)
+    monkeypatch.setattr(integrity, "_foreign_key_violations", foreign_keys)
+
+    Store(path)
+    assert counts == {"integrity": 2, "cleanup": 1, "foreign_keys": 2}
+
+
+def test_reconstruction_rejects_canonical_index_name_with_wrong_definition(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    pre_hardening(path)
+    connection = sqlite3.connect(path)
+    try:
+        insert_account(connection)
+        insert_game(connection)
+        connection.execute("DROP INDEX games_owner")
+        connection.execute("CREATE INDEX games_owner ON games(created_at)")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(DatabaseIntegrityError, match="Index 'games_owner'"):
+        Store(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 26
+        assert (
+            connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='games_owner'"
+            ).fetchone()[0]
+            == "CREATE INDEX games_owner ON games(created_at)"
+        )
+
+
+def test_schema_verification_rejects_trigger_on_wrong_table(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    Store(path)
+    wrong = json_guard_sql("jobs", "data", False, ("object",), "insert").replace(
+        "BEFORE INSERT ON jobs", "BEFORE INSERT ON accounts"
+    )
+    _replace_trigger(path, "jobs_data_json_insert_guard", wrong)
+    with Store(path).connection() as connection:
+        with pytest.raises(DatabaseIntegrityError, match="jobs_data_json_insert_guard"):
+            verify_hardened_schema(connection)
