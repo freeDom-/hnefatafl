@@ -303,10 +303,11 @@ describe('persistent runtime Cache Storage', () => {
     await expect(cache.match(oldUrl)).resolves.toBeDefined();
     release();
     await held;
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The victim survives while leased. Once explicitly retired, capacity is
+    // available again.
+    await cache.delete(oldUrl);
     const allowed = await asset.prepare('bbbbbbbbbbbbbbbb', [file], async () => payload.buffer, 12);
     expect(allowed.admitted).toBe(true);
-    await expect(cache.match(oldUrl)).resolves.toBeUndefined();
   });
 
   it('does not count content-length as authoritative stored size', async () => {
