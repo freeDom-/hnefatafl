@@ -222,3 +222,226 @@ def test_restore_rejects_unusable_operator_trigger(deployment, tmp_path):
         assert connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='operator_bad_trigger'"
         ).fetchone()
+
+
+def _insert_online_game(
+    connection,
+    *,
+    reference="online_games",
+    action="CASCADE",
+    with_child=True,
+    with_child_table=True,
+):
+    connection.execute(
+        "INSERT OR IGNORE INTO accounts(id,username,email,password_hash,role,active,created_at) "
+        "VALUES('opponent','opponent','opponent@example.test','hash','USER',1,1)"
+    )
+    connection.execute(
+        """INSERT INTO online_matches(
+        id,creator_id,opponent_id,side_selection,mode,ruleset,ruleset_version,
+        time_per_move,created_at,activated_at,first_creator_side)
+        VALUES('operator-match','account','opponent','random','single','brandubh','1',
+        60,1,1,'attackers')"""
+    )
+    connection.execute(
+        """INSERT INTO online_games(
+        id,creation_request,match_id,leg,creator_id,creator_side,attackers_id,
+        ruleset,ruleset_version,time_per_move,status,version,created_at,updated_at,position)
+        VALUES('operator-game','operator-request','operator-match',1,'account','attackers',
+        'account','brandubh','1',60,'voided',0,1,1,'{}')"""
+    )
+    if with_child_table:
+        connection.execute(
+            f"""CREATE TABLE operator_online_ref (
+            id TEXT PRIMARY KEY, game_id TEXT REFERENCES {reference}(id) ON DELETE {action})"""
+        )
+        if with_child:
+            connection.execute("INSERT INTO operator_online_ref VALUES('ref','operator-game')")
+
+
+@pytest.mark.parametrize("reference", ["online_games", "ONLINE_GAMES", '"Online_Games"'])
+@pytest.mark.parametrize("action", ["CASCADE", "SET NULL", "SET DEFAULT"])
+def test_restore_rejects_custom_online_relationships(deployment, tmp_path, reference, action):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        _insert_online_game(raw, reference=reference, action=action)
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*incoming foreign key"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+    with sqlite3.connect(candidate) as connection:
+        assert (
+            connection.execute("SELECT game_id FROM operator_online_ref WHERE id='ref'").fetchone()[
+                0
+            ]
+            == "operator-game"
+        )
+        assert connection.execute(
+            "SELECT id,status FROM online_games WHERE id='operator-game'"
+        ).fetchone() == ("operator-game", "voided")
+    with deployment.store.connection() as connection:
+        assert not connection.execute(
+            "SELECT 1 FROM online_games WHERE id='operator-game'"
+        ).fetchone()
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["league_games(game_id)", "LEAGUE_GAMES(game_id)", "player_tournament_matches(id)"],
+)
+def test_restore_rejects_custom_league_and_tournament_relationships(
+    deployment, tmp_path, reference
+):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        parent, column = reference.rsplit("(", 1)
+        raw.execute(
+            f"""CREATE TABLE operator_authority_ref (
+            id TEXT PRIMARY KEY,
+            parent_id TEXT REFERENCES {parent}({column} ON DELETE CASCADE)"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*incoming foreign key"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+
+
+def test_restore_rejects_operator_triggers_on_replaced_online_tables(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        _insert_online_game(raw, with_child_table=False)
+        raw.execute("CREATE TABLE operator_audit(value TEXT)")
+        raw.execute(
+            """CREATE TRIGGER operator_online_delete AFTER DELETE ON ONLINE_GAMES
+            BEGIN INSERT INTO operator_audit VALUES('deleted'); END"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*operator trigger"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+    with sqlite3.connect(candidate) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+        assert (
+            connection.execute("SELECT id FROM online_games WHERE id='operator-game'").fetchone()[0]
+            == "operator-game"
+        )
+
+
+def test_snapshot_only_restore_rejects_operator_trigger_on_gate(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute("CREATE TABLE operator_audit(value TEXT)")
+        raw.execute(
+            """CREATE TRIGGER operator_gate_update AFTER UPDATE ON ONLINE_TIMEOUT_GATE
+            BEGIN INSERT INTO operator_audit VALUES('touched'); END"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*operator trigger"):
+        deployment._prepare_restore_database(tmp_path / "missing-live.sqlite3", candidate)
+    with sqlite3.connect(candidate) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+        assert tuple(
+            connection.execute(
+                "SELECT enabled,version FROM online_timeout_gate WHERE id=1"
+            ).fetchone()
+        ) == (1, 0)
+
+
+@pytest.mark.parametrize("reference", ["accounts", "ACCOUNTS", '"Accounts"'])
+def test_restore_rejects_case_variant_account_relationship(deployment, tmp_path, reference):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute(
+            f"""CREATE TABLE operator_account_ref (
+            id TEXT PRIMARY KEY, account_id TEXT REFERENCES {reference}(id) ON DELETE CASCADE)"""
+        )
+        raw.execute("INSERT INTO operator_account_ref VALUES('ref','account')")
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*incoming foreign key"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+
+
+def test_snapshot_only_restore_rejects_operator_trigger_on_gate_audit(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute("CREATE TABLE operator_audit(value TEXT)")
+        raw.execute(
+            """CREATE TRIGGER operator_gate_audit_after_insert
+            AFTER INSERT ON ONLINE_GATE_AUDIT
+            BEGIN INSERT INTO operator_audit VALUES('inserted'); END"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*operator trigger"):
+        deployment._prepare_restore_database(tmp_path / "missing-live.sqlite3", candidate)
+    with sqlite3.connect(candidate) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM online_gate_audit").fetchone()[0] == 1
+
+
+def test_restore_rejects_noncanonical_trigger_using_canonical_name(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        _insert_online_game(raw, with_child_table=False)
+        raw.execute("CREATE TABLE operator_audit(value TEXT)")
+        raw.execute("DROP TRIGGER online_configuration_immutable")
+        raw.execute(
+            """CREATE TRIGGER online_configuration_immutable
+            AFTER DELETE ON online_games
+            BEGIN INSERT INTO operator_audit VALUES('deleted'); END"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*not canonical"):
+        deployment._prepare_restore_database(deployment.store.path, candidate)
+    with sqlite3.connect(candidate) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+        assert (
+            connection.execute("SELECT id FROM online_games WHERE id='operator-game'").fetchone()[0]
+            == "operator-game"
+        )
+
+
+def test_snapshot_only_rejects_noncanonical_gate_audit_trigger(deployment, tmp_path):
+    candidate = candidate_copy(deployment, tmp_path / "candidate.sqlite3")
+    raw = sqlite3.connect(candidate)
+    try:
+        raw.execute("CREATE TABLE operator_audit(value TEXT)")
+        raw.execute("DROP TRIGGER online_gate_audit_delete_immutable")
+        raw.execute(
+            """CREATE TRIGGER online_gate_audit_delete_immutable
+            AFTER DELETE ON online_gate_audit
+            BEGIN INSERT INTO operator_audit VALUES('deleted'); END"""
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with pytest.raises(DeploymentError, match="Restore candidate rejected.*not canonical"):
+        deployment._prepare_restore_database(tmp_path / "missing-live.sqlite3", candidate)
+    with sqlite3.connect(candidate) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM online_gate_audit").fetchone()[0] == 1
