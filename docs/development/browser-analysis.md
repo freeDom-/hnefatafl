@@ -77,9 +77,14 @@ different runtime identities are never mixed. An interrupted transfer, cache
 admission or verification never publishes readiness. Online initialization reuses
 already verified entries instead of downloading them again; offline
 initialization reuses only them and reports a precise missing/corrupt-resource
-error instead of touching the network. A group verified online-only can later be
-promoted to persistent readiness when the compatible worker becomes available,
-without recreating the runtime or redownloading verified bytes.
+error instead of touching the network. Aggregate runtime-cache admission reserves
+only the bytes that are not already verified, evicts non-active identities under a
+shared lock and never evicts the active identity. A group verified online-only can
+later be promoted to persistent readiness only after every required resource is
+re-verified, the compatible worker acknowledges the full pin inventory, and the
+readiness write itself succeeds; missing resources are downloaded through the same
+verified delivery path. Failed writes do not advance in-memory readiness and can
+be retried.
 
 Jarl needs the classical Pyodide/search subset only; neural search additionally
 needs the verified ONNX artifact and ORT inference assets. Model bytes may remain

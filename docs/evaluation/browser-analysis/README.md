@@ -57,6 +57,11 @@ Files retain their original names and revisions; superseded runs are not deleted
   The Y01–Y07 correction record separates software tests from the production
   validation that the lost fixture prevented:
   [`browser-analysis-phase6-y01-y07-2026-12-01.json`](evidence/browser-analysis-phase6-y01-y07-2026-12-01.json).
+  The Z correction reconstructed the disposable fixture and reran the production
+  matrix on build `7c2271e9…`, including origin-unreachable entry, all three Jarl
+  rulesets, neural MCTS, startup denial and the outstanding receipt. The summary
+  and raw reports are indexed by
+  [`browser-analysis-phase6-z01-z06-2026-12-01.json`](evidence/browser-analysis-phase6-z01-z06-2026-12-01.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);
