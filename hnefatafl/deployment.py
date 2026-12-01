@@ -100,6 +100,7 @@ RESTORE_PHASES = {
 # standalone utility can perform schema-aware restore without importing a source
 # checkout. Order matters only for the coherent publication set.
 UPDATER_SUPPORT_MODULES = (
+    "database_integrity",
     "online_migrations",
     "league_migrations",
     "league_policy",
@@ -6060,8 +6061,11 @@ for name, validate in (
                 f"{describe_exception(error)}. The service was not stopped and no data "
                 "was replaced; refresh the deployment utility from a verified release."
             ) from error
-        if not callable(getattr(module, "retain_online_on_restore", None)) or not callable(
-            getattr(module, "pause_online_after_restore", None)
+        if (
+            not callable(getattr(module, "retain_online_on_restore", None))
+            or not callable(getattr(module, "pause_online_after_restore", None))
+            or not callable(getattr(module, "validate_restore_candidate", None))
+            or not callable(getattr(module, "configure_connection", None))
         ):
             raise DeploymentError(
                 "The installed restore support lacks the required schema-aware restore "
@@ -6856,8 +6860,16 @@ for name, validate in (
             for identifier, encoded in copy.execute(
                 "SELECT id,data FROM training_workers"
             ).fetchall():
-                worker = json.loads(encoded)
-                worker["revoked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                try:
+                    worker = json.loads(encoded)
+                    if not isinstance(worker, dict):
+                        raise ValueError
+                    worker["revoked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                except (TypeError, ValueError) as error:
+                    raise DeploymentError(
+                        "Restore candidate has malformed training-worker metadata; "
+                        "repair the snapshot before restoring"
+                    ) from error
                 copy.execute(
                     "UPDATE training_workers SET data=? WHERE id=?",
                     (json.dumps(worker), identifier),
@@ -6898,6 +6910,21 @@ for name, validate in (
                         os.close(pinned)
             yield private
 
+    @staticmethod
+    def _configure_restore_candidate(connection: sqlite3.Connection, support) -> None:
+        """Enable enforcement for the private restore candidate before writes."""
+        try:
+            support.configure_connection(connection, wait_ms=15_000)
+        except (RuntimeError, sqlite3.Error) as error:
+            raise DeploymentError(str(error)) from error
+
+    @staticmethod
+    def _validate_restore_connection(connection: sqlite3.Connection, support) -> None:
+        try:
+            support.validate_restore_candidate(connection, target_version=support.SCHEMA_VERSION)
+        except (ValueError, sqlite3.Error) as error:
+            raise DeploymentError(f"Restore candidate rejected: {error}") from error
+
     def _prepare_restore_database(self, live_db: Path, copy_db: Path) -> None:
         support = self._load_online_support()
         # Restoring game/training data must not resurrect logged-out sessions or
@@ -6915,39 +6942,76 @@ for name, validate in (
                 # One live read snapshot for security and authoritative online
                 # state. The deployment gate/service stop excludes writers.
                 live.execute("BEGIN")
-                for table in ("accounts", "auth_meta", "account_limits"):
-                    live_columns = [row[1] for row in live.execute(f"PRAGMA table_info({table})")]
-                    copy_columns = [row[1] for row in copy.execute(f"PRAGMA table_info({table})")]
-                    if copy_columns and live_columns != copy_columns:
-                        raise DeploymentError(
-                            "Account schema changed; manual recovery is required before restoring security state"
-                        )
-                    if copy_columns:
-                        rows = live.execute(f"SELECT * FROM {table}").fetchall()
-                        copy.execute(f"DELETE FROM {table}")
-                        copy.executemany(
-                            f"INSERT INTO {table} VALUES({','.join('?' for _ in copy_columns)})",
-                            rows,
-                        )
-                self.revoke_restore_capabilities(copy)
+                self._configure_restore_candidate(copy, support)
+                copy.execute("BEGIN IMMEDIATE")
+                # Replacing account rows can temporarily violate references from
+                # retained snapshot tables. Deferred enforcement permits the
+                # reviewed child/capability ordering; the final candidate is
+                # checked before commit.
+                copy.execute("PRAGMA defer_foreign_keys=ON")
                 try:
-                    support.retain_online_on_restore(live, copy)
-                except ValueError as error:
-                    raise DeploymentError(str(error)) from error
-                copy.commit()
+                    # Remove saved sessions/tokens/mail before replacing accounts.
+                    # They are capabilities, never restored user data. Cascading
+                    # token/mail keys must not run after account replacement.
+                    self.revoke_restore_capabilities(copy)
+                    for table in ("accounts", "auth_meta", "account_limits"):
+                        live_columns = [
+                            row[1] for row in live.execute(f"PRAGMA table_info({table})")
+                        ]
+                        copy_columns = [
+                            row[1] for row in copy.execute(f"PRAGMA table_info({table})")
+                        ]
+                        if copy_columns and live_columns != copy_columns:
+                            raise DeploymentError(
+                                "Account schema changed; manual recovery is required before restoring security state"
+                            )
+                        if copy_columns:
+                            rows = live.execute(f"SELECT * FROM {table}").fetchall()
+                            copy.execute(f"DELETE FROM {table}")
+                            copy.executemany(
+                                f"INSERT INTO {table} VALUES({','.join('?' for _ in copy_columns)})",
+                                rows,
+                            )
+                    try:
+                        support.retain_online_on_restore(live, copy)
+                    except ValueError as error:
+                        raise DeploymentError(str(error)) from error
+                    self._validate_restore_connection(copy, support)
+                    copy.commit()
+                except sqlite3.Error as error:
+                    copy.rollback()
+                    raise DeploymentError(
+                        f"Restore candidate preparation failed: {error}"
+                    ) from error
+                except BaseException:
+                    copy.rollback()
+                    raise
         elif copy_db.exists():
             # Disaster recovery without a live DB cannot recover post-snapshot
             # progress. It must still revoke saved capabilities and pause clocks.
             with closing(sqlite3.connect(copy_db)) as copy:
-                self.revoke_restore_capabilities(copy)
+                self._configure_restore_candidate(copy, support)
+                copy.execute("BEGIN IMMEDIATE")
+                copy.execute("PRAGMA defer_foreign_keys=ON")
                 try:
-                    support.pause_online_after_restore(
-                        copy,
-                        "Snapshot-only recovery; timeout finalization paused for operator reconciliation.",
-                    )
-                except ValueError as error:
-                    raise DeploymentError(str(error)) from error
-                copy.commit()
+                    self.revoke_restore_capabilities(copy)
+                    try:
+                        support.pause_online_after_restore(
+                            copy,
+                            "Snapshot-only recovery; timeout finalization paused for operator reconciliation.",
+                        )
+                    except ValueError as error:
+                        raise DeploymentError(str(error)) from error
+                    self._validate_restore_connection(copy, support)
+                    copy.commit()
+                except sqlite3.Error as error:
+                    copy.rollback()
+                    raise DeploymentError(
+                        f"Restore candidate preparation failed: {error}"
+                    ) from error
+                except BaseException:
+                    copy.rollback()
+                    raise
 
     def _validate_restore_topology(self) -> None:
         if self.fs.is_mount(self.data) or self.fs.nested_mounts(self.data):

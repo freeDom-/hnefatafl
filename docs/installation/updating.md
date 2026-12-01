@@ -570,6 +570,16 @@ If the affected rows cannot be reconciled, export the evidence and
 [restore](#cross-schema-automatic-recovery-is-fail-closed) the verified
 pre-upgrade snapshot with the previous release.
 
+### Restore candidate validation
+
+Automatic restore prepares the candidate with verified foreign-key enforcement and
+runs integrity, foreign-key, JSON, category and schema-guard checks before the
+candidate is committed or published. Account and online/league authority is retained
+in the reviewed order; checks are deferred only across the account-row replacement.
+A rejected candidate is rolled back and the live database, verified snapshot,
+deployment gate and recovery journal remain in place. Startup then repeats the
+normal migration preflight for the restored schema.
+
 ### Cross-schema automatic recovery is fail-closed
 
 See [deployment internals](../development/deployment.md#retention-snapshots-and-schema-authority) for snapshot/schema guarantees.
