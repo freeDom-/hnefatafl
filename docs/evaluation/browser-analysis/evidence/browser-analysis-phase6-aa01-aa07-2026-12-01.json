@@ -2,8 +2,8 @@
   "schema": 1,
   "date": "2026-12-01",
   "scope": "Phase 6 AA01-AA07 resource and lifecycle corrections",
-  "source_revision": "730d6bd5dc35ec5921cc6715661b0f1fe61feb31",
-  "build_fingerprint": "f63a7163e74b20909df20fb5d3efb3fe3d8240bfab2df3e8a1b978cf7f49cfa0",
+  "source_revision": "1c09061a4e4ebbb73178c9f08383ea710b3ecbfb",
+  "build_fingerprint": "ff93319fa9c83ce0a6ad69399c1750a78c518c6175c003ee634842ca582cce9c",
   "build": {
     "javascript_raw": 599998,
     "javascript_gzip": 191097,
@@ -66,9 +66,9 @@
     "bundle": "passes at 599,998 raw bytes",
     "ci": "pending final head",
     "provenance": {
-      "revision": "730d6bd5dc35ec5921cc6715661b0f1fe61feb31",
+      "revision": "1c09061a4e4ebbb73178c9f08383ea710b3ecbfb",
       "dirty": false,
-      "fingerprint": "f63a7163e74b20909df20fb5d3efb3fe3d8240bfab2df3e8a1b978cf7f49cfa0"
+      "fingerprint": "ff93319fa9c83ce0a6ad69399c1750a78c518c6175c003ee634842ca582cce9c"
     }
   },
   "not_completed": [
