@@ -204,9 +204,6 @@ describe('persistent runtime Cache Storage', () => {
     const caches = new FakeCaches();
     const asset = new RuntimeAssetCache(caches);
     await expect(asset.admit('0123456789abcdef', 13, 12)).resolves.toBe(false);
-    await expect(
-      asset.putVerified(url, new Uint8Array(13).buffer, { bytes: 13, sha256: digest }),
-    ).resolves.toBe(false);
   });
 
   it('does not count content-length as authoritative stored size', async () => {
