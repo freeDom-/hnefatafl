@@ -27,6 +27,7 @@ export const CONTEXT_PERSIST_LIMIT = 64;
 export const CONTEXT_PERSIST_BYTES = 8 * 1024 * 1024;
 export const GRANT_PERSIST_LIMIT = 64;
 export const GRANT_PERSIST_BYTES = 256 * 1024;
+export const RECOVERY_INVENTORY_LIMIT = 256;
 export const MODEL_CATALOG_PERSIST_LIMIT = 4;
 export const GRANT_KEY_PERSIST_LIMIT = 4;
 
@@ -441,6 +442,7 @@ export class AnalysisPersistence {
     buildId = '',
   ): Promise<boolean> {
     if (!complete) return false;
+    if (urls && urls.length > RECOVERY_INVENTORY_LIMIT) return false;
     return this.put(METADATA, {
       key: this.readinessKey(runtimeId, group, buildId),
       runtimeId,
@@ -448,7 +450,7 @@ export class AnalysisPersistence {
       group,
       complete: true,
       files,
-      urls: urls?.slice(0, 256),
+      urls,
       verifiedAt: this.clock(),
     } satisfies ReadinessRecord);
   }

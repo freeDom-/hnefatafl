@@ -182,7 +182,7 @@ export class RuntimeAssetCache {
         const match = /\/browser-analysis\/runtime\/([0-9a-f]{16})\//.exec(request.url);
         if (!match) continue;
         const response = await cache.match(request.url);
-        const bytes = Number(response?.headers.get('content-length') ?? 0);
+        const bytes = response ? (await response.arrayBuffer()).byteLength : 0;
         const entry = identities.get(match[1]) ?? { urls: [], bytes: 0 };
         entry.urls.push(request.url);
         entry.bytes += bytes;
@@ -229,7 +229,7 @@ export class RuntimeAssetCache {
         const response = await cache.match(request.url);
         entries.push({
           url: request.url,
-          bytes: Number(response?.headers.get('content-length') ?? 0),
+          bytes: response ? (await response.arrayBuffer()).byteLength : 0,
         });
       }
       return entries;

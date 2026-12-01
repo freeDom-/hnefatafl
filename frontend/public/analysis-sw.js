@@ -275,19 +275,38 @@ self.addEventListener('message', (event) => {
     );
   }
   if (data.type === 'SET_MANDATORY' && data.build === BUILD) {
+    const port = event.ports && event.ports[0];
     event.waitUntil(
       (async () => {
+        let ok = false;
         try {
-          const cache = await caches.open(SHELL_CACHE);
-          const urls = (Array.isArray(data.urls) ? data.urls : [])
-            .filter(
-              (url) => typeof url === 'string' && url.startsWith('/assets/') && !url.includes('..'),
+          const requested = Array.isArray(data.urls) ? data.urls : [];
+          if (
+            requested.length < 1 ||
+            requested.length > 256 ||
+            requested.some(
+              (url) => typeof url !== 'string' || !url.startsWith('/assets/') || url.includes('..'),
             )
-            .slice(0, 512);
-          await writeJson(cache, MANDATORY, { schema: 1, urls, savedAt: Date.now() });
+          ) {
+            throw new Error('Mandatory inventory is empty, oversized or invalid');
+          }
+          const cache = await caches.open(SHELL_CACHE);
+          await writeJson(cache, MANDATORY, {
+            schema: 1,
+            build: BUILD,
+            urls: requested,
+            savedAt: Date.now(),
+          });
+          const saved = await readJson(cache, MANDATORY);
+          ok =
+            saved?.build === BUILD &&
+            Array.isArray(saved.urls) &&
+            saved.urls.length === requested.length &&
+            requested.every((url) => saved.urls.includes(url));
         } catch {
-          /* Optional protection record. */
+          ok = false;
         }
+        if (port) port.postMessage({ type: 'SET_MANDATORY_ACK', requestId: data.requestId, ok });
       })(),
     );
   }
@@ -367,7 +386,7 @@ async function runtimeResponse(request) {
   }
   const response = await fetch(request);
   if (!response.ok) return response;
-  const bytes = await response.clone().arrayBuffer();
+  const bytes = await response.arrayBuffer();
   if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) {
     throw new Error('Runtime network response does not match its trusted manifest pin');
   }
@@ -402,7 +421,9 @@ async function trimShellCache(cache) {
     let total = 0;
     for (const request of requests) {
       const response = await cache.match(request.url);
-      const bytes = Number(response?.headers.get('content-length') ?? 0);
+      // Cache Storage retains decoded bodies; Content-Length may be absent or
+      // describe the transport encoding. Count the actual stored bytes.
+      const bytes = response ? (await response.arrayBuffer()).byteLength : 0;
       sizes.set(request.url, bytes);
       total += bytes;
     }

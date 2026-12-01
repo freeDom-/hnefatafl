@@ -419,6 +419,7 @@ export class BrowserAnalysisRuntime {
   private runtimeCache: RuntimeAssetCache;
   private offlineRuntime = false;
   private verifiedGroups = new Set<string>();
+  private offlineReadyGroups = new Set<string>();
 
   private modelAuthKey(model: ModelManifest): string {
     return `${model.publicationId}:${model.onnxSha256}`;
@@ -742,6 +743,7 @@ export class BrowserAnalysisRuntime {
       // identity may be reused or allowed to publish results.
       this.disposeRuntime('Runtime identity changed');
       this.verifiedGroups.clear();
+      this.offlineReadyGroups.clear();
       this.manifest = next;
       this.runtimeId = next.runtimeId;
       this.setState('idle', {
@@ -1023,7 +1025,41 @@ export class BrowserAnalysisRuntime {
     const manifest = this.manifest;
     if (!manifest) throw new BrowserAnalysisError('runtime-missing', 'Runtime manifest is missing');
     const groupKey = `${manifest.runtimeId}:${group}`;
-    if (this.verifiedGroups.has(groupKey)) return;
+    if (this.verifiedGroups.has(groupKey)) {
+      // A group first verified while the compatible worker was unavailable can
+      // be promoted once that worker controls the page, without redownloading
+      // already verified resources or recreating the runtime.
+      if (!this.offlineRuntime && !this.offlineReadyGroups.has(groupKey)) {
+        const publication = await pinRuntimeAssets(
+          manifest.runtimeId,
+          manifest.files.map((file) => ({
+            path: file.path,
+            sha256: file.sha256,
+            bytes: file.bytes,
+          })),
+        );
+        this.assertOwned(op, 'Runtime pin promotion was superseded');
+        const files = manifest.files.filter((file) =>
+          group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+        );
+        if (
+          publication === 'published' &&
+          typeof this.persistence.saveRuntimeReadiness === 'function'
+        ) {
+          await this.persistence.saveRuntimeReadiness(
+            manifest.runtimeId,
+            group,
+            files.length,
+            true,
+            undefined,
+            ANALYSIS_BUILD_ID,
+          );
+          this.assertOwned(op, 'Runtime readiness promotion was superseded');
+          this.offlineReadyGroups.add(groupKey);
+        }
+      }
+      return;
+    }
     if (
       this.offlineRuntime &&
       typeof this.persistence.loadRuntimeReadiness === 'function' &&
@@ -1110,6 +1146,7 @@ export class BrowserAnalysisRuntime {
       this.assertOwned(op, 'Runtime readiness publication was superseded');
     }
     this.verifiedGroups.add(groupKey);
+    this.offlineReadyGroups.add(groupKey);
   }
 
   private async loadRuntimeModule(op: Operation, name: string): Promise<AnyRecord> {

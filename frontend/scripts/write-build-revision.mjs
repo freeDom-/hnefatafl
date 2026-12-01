@@ -45,7 +45,7 @@ const visit = (key) => {
 for (const root of roots) visit(root);
 const buildId = manifest['index.html']?.file?.split('/').pop() ?? null;
 if (!buildId) throw new Error('The production index entry is missing from the manifest');
-if (urls.size < 3 || urls.size > 512)
+if (urls.size < 3 || urls.size > 256)
   throw new Error('Recovery dependency inventory is out of bounds');
 const inventory = {
   schema: 1,

@@ -51,9 +51,12 @@ Files retain their original names and revisions; superseded runs are not deleted
   restart-safe fallback retirement metadata are implemented and covered by software
   tests. The W01–W06 production probes pass on build `8c2a30dc…`: see
   [`browser-analysis-phase6-w01-w06-2026-12-01.json`](evidence/browser-analysis-phase6-w01-w06-2026-12-01.json).
-  The X01–X05 correction evidence records the final-build Brandubh cold/restart and
+  The X01–X05 correction evidence records the X-build Brandubh cold/restart and
   receipt passes and the still-failing origin-unreachable entry:
   [`browser-analysis-phase6-x01-x05-2026-12-01.json`](evidence/browser-analysis-phase6-x01-x05-2026-12-01.json).
+  The Y01–Y07 correction record separates software tests from the production
+  validation that the lost fixture prevented:
+  [`browser-analysis-phase6-y01-y07-2026-12-01.json`](evidence/browser-analysis-phase6-y01-y07-2026-12-01.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

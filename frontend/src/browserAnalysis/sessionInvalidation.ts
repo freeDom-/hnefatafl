@@ -160,31 +160,30 @@ function installIngestion(): void {
 }
 
 /** A genuine transport failure may enter the narrow recovery surface once. */
-/** Classify one startup failure and only apply recovery to a current session. */
-export async function handleStartupFailure(
+/** Resolve one startup failure without applying state from an obsolete session. */
+export async function resolveStartupFailure(
   error: unknown,
   timedOut: boolean,
   isCurrent: () => boolean,
-  applyRecovery: (session: import('./recovery').RecoverySession) => void,
-): Promise<void> {
+): Promise<import('./recovery').RecoverySession | null> {
   if (error instanceof ApiError) {
     if (error.status === 401 || error.status === 403) {
-      handleAuthenticationFailure(error);
-      return;
+      await handleAuthenticationFailure(error);
+      return null;
     }
-    if (error.status !== 0) return;
+    if (error.status !== 0) return null;
   }
   const transport =
     error instanceof ApiError ||
     error instanceof TypeError ||
     (error instanceof DOMException && error.name === 'AbortError' && timedOut);
-  if (!transport || !isCurrent()) return;
+  if (!transport || !isCurrent()) return null;
   try {
     const module = await import('./recovery');
     const session = await module.loadOfflineRecovery({ online: false });
-    if (session && isCurrent()) applyRecovery(session);
+    return session && isCurrent() ? session : null;
   } catch {
-    // Ordinary login remains available.
+    return null;
   }
 }
 

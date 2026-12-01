@@ -255,7 +255,7 @@ export async function pinRuntimeAssets(
   } catch {
     ownedController = false;
   }
-  if (!ownedController) return 'failed';
+  if (!ownedController) return navigator.onLine !== false ? 'online-only' : 'failed';
   let controllerBuild: string | null = null;
   try {
     controllerBuild = new URL(controller.scriptURL, location.href).searchParams.get('build');
@@ -334,24 +334,31 @@ export async function applyAnalysisServiceWorkerUpdate(): Promise<boolean> {
   }
 }
 
-/** Record mandatory recovery assets so optional shell eviction preserves them. */
-export function setMandatoryRecoveryAssets(buildId: string, urls: string[]): boolean {
-  if (!available() || buildId !== BUILD_ID) return false;
+/** Publish mandatory recovery assets and wait for durable acknowledgment. */
+export function setMandatoryRecoveryAssets(buildId: string, urls: string[]): Promise<boolean> {
+  if (!available() || buildId !== BUILD_ID) return Promise.resolve(false);
   const controller = navigator.serviceWorker.controller;
-  if (!controller) return false;
+  if (!controller || urls.length < 1 || urls.length > 256) return Promise.resolve(false);
+  if (
+    urls.some((url) => typeof url !== 'string' || !url.startsWith('/assets/') || url.includes('..'))
+  ) {
+    return Promise.resolve(false);
+  }
   try {
-    controller.postMessage({
-      type: 'SET_MANDATORY',
-      build: BUILD_ID,
-      urls: urls
-        .filter(
-          (url) => typeof url === 'string' && url.startsWith('/assets/') && !url.includes('..'),
-        )
-        .slice(0, 512),
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => resolve(false), 5000);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(event.data?.type === 'SET_MANDATORY_ACK' && event.data?.ok === true);
+      };
+      controller.postMessage(
+        { type: 'SET_MANDATORY', build: BUILD_ID, urls, requestId: crypto.randomUUID() },
+        [channel.port2],
+      );
     });
-    return true;
   } catch {
-    return false;
+    return Promise.resolve(false);
   }
 }
 

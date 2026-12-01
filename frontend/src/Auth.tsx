@@ -181,16 +181,19 @@ export default function Auth({ children }: { children: ReactNode }) {
       .then((session) => {
         if (alive && expected === generation.current) accept(session, revision);
       })
-      .catch((error) => {
+      .catch(async (error) => {
         if (!alive || expected !== generation.current || signingOut.current) return;
-        void import('./browserAnalysis/sessionInvalidation').then((module) =>
-          module.handleStartupFailure(
-            error,
-            timedOut,
-            () => alive && expected === generation.current && !signingOut.current,
-            setRecovery,
-          ),
+        // Stay in the pending state until the one startup decision is complete;
+        // rendering the login form first exposes a transient wrong entry.
+        const module = await import('./browserAnalysis/sessionInvalidation');
+        const restored = await module.resolveStartupFailure(
+          error,
+          timedOut,
+          () => alive && expected === generation.current && !signingOut.current,
         );
+        if (restored && alive && expected === generation.current && !signingOut.current) {
+          setRecovery(restored);
+        }
       })
       .finally(() => {
         clearTimeout(deadline);

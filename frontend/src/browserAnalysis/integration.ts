@@ -1596,7 +1596,7 @@ async function loadRecoveryInventory(): Promise<RecoveryInventory | null> {
       raw.buildId !== ANALYSIS_BUILD_ID ||
       !Array.isArray(raw.urls) ||
       raw.urls.length < 3 ||
-      raw.urls.length > 512
+      raw.urls.length > 256
     ) {
       return null;
     }
@@ -1616,7 +1616,7 @@ async function loadRecoveryInventory(): Promise<RecoveryInventory | null> {
 }
 
 async function warmOfflineAssets(urls: string[]): Promise<boolean> {
-  if (!urls.length || urls.length > 512) return false;
+  if (!urls.length || urls.length > 256) return false;
   let ready = false;
   for (let attempt = 0; attempt < 8 && !ready; attempt += 1) {
     ready = await prepareAnalysisShell();
@@ -2093,8 +2093,11 @@ async function localAttempt(
         const inventory = await loadRecoveryInventory();
         let graphLoaded = inventory !== null;
         if (inventory) {
-          setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, inventory.urls);
-          graphLoaded = await warmOfflineAssets(inventory.urls);
+          const mandatoryPublished = await setMandatoryRecoveryAssets(
+            ANALYSIS_BUILD_ID,
+            inventory.urls,
+          );
+          graphLoaded = mandatoryPublished && (await warmOfflineAssets(inventory.urls));
           try {
             await import('./recovery');
             await import('../OfflineRecoveryEntry');
@@ -2332,7 +2335,12 @@ async function runLocalAnalysisUnreserved(
  */
 export async function runLocalAnalysis(input: LocalAnalysisInput): Promise<LocalAnalysisOutcome> {
   const key = `${input.accountId ?? ''}:${input.basePath}:${input.game.id}:${input.game.version}:${input.cursor}:${input.settings.revision}`;
-  const admission = await reserveLocalExecution(key, input.accountId);
+  const admission = await reserveLocalExecution(
+    key,
+    input.accountId,
+    input.signal,
+    input.policy.mode === 'browser_only',
+  );
   if (!admission.ok) {
     if (admission.reason === 'retirement') {
       throw failure(

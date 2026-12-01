@@ -90,9 +90,15 @@ async function withRetirementLock<T>(task: () => Promise<T> | T): Promise<T> {
   return task();
 }
 
-function persistedRecords(): RetirementRecord[] {
+type PersistedScan = {
+  records: RetirementRecord[];
+  available: boolean;
+  complete: boolean;
+};
+
+function scanPersistedRecords(): PersistedScan {
   const target = retirementStorage();
-  if (!target) return [];
+  if (!target) return { records: [], available: false, complete: false };
   const result: RetirementRecord[] = [];
   try {
     for (let index = 0; index < target.length; index += 1) {
@@ -104,9 +110,9 @@ function persistedRecords(): RetirementRecord[] {
       if (record) result.push(record);
     }
   } catch {
-    return result;
+    return { records: result, available: true, complete: false };
   }
-  return result;
+  return { records: result, available: true, complete: true };
 }
 
 function writeSettlement(key: string, receipt: string): void {
@@ -117,6 +123,7 @@ function writeSettlement(key: string, receipt: string): void {
       settledKey(key),
       JSON.stringify({ schema: STORAGE_SCHEMA, receipt, settledAt: Date.now() }),
     );
+    pruneSettlements();
   } catch {
     // The record deletion itself still conveys settlement to this tab.
   }
@@ -244,24 +251,10 @@ function deletePersisted(key: string, receipt: string): void {
   }
 }
 
-/** Restore bounded records written by an earlier browser process. */
-export function restorePersistedRetirements(): number {
+function pruneSettlements(): void {
   const target = retirementStorage();
-  if (!target) return 0;
-  let restored = 0;
+  if (!target) return;
   try {
-    for (let index = 0; index < target.length; index += 1) {
-      const name = target.key(index);
-      if (!name) continue;
-      const key = keyFromStorage(name);
-      if (key === null) continue;
-      const record = readPersisted(key);
-      if (!record) continue;
-      if (records.has(key)) continue;
-      records.set(key, record);
-      restored += 1;
-    }
-    // Bound settlement tombstones and remove only old, unambiguous evidence.
     const tombstones: Array<{ name: string; at: number }> = [];
     for (let index = 0; index < target.length; index += 1) {
       const name = target.key(index);
@@ -281,6 +274,29 @@ export function restorePersistedRetirements(): number {
     for (const entry of tombstones) {
       if (Date.now() - entry.at > 60 * 60_000) target.removeItem(entry.name);
     }
+  } catch {
+    // Bounded cleanup is best-effort; exact receipt ownership is unaffected.
+  }
+}
+
+/** Restore bounded records written by an earlier browser process. */
+export function restorePersistedRetirements(): number {
+  const target = retirementStorage();
+  if (!target) return 0;
+  let restored = 0;
+  try {
+    for (let index = 0; index < target.length; index += 1) {
+      const name = target.key(index);
+      if (!name) continue;
+      const key = keyFromStorage(name);
+      if (key === null) continue;
+      const record = readPersisted(key);
+      if (!record) continue;
+      if (records.has(key)) continue;
+      records.set(key, record);
+      restored += 1;
+    }
+    pruneSettlements();
   } catch {
     return restored;
   }
@@ -425,13 +441,20 @@ export async function reserveLocalExecution(
   key: string,
   _account: string | null,
   signal?: AbortSignal,
+  allowServerDisabled = false,
 ): Promise<LocalExecutionAdmission> {
   const state = readPersistedState(key);
   if (state.status === 'found') return { ok: false, reason: 'retirement', token: null };
   if (state.status !== 'missing') return { ok: false, reason: 'unavailable', token: null };
   if (signal?.aborted) return { ok: false, reason: 'unavailable', token: null };
   const locks = lockManager();
-  if (!locks) return { ok: false, reason: 'unavailable', token: null };
+  if (!locks) {
+    // Without cross-tab ownership, local work is only safe when deployment
+    // policy disables server computation entirely, so no fallback can overlap.
+    return allowServerDisabled
+      ? { ok: true, reason: null, token: `server-disabled:${key}` }
+      : { ok: false, reason: 'unavailable', token: null };
+  }
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -549,21 +572,28 @@ export async function addRetirement(
   options: { requireDurable?: boolean } = {},
 ): Promise<boolean> {
   return withRetirementLock(async () => {
-    const existing = records.get(key);
-    if (existing) return existing.receipt === record.receipt;
     // The position lock is held across the availability check and durable
     // reservation, so a local operation cannot start between them.
-    return withPositionOwnership(key, () => {
+    return withPositionOwnership(key, async () => {
       const state = readPersistedState(key);
-      if (state.status === 'found') return state.record.receipt === record.receipt;
+      if (state.status === 'found') {
+        if (state.record.receipt !== record.receipt) return false;
+        records.set(key, state.record);
+        return true;
+      }
       // Missing is the only safe proof of absence; inaccessible or invalid
       // durable state must fail closed.
       if (state.status !== 'missing') return false;
-      const shared = persistedRecords();
-      if (shared.length >= MAX_GLOBAL_RETIREMENTS) return false;
+      records.delete(key);
+      const shared = scanPersistedRecords();
+      if (!shared.available || !shared.complete) return false;
+      if (shared.records.length >= MAX_GLOBAL_RETIREMENTS) return false;
       let owned = 0;
-      for (const item of shared) if (item.account === record.account) owned += 1;
+      for (const item of shared.records) if (item.account === record.account) owned += 1;
       if (owned >= MAX_RETIREMENTS) return false;
+      // Yield between admission and the durable write without scheduling a
+      // timer, keeping the shared critical section bounded.
+      await Promise.resolve();
       if (options.requireDurable) {
         if (!persistRecord(key, record)) return false;
       } else {
@@ -596,7 +626,7 @@ export function retirementCount(): number {
 }
 
 export function __persistedRetirementCount(): number {
-  return persistedRecords().length;
+  return scanPersistedRecords().records.length;
 }
 
 /** Test-only/reset hook; production callers never clear potentially active work. */

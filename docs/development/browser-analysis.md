@@ -59,7 +59,14 @@ headers; a shell captured without a policy is not served offline. Registration a
 shell caches are bound to the application build; the worker accepts only its own
 matching controller, leaves updates waiting while older tabs may still use the
 previous build, bounds retained shell inventories and retires only its own
-registration.
+registration. The recovery inventory is limited to 256 entries at generation,
+transport, validation, persistence and worker admission; an oversized or
+incomplete inventory is rejected rather than truncated. Mandatory recovery
+resources are published only after a build-bound write/read-back acknowledgment.
+Eviction accounts for actual cached body bytes, not an absent or
+transport-encoded `Content-Length`. An unrelated controller leaves execution on
+the verified online-only path: it never establishes persistent offline readiness,
+and the analysis worker is never replaced or unregistered.
 
 ### Runtime preparation lifecycle
 
@@ -70,11 +77,33 @@ different runtime identities are never mixed. An interrupted transfer, cache
 admission or verification never publishes readiness. Online initialization reuses
 already verified entries instead of downloading them again; offline
 initialization reuses only them and reports a precise missing/corrupt-resource
-error instead of touching the network.
+error instead of touching the network. A group verified online-only can later be
+promoted to persistent readiness when the compatible worker becomes available,
+without recreating the runtime or redownloading verified bytes.
 
 Jarl needs the classical Pyodide/search subset only; neural search additionally
 needs the verified ONNX artifact and ORT inference assets. Model bytes may remain
 cached after authorization expires but never authorize use by themselves.
+
+### Startup entry decision
+
+Application startup is one bounded decision: authentication pending, genuine
+online success, explicit denial, transport unavailable, valid offline recovery,
+no eligible recovery, or reconnection. The login form is not rendered while the
+recovery decision is still in flight, so an origin failure cannot expose a
+transient ordinary-login entry. Only genuine network/status-0 or a bounded abort
+may attempt recovery; HTTP errors and malformed successful responses remain
+ordinary failures. Deferred recovery rechecks the session generation before
+applying state, and reconnection always returns to ordinary authentication.
+
+### Cross-tab execution compatibility
+
+Server-capable browser execution requires the per-position Web Lock and accessible
+retirement persistence. When Web Locks are unavailable, local analysis is admitted
+only under deployment policy `browser_only`, where no server fallback can overlap;
+`browser_preferred` fails safely rather than treating missing coordination or
+storage as proof that server work retired. There is no heartbeat, timeout or
+localStorage-only ownership substitute.
 
 ## Offline authorization and context identity
 
