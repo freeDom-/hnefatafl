@@ -883,7 +883,18 @@ Phase 3 is not complete.
   | W05 | navigator.onLine is a hint; transport failure selects account recovery; explicit denial never eligible | Superseded by Y01: the failed production entry exposed the login form before the asynchronous recovery decision completed. |
   | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
-- **AA01–AA07 final phase-6 corrections (2026-12-01):**
+- **BB01–BB06 final phase-6 corrections (2026-12-01):**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | BB01 | Active runtime identities hold shared Web Locks. Admission/retention query those identities, never evict them, and retain under the same shared boundary. | Source/Vitest; two-tab production admission and quota probes remain open. |
+  | BB02 | Denial markers survive ordinary auth/me, are applied on analysis denial and checked before grant restoration; only a newly validated grant clears them. | Startup denial + offline restart 12/12. Controlled invalidation-failure production probe remains open. |
+  | BB03 | Missing durable storage no longer removes known in-memory receipt ownership; only authoritative reconciliation/settlement removes it. | Retirement Vitest including missing-durable blocked test; receipt restart 12/12. |
+  | BB04 | Shell entry count decrements on eviction, URLs normalize, accounting rolls back on failed put, and mandatory verification/publication shares one lock. | Source checks; dedicated service-worker mutation tests remain open. |
+  | BB05 | Controller/build or missing persisted readiness invalidates positive state; healthy promotion retries at bounded online points. | Core production matrix; upgrade/controller replacement probes remain open. |
+  | BB06 | Merged main schema-27 and reran core matrix. | 160/160 core checks on build `346c75bd…`; listed resilience scenarios remain unperformed. |
+
+- **AA01–AA07 final phase-6 corrections (2026-12-01):**- **AA01–AA07 final phase-6 corrections (2026-12-01):**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |

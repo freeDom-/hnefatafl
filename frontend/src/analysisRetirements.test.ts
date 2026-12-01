@@ -294,7 +294,7 @@ describe('analysis retirement records', () => {
     );
     localStorage.removeItem(name);
     window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
-    expect(retirementFor(key)).toBeUndefined();
+    expect(retirementFor(key)?.receipt).toBe('current');
   });
 
   it('removes only the exact receipt with explicit evidence', async () => {
@@ -861,6 +861,19 @@ it('uses exact-token local ownership and blocks fallback while local work is act
   const blocked = await reserveLocalExecution(key, 'account-1');
   expect(blocked.ok).toBe(false);
   expect(blocked.reason).toBe('retirement');
+});
+
+it('does not retire known unresolved work when only its durable record disappears', async () => {
+  const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+  await addRetirement(key, record('receipt'));
+  localStorage.removeItem(`${PREFIX}${encodeURIComponent(key)}`);
+  const blocked = await reserveLocalExecution(key, 'account-1');
+  expect(blocked.ok).toBe(false);
+  expect(blocked.reason).toBe('retirement');
+  expect(await settleRetirement(key, 'receipt')).toBe(true);
+  const allowed = await reserveLocalExecution(key, 'account-1');
+  expect(allowed.ok).toBe(true);
+  await releaseLocalExecution(key, allowed.token);
 });
 
 it('an obsolete release cannot remove a newer operation claim', async () => {

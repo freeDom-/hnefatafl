@@ -23,6 +23,25 @@ export const ANALYSIS_RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 export const ANALYSIS_RUNTIME_PREFIX = '/browser-analysis/runtime/';
 export const ANALYSIS_RUNTIME_TOTAL_BYTES = 64 * 1024 * 1024;
 const ADMISSION_LOCK = 'hnefatafl-analysis-runtime-admission-v1';
+export const ACTIVE_RUNTIME_LOCK_PREFIX = 'hnefatafl-analysis-active-runtime-v1:';
+
+async function activeRuntimeIds(): Promise<Set<string>> {
+  const locks = (
+    navigator as { locks?: { query?: () => Promise<{ held?: Array<{ name?: string }> }> } }
+  )?.locks;
+  if (!locks?.query) return new Set();
+  try {
+    const state = await locks.query();
+    return new Set(
+      (state.held ?? [])
+        .map((entry) => entry.name ?? '')
+        .filter((name) => name.startsWith(ACTIVE_RUNTIME_LOCK_PREFIX))
+        .map((name) => name.slice(ACTIVE_RUNTIME_LOCK_PREFIX.length)),
+    );
+  } catch {
+    return new Set();
+  }
+}
 
 export interface CacheStorageLike {
   open(name: string): Promise<CacheLike>;
@@ -215,8 +234,12 @@ export class RuntimeAssetCache {
         const incoming = missing.reduce((total, file) => total + file.bytes, 0);
         if (incoming > maxBytes) return { admitted: false, complete: false, verified };
         if (used + incoming > maxBytes) {
+          const active = await activeRuntimeIds();
           const victims = scanned.entries
-            .filter((entry) => entry.identity && entry.identity !== activeRuntimeId)
+            .filter(
+              (entry) =>
+                entry.identity && entry.identity !== activeRuntimeId && !active.has(entry.identity),
+            )
             .sort((left, right) => right.bytes - left.bytes);
           for (const victim of victims) {
             if (used + incoming <= maxBytes) break;
@@ -319,46 +342,48 @@ export class RuntimeAssetCache {
     keep = 2,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
   ): Promise<number> {
-    const cache = await this.bucket(false);
-    if (!cache) return 0;
-    try {
-      const scanned = await this.scan(cache);
-      const identities = new Map<
-        string,
-        { urls: Array<{ url: string; bytes: number }>; bytes: number }
-      >();
-      for (const entry of scanned.entries) {
-        if (!entry.identity) continue;
-        const current = identities.get(entry.identity) ?? { urls: [], bytes: 0 };
-        current.urls.push({ url: entry.url, bytes: entry.bytes });
-        current.bytes += entry.bytes;
-        identities.set(entry.identity, current);
-      }
-      const retained = new Set<string>([activeRuntimeId]);
-      let total = identities.get(activeRuntimeId)?.bytes ?? 0;
-      for (const [identity, entry] of identities) {
-        if (retained.has(identity)) continue;
-        if (retained.size >= keep) break;
-        if (total + entry.bytes > maxBytes) continue;
-        retained.add(identity);
-        total += entry.bytes;
-      }
-      let removed = 0;
-      let removedBytes = 0;
-      for (const [identity, entry] of identities) {
-        if (retained.has(identity)) continue;
-        for (const item of entry.urls) {
-          if (await cache.delete(item.url)) {
-            removed += 1;
-            removedBytes += item.bytes;
+    return withAdmissionLock(async () => {
+      const cache = await this.bucket(false);
+      if (!cache) return 0;
+      try {
+        const scanned = await this.scan(cache);
+        const identities = new Map<
+          string,
+          { urls: Array<{ url: string; bytes: number }>; bytes: number }
+        >();
+        for (const entry of scanned.entries) {
+          if (!entry.identity) continue;
+          const current = identities.get(entry.identity) ?? { urls: [], bytes: 0 };
+          current.urls.push({ url: entry.url, bytes: entry.bytes });
+          current.bytes += entry.bytes;
+          identities.set(entry.identity, current);
+        }
+        const retained = new Set<string>([activeRuntimeId, ...(await activeRuntimeIds())]);
+        let total = identities.get(activeRuntimeId)?.bytes ?? 0;
+        for (const [identity, entry] of identities) {
+          if (retained.has(identity)) continue;
+          if (retained.size >= keep) break;
+          if (total + entry.bytes > maxBytes) continue;
+          retained.add(identity);
+          total += entry.bytes;
+        }
+        let removed = 0;
+        let removedBytes = 0;
+        for (const [identity, entry] of identities) {
+          if (retained.has(identity)) continue;
+          for (const item of entry.urls) {
+            if (await cache.delete(item.url)) {
+              removed += 1;
+              removedBytes += item.bytes;
+            }
           }
         }
+        this.admittedBytes = Math.max(0, (this.admittedBytes ?? 0) - removedBytes);
+        return removed;
+      } catch {
+        return 0;
       }
-      this.admittedBytes = Math.max(0, (this.admittedBytes ?? 0) - removedBytes);
-      return removed;
-    } catch {
-      return 0;
-    }
+    });
   }
 
   async clearAll(): Promise<void> {

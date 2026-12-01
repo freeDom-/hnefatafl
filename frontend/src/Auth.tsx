@@ -88,7 +88,6 @@ export default function Auth({ children }: { children: ReactNode }) {
     let cachedAccount: string | null = null;
     try {
       cachedAccount = localStorage.getItem('hnefatafl-account-cache');
-      localStorage.removeItem(`hnefatafl-analysis-denial-v1:${session.account.id}`);
     } catch {
       // Optional cache.
     }

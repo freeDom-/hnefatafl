@@ -334,6 +334,20 @@ export async function applyAnalysisServiceWorkerUpdate(): Promise<boolean> {
   }
 }
 
+/** Build identity of the analysis worker currently controlling this page. */
+export function analysisControllerBuild(): string | null {
+  if (!available()) return null;
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return null;
+  try {
+    const url = new URL(controller.scriptURL, location.href);
+    if (url.pathname !== ANALYSIS_SW_URL) return null;
+    return url.searchParams.get('build');
+  } catch {
+    return null;
+  }
+}
+
 /** Publish mandatory recovery assets and wait for durable acknowledgment. */
 export function setMandatoryRecoveryAssets(buildId: string, urls: string[]): Promise<boolean> {
   if (!available() || buildId !== BUILD_ID) return Promise.resolve(false);

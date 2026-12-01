@@ -409,12 +409,9 @@ export function retirementFor(key: string): RetirementRecord | undefined {
     records.set(key, state.record);
     return state.record;
   }
-  if (state.status === 'missing') {
-    // Durable absence supersedes a stale in-memory copy. Inaccessible or invalid
-    // storage is not evidence of retirement and keeps the conservative copy.
-    records.delete(key);
-    return undefined;
-  }
+  // Missing, inaccessible or invalid durable state is not authoritative proof
+  // that admitted server work retired. Keep the unresolved receipt in memory
+  // until explicit receipt/settlement/epoch evidence reconciles it.
   return records.get(key);
 }
 
@@ -527,6 +524,10 @@ export async function reserveLocalExecution(
     return { ok: false, reason: 'unavailable', token: null };
   }
   // The operation must still be admissible after acquisition.
+  if (records.has(key)) {
+    await releaseLocalExecution(key, token);
+    return { ok: false, reason: 'retirement', token: null };
+  }
   const after = readPersistedState(key);
   if (after.status !== 'missing') {
     await releaseLocalExecution(key, token);

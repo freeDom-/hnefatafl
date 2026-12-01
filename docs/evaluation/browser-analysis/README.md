@@ -66,6 +66,10 @@ Files retain their original names and revisions; superseded runs are not deleted
   bounded shared admission, denial fail-closed, shell admission, healthy-runtime
   promotion and fixture guarding:
   [`browser-analysis-phase6-aa01-aa07-2026-12-01.json`](evidence/browser-analysis-phase6-aa01-aa07-2026-12-01.json).
+  The BB correction integrates schema-27 main and preserves the matrix while
+  correcting active-runtime protection, denial lifecycle, retirement evidence,
+  shell accounting and readiness invalidation:
+  [`browser-analysis-phase6-bb01-bb06-2026-12-01.json`](evidence/browser-analysis-phase6-bb01-bb06-2026-12-01.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

@@ -51,8 +51,8 @@ import {
 } from './manifests';
 import { ArtifactCache, openArtifactStore, sha256Hex, type DigestFn } from './storage';
 import { AnalysisPersistence } from './persistence';
-import { RuntimeAssetCache, missingOfflineAsset } from './runtimeCache';
-import { ANALYSIS_BUILD_ID, pinRuntimeAssets } from './serviceWorker';
+import { ACTIVE_RUNTIME_LOCK_PREFIX, RuntimeAssetCache, missingOfflineAsset } from './runtimeCache';
+import { ANALYSIS_BUILD_ID, analysisControllerBuild, pinRuntimeAssets } from './serviceWorker';
 
 type AnyRecord = Record<string, any>;
 
@@ -421,6 +421,8 @@ export class BrowserAnalysisRuntime {
   private offlineRuntime = false;
   private verifiedGroups = new Set<string>();
   private offlineReadyGroups = new Set<string>();
+  private activeLeaseRelease: (() => void) | null = null;
+  private lastPromotionAttempt = 0;
 
   private modelAuthKey(model: ModelManifest): string {
     return `${model.publicationId}:${model.onnxSha256}`;
@@ -707,6 +709,29 @@ export class BrowserAnalysisRuntime {
   }
 
   /** Apply an availability result and invalidate obsolete runtime state. */
+  private holdActiveRuntimeLease(runtimeId: string): void {
+    this.activeLeaseRelease?.();
+    this.activeLeaseRelease = null;
+    const locks = (navigator as { locks?: { request?: unknown } } | undefined)?.locks as
+      | {
+          request: (
+            name: string,
+            options: { mode: 'shared' },
+            callback: () => Promise<void>,
+          ) => Promise<void>;
+        }
+      | undefined;
+    if (!locks || typeof locks.request !== 'function') return;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.activeLeaseRelease = release;
+    void locks
+      .request(`${ACTIVE_RUNTIME_LOCK_PREFIX}${runtimeId}`, { mode: 'shared' }, () => gate)
+      .catch(() => undefined);
+  }
+
   private applyAvailability(payload: Availability): void {
     this.enabled = payload.enabled;
     if (!payload.enabled) {
@@ -743,6 +768,7 @@ export class BrowserAnalysisRuntime {
       // Runtime identity changed: no worker, module or model from the previous
       // identity may be reused or allowed to publish results.
       this.disposeRuntime('Runtime identity changed');
+      this.holdActiveRuntimeLease(next.runtimeId);
       this.verifiedGroups.clear();
       this.offlineReadyGroups.clear();
       this.manifest = next;
@@ -869,6 +895,9 @@ export class BrowserAnalysisRuntime {
   async promoteOfflineReadiness(options: { signal?: AbortSignal } = {}): Promise<boolean> {
     if (this.disposed || this.offlineRuntime || !this.jarl || !this.manifest) return false;
     if (this.status.state !== 'ready' && this.status.state !== 'searching') return false;
+    const now = Date.now();
+    if (now - this.lastPromotionAttempt < 60_000) return false;
+    this.lastPromotionAttempt = now;
     const op = this.begin(null, options.signal);
     try {
       await this.verifyRuntimeAssets(op, 'base');
@@ -1074,6 +1103,18 @@ export class BrowserAnalysisRuntime {
     const manifest = this.manifest;
     if (!manifest) throw new BrowserAnalysisError('runtime-missing', 'Runtime manifest is missing');
     const groupKey = `${manifest.runtimeId}:${group}`;
+    if (this.offlineReadyGroups.has(groupKey)) {
+      const controllerBuild = analysisControllerBuild();
+      let readiness = false;
+      if (typeof this.persistence.loadRuntimeReadiness === 'function') {
+        readiness = Boolean(
+          await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID),
+        );
+      }
+      if (controllerBuild !== ANALYSIS_BUILD_ID || !readiness) {
+        this.offlineReadyGroups.delete(groupKey);
+      }
+    }
     if (this.verifiedGroups.has(groupKey)) {
       // A group first verified while the compatible worker was unavailable can
       // be promoted once that worker controls the page. Promotion re-confirms
@@ -2123,6 +2164,8 @@ export class BrowserAnalysisRuntime {
     const context = this.context;
     const retirementId = this.registerRetirement(captured);
     this.moduleCache.clear();
+    this.activeLeaseRelease?.();
+    this.activeLeaseRelease = null;
     this.manifest = null;
     this.runtimeId = null;
     this.enabled = false;

@@ -137,7 +137,11 @@ self.addEventListener('install', (event) => {
         if (!headers['content-security-policy'])
           throw new Error('Mandatory application shell has no CSP');
         const body = await response.clone().text();
-        await cache.put(SHELL, response);
+        const shellCopy = response.clone();
+        const shellBytes = (await shellCopy.arrayBuffer()).byteLength;
+        if (!(await storeShellResponse(cache, SHELL_CACHE, SHELL, response, shellBytes))) {
+          throw new Error('Mandatory shell exceeds the cache budget');
+        }
         await writeJson(cache, SHELL_META, { schema: 1, headers, savedAt: Date.now() });
         const urls = new Set();
         const pattern = /(?:src|href)="(\/assets\/[^"]+)"/g;
@@ -296,23 +300,23 @@ self.addEventListener('message', (event) => {
             throw new Error('Mandatory inventory is empty, oversized or invalid');
           }
           const cache = await caches.open(SHELL_CACHE);
-          let total = 0;
-          for (const url of requested) {
-            const response = await cache.match(url);
-            if (!response) throw new Error('Mandatory resource is missing from the shell cache');
-            total += (await response.arrayBuffer()).byteLength;
-          }
-          if (requested.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES) {
-            throw new Error('Mandatory inventory exceeds the shell budget');
-          }
-          await withShellLock(() =>
-            writeJson(cache, MANDATORY, {
+          await withShellLock(async () => {
+            let total = 0;
+            for (const url of requested) {
+              const response = await cache.match(url);
+              if (!response) throw new Error('Mandatory resource is missing from the shell cache');
+              total += (await response.arrayBuffer()).byteLength;
+            }
+            if (requested.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES) {
+              throw new Error('Mandatory inventory exceeds the shell budget');
+            }
+            await writeJson(cache, MANDATORY, {
               schema: 1,
               build: BUILD,
               urls: requested,
               savedAt: Date.now(),
-            }),
-          );
+            });
+          });
           const saved = await readJson(cache, MANDATORY);
           ok =
             saved?.build === BUILD &&
@@ -416,6 +420,14 @@ const SHELL_MAX_ENTRIES = 96;
 const SHELL_MAX_BYTES = 16 * 1024 * 1024;
 const shellSizeMetadata = new Map();
 
+function canonicalShellUrl(value) {
+  try {
+    return new URL(value instanceof Request ? value.url : String(value), self.location.origin).href;
+  } catch {
+    return null;
+  }
+}
+
 async function withShellLock(task) {
   const locks = self.navigator && self.navigator.locks;
   if (locks && typeof locks.request === 'function') {
@@ -459,7 +471,7 @@ async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
     total += size;
   }
   const previous = sizes.get(url) ?? 0;
-  const count = requests.length + (requests.some((request) => request.url === url) ? 0 : 1);
+  let count = requests.length + (requests.some((request) => request.url === url) ? 0 : 1);
   const evictable = requests
     .filter((request) => !protectedKeys.has(request.url) && request.url !== url)
     .map((request) => ({ url: request.url, bytes: sizes.get(request.url) ?? 0 }))
@@ -471,6 +483,7 @@ async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
     const victim = evictable.shift();
     if (await cache.delete(victim.url)) {
       total -= victim.bytes;
+      count -= 1;
       sizes.delete(victim.url);
     }
   }
@@ -481,10 +494,21 @@ async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
 }
 
 async function storeShellResponse(cache, cacheName, request, response, bytes) {
+  const identity = canonicalShellUrl(request);
+  if (!identity) return false;
   return withShellLock(async () => {
-    if (!(await admitShellInsertionLocked(cache, cacheName, request.url, bytes))) return false;
-    await cache.put(request, response);
-    return true;
+    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
+    const previous = sizes.get(identity);
+    if (!(await admitShellInsertionLocked(cache, cacheName, identity, bytes))) return false;
+    try {
+      await cache.put(request, response);
+      return true;
+    } catch {
+      // Roll back exactly the reservation made by admission.
+      if (previous === undefined) sizes.delete(identity);
+      else sizes.set(identity, previous);
+      return false;
+    }
   });
 }
 

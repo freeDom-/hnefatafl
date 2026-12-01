@@ -32,7 +32,13 @@ import {
   setMandatoryRecoveryAssets,
 } from './serviceWorker';
 import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirements';
-import { invalidateOfflineSession, onOfflineInvalidation } from './sessionInvalidation';
+import {
+  clearOfflineDenial,
+  denyOfflineRecovery,
+  invalidateOfflineSession,
+  offlineRecoveryDenied,
+  onOfflineInvalidation,
+} from './sessionInvalidation';
 import {
   BrowserAnalysisError,
   createBrowserAnalysis,
@@ -343,6 +349,9 @@ export function invalidateAnalysisAuthorization(
   onlineValidationRequired = true;
   authorizationRevision += 1;
   if (accountId) {
+    // Bind fail-closed evidence before asynchronous deletion. An ordinary later
+    // auth/me response must not clear it.
+    denyOfflineRecovery(accountId);
     if (origin === 'local') {
       // Originating an invalidation commits the epoch and broadcasts once.
       void invalidateOfflineSession(accountId);
@@ -1763,7 +1772,11 @@ async function issueOfflineGrant(
     },
     offlineClock,
   );
-  return payload ? { expiresAt: payload.expires_at } : null;
+  if (!payload) return null;
+  // A new applicable online grant supersedes the denial gate only after its
+  // signature, context, policy and model bindings validate.
+  clearOfflineDenial(input.accountId);
+  return { expiresAt: payload.expires_at };
 }
 
 async function restoreOfflineGrant(
@@ -1784,6 +1797,8 @@ async function restoreOfflineGrant(
     runtimeId,
     model,
   );
+  if (offlineRecoveryDenied(input.accountId)) return null;
+  if (offlineRecoveryDenied(input.accountId)) return null;
   const stored = await persistence.loadGrant(key, input.accountId);
   if (!stored) return null;
   const keys = await persistence.loadGrantKeys();
@@ -2038,6 +2053,12 @@ async function localAttempt(
   // Persistent authorization is verified only after the exact algorithm/model
   // is known. Offline execution never renews it; online issuance replaces the
   // previous grant only after a genuine successful context read.
+  if (!offline) {
+    // Healthy-runtime promotion is idempotent and rate-limited internally; a
+    // previous optional-preparation failure can be retried without rebuilding.
+    await api.promoteOfflineReadiness({ signal: input.signal }).catch(() => false);
+    assertCurrent();
+  }
   if (input.accountId) {
     const revision = Number(context.advisor?.revision ?? input.settings.revision);
     if (offline) {
@@ -2081,12 +2102,6 @@ async function localAttempt(
         trimLeases();
       }
     } else if (freshAuthorization || (model && !modelLeaseValid(input, model, runtimeId))) {
-      // An already healthy runtime returns before the initialization promotion
-      // path. Promote explicitly without interrupting search or rebuilding it.
-      if (!offline) {
-        await api.promoteOfflineReadiness({ signal: input.signal }).catch(() => false);
-        assertCurrent();
-      }
       const issued = await issueOfflineGrant(input, context, runtimeId, revision, model);
       if (issued) {
         // Warm the deferred recovery chunks while online so a complete browser
