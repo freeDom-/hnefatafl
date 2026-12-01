@@ -3,23 +3,23 @@
   "baseUrl": "http://127.0.0.1:8811",
   "build": {
     "schema": 1,
-    "revision": "9ce5a41bc7a575d52bacb030fdb815448d9854a4",
-    "dirty": true,
+    "revision": "963e1a87089e324510e868c0ccb03c06b29adea1",
+    "dirty": false,
     "git": true,
     "fingerprint": "7c2271e934646fc501299dee92318c94df4c1698ad7129350ab4c9a18d8ec084",
-    "builtAt": "2026-12-01T13:38:27.716Z"
+    "builtAt": "2026-12-01T13:50:21.534Z"
   },
   "browser": "156.0.8078.4",
   "checks": [
     {
       "name": "account game is created",
       "ok": true,
-      "detail": "{\"id\":\"51ad9b02106a4432be16d5fed5cceb64\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":2829603551,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":2829603551,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-01T13:42:08.975461+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":3,\"target\":4},{\"source\":3,\"target\":5},{\"source\":10,\"target\":9},{\"source\":10,\"target\":8},{\"source\":10,\"target\":7},{\"source\":10,\"target\":11},{\"source\":10,\"target\":12},{\"source\":10,\"target\":13},{\"source\":21,\"target\":14},{\"source\":21,\"target\":7},{\"source\":21,\"target\":28},{\"source\":21,\"target\":35},{\"source\":22,\"target\":15},{\"source\":22,\"target\":8},{\"source\":22,\"target\":1},{\"source\":22,\"target\":29},{\"source\":22,\"target\":36},{\"source\":22,\"target\":43},{\"source\":26,\"target\":19},{\"source\":26,\"target\":12},{\"source\":26,\"target\":5},{\"source\":26,\"target\":33},{\"source\":26,\"target\":40},{\"source\":26,\"target\":47},{\"source\":27,\"target\":20},{\"source\":27,\"target\":13},{\"source\":27,\"target\":34},{\"source\":27,\"target\":41},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":45,\"target\":44},{\"source\":45,\"target\":43},{\"source\":45,\"target\":46},{\"source\":45,\"target\":47}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+      "detail": "{\"id\":\"9bae12bade1c4882afec057d3ed9b71d\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":974918140,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":974918140,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-01T13:53:17.910723+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":3,\"target\":4},{\"source\":3,\"target\":5},{\"source\":10,\"target\":9},{\"source\":10,\"target\":8},{\"source\":10,\"target\":7},{\"source\":10,\"target\":11},{\"source\":10,\"target\":12},{\"source\":10,\"target\":13},{\"source\":21,\"target\":14},{\"source\":21,\"target\":7},{\"source\":21,\"target\":28},{\"source\":21,\"target\":35},{\"source\":22,\"target\":15},{\"source\":22,\"target\":8},{\"source\":22,\"target\":1},{\"source\":22,\"target\":29},{\"source\":22,\"target\":36},{\"source\":22,\"target\":43},{\"source\":26,\"target\":19},{\"source\":26,\"target\":12},{\"source\":26,\"target\":5},{\"source\":26,\"target\":33},{\"source\":26,\"target\":40},{\"source\":26,\"target\":47},{\"source\":27,\"target\":20},{\"source\":27,\"target\":13},{\"source\":27,\"target\":34},{\"source\":27,\"target\":41},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":45,\"target\":44},{\"source\":45,\"target\":43},{\"source\":45,\"target\":46},{\"source\":45,\"target\":47}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
     },
     {
       "name": "replay has a second authorized position",
       "ok": true,
-      "detail": "{\"id\":\"51ad9b02106a4432be16d5fed5cceb64\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":2829603551,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":2829603551,\"moves\":[{\"source\":3,\"target\":2,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d7 → c7\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-01T13:42:08.975461+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":17,\"target\":16},{\"source\":17,\"target\":15},{\"source\":17,\"target\":14},{\"source\":17,\"target\":18},{\"source\":17,\"target\":19},{\"source\":17,\"target\":20},{\"source\":23,\"target\":16},{\"source\":23,\"target\":9},{\"source\":23,\"target\":30},{\"source\":23,\"target\":37},{\"source\":23,\"target\":44},{\"source\":25,\"target\":18},{\"source\":25,\"target\":11},{\"source\":25,\"target\":4},{\"source\":25,\"target\":32},{\"source\":25,\"target\":39},{\"source\":25,\"target\":46},{\"source\":31,\"target\":30},{\"source\":31,\"target\":29},{\"source\":31,\"target\":28},{\"source\":31,\"target\":32},{\"source\":31,\"target\":33},{\"source\":31,\"target\":34}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+      "detail": "{\"id\":\"9bae12bade1c4882afec057d3ed9b71d\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":974918140,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":974918140,\"moves\":[{\"source\":3,\"target\":2,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d7 → c7\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-01T13:53:17.910723+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":17,\"target\":16},{\"source\":17,\"target\":15},{\"source\":17,\"target\":14},{\"source\":17,\"target\":18},{\"source\":17,\"target\":19},{\"source\":17,\"target\":20},{\"source\":23,\"target\":16},{\"source\":23,\"target\":9},{\"source\":23,\"target\":30},{\"source\":23,\"target\":37},{\"source\":23,\"target\":44},{\"source\":25,\"target\":18},{\"source\":25,\"target\":11},{\"source\":25,\"target\":4},{\"source\":25,\"target\":32},{\"source\":25,\"target\":39},{\"source\":25,\"target\":46},{\"source\":31,\"target\":30},{\"source\":31,\"target\":29},{\"source\":31,\"target\":28},{\"source\":31,\"target\":32},{\"source\":31,\"target\":33},{\"source\":31,\"target\":34}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
     },
     {
       "name": "Jarl analytics settings are saved",
@@ -113,7 +113,7 @@
     {
       "name": "cold offline neural MCTS completes at a different cursor with the authorized model",
       "ok": true,
-      "detail": "Winning chances\n\nFor the current player: Defenders\n\nMove advisor\nstructural-smoke-4x0\n29.1%\nNeural search estimate · 32 simulations\n\n↗\nSuggested move: e4 → e7\n\nAgent estimates; draws count as half. These are not calibrated winning probabilities."
+      "detail": "Winning chances\n\nFor the current player: Defenders\n\nMove advisor\nstructural-smoke-4x0\n29.1%\nNeural search estimate · 32 simulations\n\n↗\nSuggested move: e4 → e1\n\nAgent estimates; draws count as half. These are not calibrated winning probabilities."
     },
     {
       "name": "no API response was needed during offline recovery and analysis",
@@ -155,7 +155,7 @@
               "building": 0,
               "pending": 0,
               "waiting": 0,
-              "reconstructions": 12,
+              "reconstructions": 22,
               "rejections": 0,
               "max_records": 64,
               "max_concurrent": 4,
@@ -212,7 +212,7 @@
               "building": 0,
               "pending": 0,
               "waiting": 0,
-              "reconstructions": 12,
+              "reconstructions": 22,
               "rejections": 0,
               "max_records": 64,
               "max_concurrent": 4,
@@ -287,11 +287,11 @@
     }
   ],
   "measurements": {
-    "onlinePreparationMs": 7005,
+    "onlinePreparationMs": 7525,
     "runtimeCacheBytes": 48106704,
-    "contextBytes": 2320,
-    "storageQuotaBytes": 10787592065,
-    "storageUsageBytes": 50173825,
+    "contextBytes": 2317,
+    "storageQuotaBytes": 10787592056,
+    "storageUsageBytes": 50173816,
     "readiness": [
       {
         "key": "ready:index-wflYVKRB.js:6a47df4522aa6003:base",
@@ -312,12 +312,12 @@
         "complete": true
       }
     ],
-    "coldRestartAnalysisMs": 5344
+    "coldRestartAnalysisMs": 5335
   },
   "requests": {
     "online": [
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -401,7 +401,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/api/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/api/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -597,7 +597,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/api/games/51ad9b02106a4432be16d5fed5cceb64/ai-move",
+        "url": "http://127.0.0.1:8811/api/games/9bae12bade1c4882afec057d3ed9b71d/ai-move",
         "method": "POST"
       },
       {
@@ -626,10 +626,6 @@
       },
       {
         "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/assets.json",
         "method": "GET"
       },
       {
@@ -685,7 +681,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/api/games/51ad9b02106a4432be16d5fed5cceb64/analysis-context?cursor=2&version=2&revision=2",
+        "url": "http://127.0.0.1:8811/api/games/9bae12bade1c4882afec057d3ed9b71d/analysis-context?cursor=2&version=2&revision=2",
         "method": "GET"
       },
       {
@@ -1327,7 +1323,7 @@
     ],
     "offline": [
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -1407,7 +1403,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -1491,7 +1487,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -1571,7 +1567,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -1851,7 +1847,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -1931,7 +1927,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -2003,11 +1999,11 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
         "method": "GET"
       },
       {
@@ -2019,7 +2015,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -2091,11 +2087,11 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
         "method": "GET"
       },
       {
@@ -2135,7 +2131,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -2207,11 +2203,11 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
         "method": "GET"
       },
       {
@@ -2415,7 +2411,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/51ad9b02106a4432be16d5fed5cceb64",
+        "url": "http://127.0.0.1:8811/games/9bae12bade1c4882afec057d3ed9b71d",
         "method": "GET"
       },
       {
@@ -2487,11 +2483,11 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-OYuovpUr.js",
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
         "method": "GET"
       },
       {
