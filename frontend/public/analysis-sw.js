@@ -445,39 +445,39 @@ async function protectedShellKeys(cache) {
 }
 
 async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
-    const requests = await cache.keys();
-    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
-    const protectedKeys = await protectedShellKeys(cache);
-    let total = 0;
-    for (const request of requests) {
-      let size = sizes.get(request.url);
-      if (size === undefined) {
-        const response = await cache.match(request);
-        size = response ? (await response.arrayBuffer()).byteLength : 0;
-        sizes.set(request.url, size);
-      }
-      total += size;
+  const requests = await cache.keys();
+  const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
+  const protectedKeys = await protectedShellKeys(cache);
+  let total = 0;
+  for (const request of requests) {
+    let size = sizes.get(request.url);
+    if (size === undefined) {
+      const response = await cache.match(request);
+      size = response ? (await response.arrayBuffer()).byteLength : 0;
+      sizes.set(request.url, size);
     }
-    const previous = sizes.get(url) ?? 0;
-    const count = requests.length + (requests.some((request) => request.url === url) ? 0 : 1);
-    const evictable = requests
-      .filter((request) => !protectedKeys.has(request.url) && request.url !== url)
-      .map((request) => ({ url: request.url, bytes: sizes.get(request.url) ?? 0 }))
-      .sort((left, right) => right.bytes - left.bytes);
-    while (
-      evictable.length &&
-      (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES)
-    ) {
-      const victim = evictable.shift();
-      if (await cache.delete(victim.url)) {
-        total -= victim.bytes;
-        sizes.delete(victim.url);
-      }
+    total += size;
+  }
+  const previous = sizes.get(url) ?? 0;
+  const count = requests.length + (requests.some((request) => request.url === url) ? 0 : 1);
+  const evictable = requests
+    .filter((request) => !protectedKeys.has(request.url) && request.url !== url)
+    .map((request) => ({ url: request.url, bytes: sizes.get(request.url) ?? 0 }))
+    .sort((left, right) => right.bytes - left.bytes);
+  while (
+    evictable.length &&
+    (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES)
+  ) {
+    const victim = evictable.shift();
+    if (await cache.delete(victim.url)) {
+      total -= victim.bytes;
+      sizes.delete(victim.url);
     }
-    if (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES) return false;
-    sizes.set(url, bytes);
-    shellSizeMetadata.set(cacheName, sizes);
-    return true;
+  }
+  if (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES) return false;
+  sizes.set(url, bytes);
+  shellSizeMetadata.set(cacheName, sizes);
+  return true;
 }
 
 async function storeShellResponse(cache, cacheName, request, response, bytes) {
