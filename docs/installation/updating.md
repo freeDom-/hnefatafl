@@ -560,12 +560,15 @@ sqlite3 /var/lib/hnefatafl/hnefatafl.sqlite3 'PRAGMA foreign_key_check;'
 sqlite3 /var/lib/hnefatafl/hnefatafl.sqlite3 'PRAGMA integrity_check;'
 ```
 
-The startup diagnostic names the table, column, record identifier and missing parent
-or allowed value. Resolve the reported rows without deleting historical games,
-accounts, statistics or audit records, then start the same release again. Do not set
-`PRAGMA foreign_keys=OFF`, edit SQLite schema metadata or discard a populated
-`game_participants` table to bypass the preflight. Empty `game_participants` tables
-and unusable orphaned sessions, tokens and queued mail are handled automatically.
+The startup diagnostic names the table, column, record identifier and missing parent,
+allowed value or unsupported schema element. Resolve the reported rows or custom
+relationships without deleting historical games, accounts, statistics or audit
+records, then start the same release again. Additional columns, constraints or
+incoming foreign keys on reconstructed tables are intentionally rejected rather than
+silently discarded. Do not set `PRAGMA foreign_keys=OFF`, edit SQLite schema metadata
+or discard a populated `game_participants` table to bypass the preflight. Empty
+`game_participants` tables and unusable orphaned sessions, tokens and queued mail are
+handled automatically.
 If the affected rows cannot be reconciled, export the evidence and
 [restore](#cross-schema-automatic-recovery-is-fail-closed) the verified
 pre-upgrade snapshot with the previous release.
@@ -573,12 +576,13 @@ pre-upgrade snapshot with the previous release.
 ### Restore candidate validation
 
 Automatic restore prepares the candidate with verified foreign-key enforcement and
-runs integrity, foreign-key, JSON, category and schema-guard checks before the
-candidate is committed or published. Account and online/league authority is retained
-in the reviewed order; checks are deferred only across the account-row replacement.
-A rejected candidate is rolled back and the live database, verified snapshot,
-deployment gate and recovery journal remain in place. Startup then repeats the
-normal migration preflight for the restored schema.
+rejects unsupported incoming account relationships or cleanup triggers before
+replacing account rows. Integrity, foreign-key, JSON, category and canonical
+schema-guard checks run before the candidate is committed or published. Account and
+online/league authority is retained in the reviewed order; checks are deferred only
+across the account-row replacement. A rejected candidate is rolled back and the live
+database, verified snapshot, deployment gate and recovery journal remain in place.
+Startup then repeats the normal migration preflight for the restored schema.
 
 ### Cross-schema automatic recovery is fail-closed
 

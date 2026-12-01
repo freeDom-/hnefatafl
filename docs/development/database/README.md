@@ -139,22 +139,43 @@ Consequences:
 
 ### Performance validation
 
-The hardening change was compared with the previous `main` source on the same
-temporary ext4 filesystem, SQLite 3.53.1 and Python 3.12.16. The workload used 60
-game creations, 1,200 updates over growing 40-move histories, 20 completed games,
-30 jobs with 100 history entries, 30 tournament documents with 100 matches, and 400
-concurrent updates over four writers. Median write latency changed from roughly
-1.3–1.4 ms to 1.45–1.7 ms; concurrent updates measured 209 ops/s before and 186
-ops/s after (single short run, not capacity evidence). No lock errors occurred.
+Measurements compare current `main` (schema 26), the reviewed PR revision
+`dc9e071` (schema 27) and the corrected revision on the same temporary ext4
+filesystem with SQLite 3.53.1 and Python 3.12.16. This is shared-host comparative
+evidence, not a capacity or tail-latency guarantee.
 
-A populated schema-26 fixture with 5,000 games, 1,000 jobs, 500 tournaments, 2,000
-analysis documents and 50 token/mail rows (13.8 MB) upgraded to schema 27 in 9.86 s.
-Peak database plus WAL/SHM size during reconstruction was 22.4 MB; final size was
-18.0 MB after all row counts and identifiers were preserved. These are comparative
-observations on a shared host, not production capacity or tail-latency guarantees.
-The service-level League benchmark could not complete in the constrained review
-environment because FastAPI/Pydantic module initialization stalled; functional
-league and tournament suites remain the regression evidence.
+Write workload: 60 game creations, 1,200 growing-history updates (40 moves),
+20 completions, 30 jobs with 100 history entries, 30 tournament documents with 100
+matches, and 400 concurrent updates over four writers.
+
+| Revision | Game update median | Concurrent updates |
+| --- | --- | --- |
+| `main` | 11.03 ms | 564 ops/s |
+| reviewed `dc9e071` | 11.15 ms | 488 ops/s |
+| corrected | 11.30 ms | 496 ops/s |
+
+No lock errors occurred. Corrected migration timings and peak database + WAL/SHM
+size, with all row counts preserved:
+
+| Fixture | Rows | Reviewed revision | Corrected | Final DB |
+| --- | --- | --- | --- | --- |
+| 13.8 MB | 5,000 games / 1,000 jobs / 500 tournaments / 2,000 analysis | 0.45 s, 22.6 MB peak | 0.35 s, 22.6 MB peak | 18.0 MB |
+| 54.8 MB | 36,000 games / 3,000 jobs / 500 tournaments / 10,000 analysis | 1.97 s, 117 MB peak | 1.65 s, 117 MB peak | 84.9 MB |
+| 98.9 MB | 70,000 games / 5,000 jobs / 500 tournaments / 20,000 analysis | 4.03 s, 220 MB peak | 3.21 s, 220 MB peak | 157.5 MB |
+
+The smaller migration figure is dominated by fixed overhead; larger fixtures show
+the reduced duplicate scan work. Peak temporary space is roughly 2.2x the input
+database for the largest fixture, so operators should preserve comparable free
+space and the verified snapshot.
+
+The existing service-level League benchmark was run with 200 players, 100 historical
+games, five samples and two writers. The final run measured mixed common-operation
+throughput of 141 ops/s on `main`, 139 ops/s on the reviewed revision and 170 ops/s
+on the corrected revision; settlement throughput was 36, 40 and 41 ops/s, and the
+small-queue workload reached 87, 76 and 96 pairs/s respectively. Queue and tournament
+operations reported no errors or writer timeouts. Repeated runs varied with shared-
+host scheduling; the corrected revision does not add verification work to ordinary
+request paths.
 
 ### Database and filesystem boundaries
 

@@ -69,19 +69,27 @@ foreign-key relationships. It only inspects tables/columns present in the older
 schema. Account normalization collision checks remain in `migrate_accounts`.
 
 After additive migrations have created the remaining tables, columns and triggers,
-the integrity migration runs again inside the same immediate transaction:
+the integrity migration runs inside the same immediate transaction. It avoids
+repeating the full preflight: JSON validation covers only newly created document
+columns, and the final `PRAGMA foreign_key_check`/`PRAGMA integrity_check` remain.
+It also checks the `games.category` allowlist after that column exists.
 
-1. `PRAGMA integrity_check` and `PRAGMA foreign_keys` activation verification.
-2. JSON syntax and expected-top-level-type checks for every constrained document
-   column, and the `games.category` allowlist check.
-3. A non-destructive `game_participants` check: an empty table is removed, while any
-   populated table or operator trigger blocks the upgrade so nothing is discarded.
-4. Deterministic removal of unusable orphaned sessions, verification/reset tokens and
-   queued account mail. These rows cannot authenticate, reset or deliver mail because
-   their account is absent; the migration logs table/count diagnostics without
-   message content, addresses or token material.
-5. `PRAGMA foreign_key_check`. Remaining violations identify the table, rowid and
-   missing parent and block the migration for operator resolution.
+Before any reconstruction it rejects:
+
+- incoming foreign keys that reference `games`, `account_tokens` or `account_mail`
+  from outside the obsolete empty `game_participants` table, regardless of their
+  delete action;
+- incoming foreign keys or operator triggers on tables used by automatic orphan
+  cleanup;
+- additional columns, generated columns, defaults, constraints or table options in
+  the reconstructed tables;
+- operator triggers directly attached to the obsolete `game_participants` table.
+
+The accepted pre-reconstruction layouts are limited to the canonical historical
+column/constraint definitions produced by supported application releases. Additional
+nullable columns, UNIQUE/CHECK constraints, generated columns, table options and
+custom relationships are rejected rather than silently discarded. Operator indexes
+directly attached to a rebuilt table are recreated.
 
 It then rebuilds only `games`, `account_tokens` and `account_mail`, preserving primary
 keys, values, indexes and foreign-key actions while adding:
@@ -94,21 +102,25 @@ keys, values, indexes and foreign-key actions while adding:
   guards for append-only audit tables, preserving their tables and indexes. The
   redundant `games.data` trigger was removed; its table CHECK is authoritative.
 
-Before reconstruction it captures every view and trigger, then drops them. This
-avoids SQL substring dependency guessing and keeps views that reference `games`,
-triggers on other tables that reference a rebuilt table, append-only protections and
-operator indexes. After the table names are authoritative again they are recreated;
-each view is resolved with a zero-row query so a view that can no longer address a
-retained or removed table is rejected with its name. Direct operator triggers on the
-obsolete `game_participants` table are rejected before removal.
+The rebuild follows SQLite's supported create/copy/drop/rename sequence. Before it,
+every view and trigger is captured in `sqlite_master` creation order and dropped.
+All views are recreated first and only then validated as a complete inventory, so
+multi-level views succeed even when alphabetical order differs from dependency
+order. A view that cannot resolve a retained object is rejected by name. Triggers
+are recreated in their original order, preserving the effective order of multiple
+triggers on the same table/event. Representative INSERT, UPDATE and DELETE statements
+are compiled with `EXPLAIN` to detect missing tables/columns and invalid `UPDATE OF`
+columns without executing operator side effects. INSTEAD OF triggers on views use
+their corresponding view operation.
 
-The rebuild follows SQLite's supported create/copy/drop/rename sequence. Dropping
-`game_participants` first removes the only child relationship to `games`. After the
-rebuild it rechecks row counts, `PRAGMA foreign_key_check`, `PRAGMA integrity_check`,
-required indexes, foreign-key source/target columns and deletion actions, category
-and JSON checks, JSON guard definitions, append-only triggers and the absence of
-`game_participants`, then publishes the schema version. A failure rolls the whole
-transaction back, including table reconstruction and schema-object recreation.
+Dropping `game_participants` first removes the only canonical child relationship to
+`games`. After the rebuild it rechecks row counts, `PRAGMA foreign_key_check` and
+`PRAGMA integrity_check`, then compares application-owned table/index/trigger SQL
+with the shared canonical definitions: complete `games` CHECKs, all foreign-key
+source/target/deletion actions, JSON guard events/WHEN/type/null semantics, indexes
+and unconditional append-only triggers. String fragments alone are not accepted as
+proof. A failure rolls the whole transaction back, including data, schema objects and
+view/trigger recreation.
 
 Diagnostics name tables, columns, record identifiers and allowed values only. They
 never include token hashes, addresses, password material or full malformed payloads.
@@ -136,7 +148,8 @@ snapshot/recovery boundary.
 - `tests/test_database_integrity.py` builds a representative populated schema-26
   database, upgrades it, and compares the result with a fresh installation. It also
   covers orphaned account state, unresolved foreign keys, invalid categories,
-  malformed JSON, populated `game_participants`, dependent views/triggers and
+  malformed JSON, populated `game_participants`, dependent and multi-level views,
+  trigger usability, additional columns/constraints, custom incoming foreign keys,
   unsupported dependencies, preflight ordering, failed-migration rollback,
   connection reuse, restore-candidate validation, future-version gating and
   repeated startup. `tests/test_deployment_cross_version.py` additionally builds a
@@ -146,9 +159,10 @@ snapshot/recovery boundary.
   It clears retained tables child-first, inserts them parent-first and reinstates
   append-only triggers. Schema mismatch raises `Online schema changed; manual
   recovery is required`. The restore-candidate connection enables verified foreign
-  keys, defers constraints only while replacing account rows in the reviewed order,
-  then runs the full candidate validation (`integrity_check`, `foreign_key_check`,
-  JSON/category checks and schema guards) before commit. A rejected candidate never
+  keys, rejects unsafe incoming account relationships/cleanup triggers, defers
+  constraints only while replacing account rows in the reviewed order, then runs the
+  full candidate validation (`integrity_check`, `foreign_key_check`, JSON/category
+  checks and canonical schema guards) before commit. A rejected candidate never
   replaces the live root. See [Online retention and restore](#online-retention-and-restore).
 
 ### Failure and rollback limits
