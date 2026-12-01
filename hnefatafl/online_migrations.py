@@ -6,8 +6,10 @@ import time
 from .database_integrity import (
     APPEND_ONLY_TABLES,
     INTEGRITY_SCHEMA_VERSION as INTEGRITY_SCHEMA_VERSION,
+    append_only_trigger_sql,
     configure_connection as configure_connection,
     validate_restore_candidate as validate_restore_candidate,
+    validate_restore_mutation_safety as validate_restore_mutation_safety,
 )
 from .league_migrations import LEAGUE_TABLES, migrate_leagues
 
@@ -494,10 +496,8 @@ def migrate_online(c: sqlite3.Connection) -> None:
     # Schema 23 is additive; it does not reset accounts, games or training data.
     migrate_leagues(c)
     for table in APPEND_ONLY:
-        for action in ("UPDATE", "DELETE"):
-            c.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_{action.lower()}_immutable
-                BEFORE {action} ON {table}
-                BEGIN SELECT RAISE(ABORT,'Online audit and accepted moves are append-only'); END""")
+        for action in ("update", "delete"):
+            c.execute(append_only_trigger_sql(table, action, if_not_exists=True))
     # Schema 16: account-owned same-device local 1v1 games share the account-game
     # engine, so they live in `games` beside single-player records. A dedicated
     # category keeps them out of single-player/vs-AI statistics and gives them

@@ -14,6 +14,7 @@ actionable diagnostic instead of being guessed or silently discarded.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections.abc import Iterable
 
@@ -44,6 +45,71 @@ REQUIRED_FOREIGN_KEYS = (
 
 # Tables whose update/delete path is guarded by database triggers. ``online_migrations``
 # re-exports this tuple so trigger creation and verification share one source.
+RECONSTRUCTED_TABLES = ("games", "account_tokens", "account_mail")
+MIGRATION_CLEANUP_TABLES = ("sessions", "account_tokens", "account_mail")
+RESTORE_CLEANUP_TABLES = (*MIGRATION_CLEANUP_TABLES, "training_workers")
+RESTORE_REPLACED_TABLES = ("accounts", "auth_meta", "account_limits")
+
+# Supported pre-reconstruction layouts. The tuples are
+# (column, type, notnull, default, primary-key position, hidden/generated flag).
+LEGACY_TABLE_COLUMNS = {
+    "games": (
+        ("id", "TEXT", 0, None, 1, 0),
+        ("version", "INTEGER", 1, None, 0, 0),
+        ("created_at", "TEXT", 1, None, 0, 0),
+        ("data", "TEXT", 1, None, 0, 0),
+        ("owner_account_id", "TEXT", 0, None, 0, 0),
+        ("category", "TEXT", 1, "'account-single-player'", 0, 0),
+    ),
+    "account_tokens": (
+        ("account_id", "TEXT", 1, None, 1, 0),
+        ("purpose", "TEXT", 1, None, 2, 0),
+        ("token_hash", "TEXT", 1, None, 0, 0),
+        ("email_version", "INTEGER", 1, None, 0, 0),
+        ("address_hash", "TEXT", 1, None, 0, 0),
+        ("created_at", "REAL", 1, None, 0, 0),
+        ("expires", "REAL", 1, None, 0, 0),
+        ("consumed_at", "REAL", 0, None, 0, 0),
+    ),
+    "account_mail": (
+        ("account_id", "TEXT", 1, None, 1, 0),
+        ("purpose", "TEXT", 1, None, 2, 0),
+        ("generation", "TEXT", 1, None, 0, 0),
+        ("email_version", "INTEGER", 1, None, 0, 0),
+        ("address_hash", "TEXT", 1, None, 0, 0),
+        ("status", "TEXT", 1, None, 0, 0),
+        ("attempts", "INTEGER", 1, "0", 0, 0),
+        ("created_at", "REAL", 1, None, 0, 0),
+        ("next_attempt", "REAL", 1, None, 0, 0),
+        ("lease_id", "TEXT", 0, None, 0, 0),
+        ("lease_until", "REAL", 0, None, 0, 0),
+    ),
+}
+
+LEGACY_TABLE_SQL = {
+    "games": (
+        "CREATE TABLE games (id TEXT PRIMARY KEY, version INTEGER NOT NULL, "
+        "created_at TEXT NOT NULL, data TEXT NOT NULL, "
+        "owner_account_id TEXT REFERENCES accounts(id), "
+        "category TEXT NOT NULL DEFAULT 'account-single-player')"
+    ),
+    "account_tokens": (
+        "CREATE TABLE account_tokens (account_id TEXT NOT NULL, purpose TEXT NOT NULL "
+        "CHECK(purpose IN ('verify','reset')), token_hash TEXT NOT NULL UNIQUE, "
+        "email_version INTEGER NOT NULL, address_hash TEXT NOT NULL, "
+        "created_at REAL NOT NULL, expires REAL NOT NULL, consumed_at REAL, "
+        "PRIMARY KEY(account_id,purpose))"
+    ),
+    "account_mail": (
+        "CREATE TABLE account_mail (account_id TEXT NOT NULL, purpose TEXT NOT NULL "
+        "CHECK(purpose IN ('verify','reset')), generation TEXT NOT NULL, "
+        "email_version INTEGER NOT NULL, address_hash TEXT NOT NULL, status TEXT NOT NULL, "
+        "attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, "
+        "next_attempt REAL NOT NULL, lease_id TEXT, lease_until REAL, "
+        "PRIMARY KEY(account_id,purpose))"
+    ),
+}
+
 APPEND_ONLY_TABLES = (
     "replay_analysis_completions",
     "online_moves",
@@ -75,6 +141,42 @@ JSON_DOCUMENTS: tuple[tuple[str, str, tuple[str, ...], bool, tuple[str, ...]], .
 # ``games.data`` is enforced by the rebuilt table CHECK. Adding a trigger for the
 # same invariant would parse the document twice on every write.
 JSON_GUARDED_DOCUMENTS = tuple(document for document in JSON_DOCUMENTS if document[0] != "games")
+
+
+_ALLOWED_CATEGORY_SQL = ", ".join(repr(value) for value in GAME_CATEGORIES)
+GAMES_HARDENED_SQL = f"""CREATE TABLE games (
+    id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    data TEXT NOT NULL CHECK(
+        CASE WHEN json_valid(data) THEN json_type(data)='object' ELSE 0 END
+    ),
+    owner_account_id TEXT REFERENCES accounts(id),
+    category TEXT NOT NULL DEFAULT 'account-single-player'
+        CHECK(category IN ({_ALLOWED_CATEGORY_SQL}))
+)"""
+ACCOUNT_TOKENS_HARDENED_SQL = """CREATE TABLE account_tokens (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK(purpose IN ('verify','reset')),
+    token_hash TEXT NOT NULL UNIQUE, email_version INTEGER NOT NULL,
+    address_hash TEXT NOT NULL, created_at REAL NOT NULL, expires REAL NOT NULL,
+    consumed_at REAL, PRIMARY KEY(account_id,purpose))"""
+ACCOUNT_MAIL_HARDENED_SQL = """CREATE TABLE account_mail (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK(purpose IN ('verify','reset')),
+    generation TEXT NOT NULL, email_version INTEGER NOT NULL,
+    address_hash TEXT NOT NULL, status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+    next_attempt REAL NOT NULL, lease_id TEXT, lease_until REAL,
+    PRIMARY KEY(account_id,purpose))"""
+CANONICAL_INDEX_SQL = {
+    "games_owner": "CREATE INDEX games_owner ON games(owner_account_id)",
+    "games_category_owner": (
+        "CREATE INDEX games_category_owner ON games(category,owner_account_id,created_at DESC)"
+    ),
+    "account_token_expiry": "CREATE INDEX account_token_expiry ON account_tokens(expires)",
+    "account_mail_due": "CREATE INDEX account_mail_due ON account_mail(status,next_attempt)",
+}
 
 
 class DatabaseIntegrityError(ValueError):
@@ -197,10 +299,20 @@ def _log_removed_orphans(removed: dict[str, int]) -> None:
         )
 
 
-def _check_json_documents(connection: sqlite3.Connection) -> None:
+def _check_json_documents(
+    connection: sqlite3.Connection,
+    *,
+    skip: Iterable[tuple[str, str]] = (),
+) -> set[tuple[str, str]]:
+    skipped = set(skip)
+    checked: set[tuple[str, str]] = set()
     for table, column, identifiers, nullable, expected in JSON_DOCUMENTS:
         if not _table_exists(connection, table) or column not in _columns(connection, table):
             continue
+        if (table, column) in skipped:
+            checked.add((table, column))
+            continue
+        checked.add((table, column))
         invalid = connection.execute(
             f"SELECT {', '.join(identifiers)} FROM {table} "
             f"WHERE {column} IS NOT NULL AND json_valid({column})=0 LIMIT 5"
@@ -222,6 +334,7 @@ def _check_json_documents(connection: sqlite3.Connection) -> None:
                 f"{table}.{column} must be JSON with type(s) {', '.join(expected)}; "
                 f"repair the affected rows before upgrading. Sample rows: {keys}"
             )
+    return checked
 
 
 def _check_game_categories(connection: sqlite3.Connection, *, required: bool) -> None:
@@ -268,7 +381,7 @@ def integrity_migration_required(connection: sqlite3.Connection) -> bool:
     return current < INTEGRITY_SCHEMA_VERSION
 
 
-def validate_pre_migration(connection: sqlite3.Connection) -> None:
+def validate_pre_migration(connection: sqlite3.Connection) -> set[tuple[str, str]]:
     """Validate data before any migration operation may depend on it.
 
     This runs before the expression index over ``jobs.data`` and before historical
@@ -278,9 +391,11 @@ def validate_pre_migration(connection: sqlite3.Connection) -> None:
     require_foreign_keys(connection)
     _require_json1(connection)
     _integrity_check(connection, "before migration")
-    _check_json_documents(connection)
+    validated_json = _check_json_documents(connection)
     _check_game_categories(connection, required=False)
     _check_game_participants(connection)
+    validate_reconstruction_safety(connection)
+    validate_cleanup_safety(connection)
     removed = _remove_orphaned_ephemeral_rows(connection)
     _log_removed_orphans(removed)
     violations = _foreign_key_violations(connection)
@@ -289,6 +404,7 @@ def validate_pre_migration(connection: sqlite3.Connection) -> None:
             "Foreign-key violations must be resolved before upgrading: "
             + _format_foreign_key_violations(violations)
         )
+    return validated_json
 
 
 def validate_restore_candidate(connection: sqlite3.Connection, *, target_version: int) -> None:
@@ -310,28 +426,16 @@ def validate_restore_candidate(connection: sqlite3.Connection, *, target_version
     _check_json_documents(connection)
     _check_game_categories(connection, required=False)
     _check_game_participants(connection)
+    validate_reconstruction_safety(connection)
     violations = _foreign_key_violations(connection)
     if violations:
         raise DatabaseIntegrityError(
             "Restore candidate has foreign-key violations: "
             + _format_foreign_key_violations(violations)
         )
+    validate_existing_triggers(connection)
     if version >= INTEGRITY_SCHEMA_VERSION:
-        _verify_hardened_schema(connection)
-
-
-def remove_redundant_json_guards(connection: sqlite3.Connection) -> None:
-    """Remove guards superseded by a table CHECK or append-only protection."""
-    names = {
-        "games_data_json_insert_guard",
-        "games_data_json_update_guard",
-        *(f"{table}_details_json_update_guard" for table in APPEND_ONLY_TABLES),
-    }
-    for name in sorted(names):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
-        ).fetchone():
-            connection.execute(f"DROP TRIGGER {name}")
+        verify_hardened_schema(connection)
 
 
 def _guard_expression(column: str, nullable: bool, expected: tuple[str, ...]) -> str:
@@ -345,6 +449,39 @@ def _guard_expression(column: str, nullable: bool, expected: tuple[str, ...]) ->
     return guard
 
 
+def json_guard_sql(
+    table: str,
+    column: str,
+    nullable: bool,
+    expected: tuple[str, ...],
+    action: str,
+    *,
+    if_not_exists: bool = False,
+) -> str:
+    name = f"{table}_{column}_json_{action}_guard"
+    when = _guard_expression(column, nullable, expected)
+    if action == "update":
+        when = f"({when})"
+        trigger = f"BEFORE UPDATE OF {column} ON {table}"
+    else:
+        trigger = f"BEFORE INSERT ON {table}"
+    prefix = "CREATE TRIGGER IF NOT EXISTS" if if_not_exists else "CREATE TRIGGER"
+    return (
+        f"{prefix} {name} {trigger}\n"
+        f"                    WHEN {when}\n"
+        f"                    BEGIN SELECT RAISE(ABORT,'{table}.{column} must contain valid JSON'); END"
+    )
+
+
+def append_only_trigger_sql(table: str, action: str, *, if_not_exists: bool = False) -> str:
+    prefix = "CREATE TRIGGER IF NOT EXISTS" if if_not_exists else "CREATE TRIGGER"
+    return (
+        f"{prefix} {table}_{action}_immutable\n"
+        f"                BEFORE {action.upper()} ON {table}\n"
+        f"                BEGIN SELECT RAISE(ABORT,'Online audit and accepted moves are append-only'); END"
+    )
+
+
 def ensure_json_guards(connection: sqlite3.Connection) -> None:
     """Install database-level JSON validity guards for non-table-CHECK columns.
 
@@ -356,17 +493,194 @@ def ensure_json_guards(connection: sqlite3.Connection) -> None:
             continue
         actions = ("insert", "update") if table not in APPEND_ONLY_TABLES else ("insert",)
         for action in actions:
-            name = f"{table}_{column}_json_{action}_guard"
-            when = _guard_expression(column, nullable, expected)
-            if action == "update":
-                when = f"({when})"
-                trigger = f"BEFORE UPDATE OF {column} ON {table}"
-            else:
-                trigger = f"BEFORE INSERT ON {table}"
             connection.execute(
-                f"""CREATE TRIGGER IF NOT EXISTS {name} {trigger}
-                    WHEN {when}
-                    BEGIN SELECT RAISE(ABORT,'{table}.{column} must contain valid JSON'); END"""
+                json_guard_sql(table, column, nullable, expected, action, if_not_exists=True)
+            )
+
+
+def _normalise_schema_sql(sql: str) -> str:
+    return "".join(
+        sql.lower().replace('"', "").replace("`", "").replace("[", "").replace("]", "").split()
+    )
+
+
+def validate_reconstruction_indexes(connection: sqlite3.Connection) -> None:
+    """Reject operator indexes that reuse a canonical name with different SQL."""
+    for name, expected in CANONICAL_INDEX_SQL.items():
+        actual = _schema_sql(connection, "index", name)
+        if actual is not None and _normalise_schema_sql(actual) != _normalise_schema_sql(expected):
+            raise DatabaseIntegrityError(
+                f"Index {name!r} has an unsupported definition; only the canonical "
+                "application-managed index may use this name"
+            )
+
+
+def validate_reconstruction_layouts(connection: sqlite3.Connection) -> None:
+    """Reject unsupported columns/constraints before a table is rebuilt."""
+    for table, expected_columns in LEGACY_TABLE_COLUMNS.items():
+        if not _table_exists(connection, table):
+            raise DatabaseIntegrityError(f"Required table {table} is missing")
+        actual_columns = tuple(
+            (row[1], row[2].upper(), row[3], row[4], row[5], row[6])
+            for row in connection.execute(f"PRAGMA table_xinfo({_quote_identifier(table)})")
+        )
+        if actual_columns != expected_columns:
+            actual_names = {column[0] for column in actual_columns}
+            expected_names = {column[0] for column in expected_columns}
+            extras = sorted(actual_names - expected_names)
+            missing = sorted(expected_names - actual_names)
+            detail = []
+            if extras:
+                detail.append("additional columns: " + ", ".join(extras))
+            if missing:
+                detail.append("missing columns: " + ", ".join(missing))
+            generated = sorted(column[0] for column in actual_columns if column[5] != 0)
+            if generated:
+                detail.append("generated/hidden columns: " + ", ".join(generated))
+            if not detail:
+                detail.append("column definitions, defaults or generated-column flags differ")
+            raise DatabaseIntegrityError(
+                f"Table {table} is not a supported historical layout ({'; '.join(detail)})"
+            )
+        row = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        actual_sql = row[0] if row else ""
+        supported_sql = {
+            _normalise_schema_sql(LEGACY_TABLE_SQL[table]),
+            _normalise_schema_sql(
+                {
+                    "games": GAMES_HARDENED_SQL,
+                    "account_tokens": ACCOUNT_TOKENS_HARDENED_SQL,
+                    "account_mail": ACCOUNT_MAIL_HARDENED_SQL,
+                }[table]
+            ),
+        }
+        if _normalise_schema_sql(actual_sql) not in supported_sql:
+            raise DatabaseIntegrityError(
+                f"Table {table} has unsupported constraints or table options; "
+                "only the canonical application-managed layout is migratable"
+            )
+
+
+def _application_tables(connection: sqlite3.Connection) -> list[str]:
+    return [
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    ]
+
+
+def _incoming_foreign_keys(
+    connection: sqlite3.Connection, parent: str
+) -> list[tuple[str, tuple[str, ...], str, str]]:
+    """Return (child table, child columns, on_update, on_delete) for one parent."""
+    incoming = []
+    for table in _application_tables(connection):
+        grouped: dict[int, list[sqlite3.Row]] = {}
+        for row in connection.execute(f"PRAGMA foreign_key_list({_quote_identifier(table)})"):
+            grouped.setdefault(int(row[0]), []).append(row)
+        for rows in grouped.values():
+            if rows[0][2] != parent:
+                continue
+            child_columns = tuple(row[3] for row in sorted(rows, key=lambda row: row[1]))
+            incoming.append((table, child_columns, rows[0][5], rows[0][6]))
+    return incoming
+
+
+def _attached_triggers(connection: sqlite3.Connection, table: str) -> list[str]:
+    return [
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)
+        )
+    ]
+
+
+def _format_incoming_foreign_key(
+    child: str, columns: tuple[str, ...], on_update: str, on_delete: str
+) -> str:
+    return f"{child}({','.join(columns)}) ON UPDATE {on_update} ON DELETE {on_delete}"
+
+
+def validate_reconstruction_safety(connection: sqlite3.Connection) -> None:
+    """Reject custom incoming relationships that DROP/rebuild could act on."""
+    for parent in RECONSTRUCTED_TABLES:
+        for child, columns, on_update, on_delete in _incoming_foreign_keys(connection, parent):
+            if parent == "games" and child == "game_participants":
+                continue
+            raise DatabaseIntegrityError(
+                f"Unsupported incoming foreign key "
+                f"{_format_incoming_foreign_key(child, columns, on_update, on_delete)} "
+                f"references reconstructed table {parent}; remove it or restore from a "
+                "compatible application-managed schema"
+            )
+
+
+CANONICAL_CLEANUP_TRIGGERS = {
+    "training_workers": frozenset(
+        {"training_workers_data_json_insert_guard", "training_workers_data_json_update_guard"}
+    )
+}
+
+
+def validate_cleanup_safety(
+    connection: sqlite3.Connection, tables: Iterable[str] = MIGRATION_CLEANUP_TABLES
+) -> None:
+    """Reject operator triggers and incoming FKs that automatic cleanup could fire."""
+    for table in tables:
+        allowed = CANONICAL_CLEANUP_TRIGGERS.get(table, frozenset())
+        attached = set(_attached_triggers(connection, table))
+        triggers = [name for name in sorted(attached) if name not in allowed]
+        if triggers:
+            raise DatabaseIntegrityError(
+                f"Automatic cleanup of {table} is unsafe because operator trigger(s) "
+                f"{', '.join(sorted(triggers))} are attached"
+            )
+        for action in ("insert", "update"):
+            name = f"{table}_data_json_{action}_guard"
+            if name not in attached:
+                continue
+            expected = json_guard_sql(
+                table, "data", False, ("object",), action, if_not_exists=False
+            )
+            if _normalise_schema_sql(_schema_sql(connection, "trigger", name) or "") != (
+                _normalise_schema_sql(expected)
+            ):
+                raise DatabaseIntegrityError(
+                    f"Automatic cleanup of {table} is unsafe because trigger {name!r} "
+                    "is not canonical"
+                )
+        for child, columns, on_update, on_delete in _incoming_foreign_keys(connection, table):
+            raise DatabaseIntegrityError(
+                f"Automatic cleanup of {table} is unsafe because of incoming foreign key "
+                f"{_format_incoming_foreign_key(child, columns, on_update, on_delete)}"
+            )
+
+
+def validate_restore_mutation_safety(connection: sqlite3.Connection) -> None:
+    """Validate account replacement and capability cleanup before restore writes."""
+    validate_cleanup_safety(connection, RESTORE_CLEANUP_TABLES)
+    for table in RESTORE_REPLACED_TABLES:
+        triggers = _attached_triggers(connection, table)
+        if triggers:
+            raise DatabaseIntegrityError(
+                f"Restore replacement of {table} is unsafe because operator trigger(s) "
+                f"{', '.join(sorted(triggers))} are attached"
+            )
+        for child, columns, on_update, on_delete in _incoming_foreign_keys(connection, table):
+            if table == "accounts" and on_delete == "NO ACTION":
+                continue
+            if (
+                table == "accounts"
+                and child in {"account_tokens", "account_mail"}
+                and on_delete == "CASCADE"
+            ):
+                continue
+            raise DatabaseIntegrityError(
+                f"Restore replacement of {table} is unsafe because of incoming foreign key "
+                f"{_format_incoming_foreign_key(child, columns, on_update, on_delete)}"
             )
 
 
@@ -392,25 +706,25 @@ def _quote_identifier(name: str) -> str:
 
 def _capture_schema_objects(
     connection: sqlite3.Connection,
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Capture all views and triggers before reconstruction.
+) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+    """Capture views and triggers in their original creation order.
 
     Dropping and recreating every supported view/trigger avoids unreliable SQL
-    substring dependency detection. Definitions on retained tables, views that
-    reference a rebuilt table and triggers on other tables that reference it are
-    all restored after the table names are authoritative again.
+    substring dependency detection. Keeping sqlite_master rowid order preserves
+    the effective creation order of multiple triggers on the same table/event.
     """
     views = [
         (row[0], row[1])
         for row in connection.execute(
-            "SELECT name,sql FROM sqlite_master WHERE type='view' AND sql IS NOT NULL ORDER BY name"
+            "SELECT name,sql FROM sqlite_master "
+            "WHERE type='view' AND sql IS NOT NULL ORDER BY rowid"
         )
     ]
     triggers = [
-        (row[0], row[1])
+        (row[0], row[1], row[2])
         for row in connection.execute(
-            "SELECT name,sql FROM sqlite_master "
-            "WHERE type='trigger' AND sql IS NOT NULL ORDER BY name"
+            "SELECT name,tbl_name,sql FROM sqlite_master "
+            "WHERE type='trigger' AND sql IS NOT NULL ORDER BY rowid"
         )
     ]
     return views, triggers
@@ -419,48 +733,119 @@ def _capture_schema_objects(
 def _drop_schema_objects(
     connection: sqlite3.Connection,
     views: list[tuple[str, str]],
-    triggers: list[tuple[str, str]],
+    triggers: list[tuple[str, str, str]],
 ) -> None:
-    for name, _sql in triggers:
+    for name, _table, _sql in triggers:
         connection.execute(f"DROP TRIGGER IF EXISTS {_quote_identifier(name)}")
     for name, _sql in views:
         connection.execute(f"DROP VIEW IF EXISTS {_quote_identifier(name)}")
 
 
+def _trigger_event(sql: str) -> tuple[str, tuple[str, ...]] | None:
+    match = re.search(
+        r"\b(?:BEFORE|AFTER|INSTEAD\s+OF)\s+"
+        r"(INSERT|DELETE|UPDATE(?:\s+OF\s+([^\s]+(?:\s*,\s*[^\s]+)*))?)\s+ON\b",
+        sql,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    action = match.group(1).split()[0].upper()
+    columns: tuple[str, ...] = ()
+    if match.group(2):
+        columns = tuple(
+            column.strip().strip('"`[]') for column in match.group(2).split(",") if column.strip()
+        )
+    return action, columns
+
+
+def _validate_recreated_triggers(
+    connection: sqlite3.Connection, triggers: list[tuple[str, str, str]]
+) -> None:
+    """Compile representative trigger events with EXPLAIN; never execute them."""
+    for name, table, sql in triggers:
+        event = _trigger_event(sql)
+        if event is None:
+            raise DatabaseIntegrityError(
+                f"Cannot validate unsupported trigger {name!r} on {table!r}"
+            )
+        action, update_columns = event
+        quoted_table = _quote_identifier(table)
+        if action == "INSERT":
+            statements = [
+                f"EXPLAIN INSERT INTO {quoted_table} SELECT * FROM {quoted_table} WHERE 0"
+            ]
+        elif action == "DELETE":
+            statements = [f"EXPLAIN DELETE FROM {quoted_table} WHERE 0"]
+        else:
+            columns = update_columns or tuple(
+                row[1]
+                for row in connection.execute(f"PRAGMA table_xinfo({quoted_table})")
+                if not row[6]
+            )
+            statements = [
+                f"EXPLAIN UPDATE {quoted_table} SET {_quote_identifier(column)}="
+                f"{_quote_identifier(column)} WHERE 0"
+                for column in columns
+            ]
+        for statement in statements:
+            try:
+                connection.execute(statement).fetchall()
+            except sqlite3.Error as error:
+                raise DatabaseIntegrityError(
+                    f"Recreated trigger {name!r} on {table!r} is not usable: {error}"
+                ) from error
+
+
+def validate_existing_triggers(connection: sqlite3.Connection) -> None:
+    triggers = [
+        (row[0], row[1], row[2])
+        for row in connection.execute(
+            "SELECT name,tbl_name,sql FROM sqlite_master "
+            "WHERE type='trigger' AND sql IS NOT NULL ORDER BY rowid"
+        )
+    ]
+    _validate_recreated_triggers(connection, triggers)
+
+
 def _restore_schema_objects(
     connection: sqlite3.Connection,
     views: list[tuple[str, str]],
-    triggers: list[tuple[str, str]],
+    triggers: list[tuple[str, str, str]],
 ) -> None:
+    # Create every view first. SQLite permits a view to reference a view that is
+    # created later, so validation must not run until the full inventory exists.
     for name, sql in views:
         try:
             connection.execute(sql)
-            # A view may be accepted while referencing a table that this migration
-            # removed. Compile and resolve it before publication so an unusable
-            # operator view is rejected instead of silently retained.
+        except sqlite3.Error as error:
+            raise DatabaseIntegrityError(
+                f"Cannot recreate view {name!r} after table reconstruction: {error}"
+            ) from error
+    for name, _sql in views:
+        try:
+            # Resolve the complete view now that all definitions are present.
             connection.execute(f"SELECT * FROM {_quote_identifier(name)} LIMIT 0").fetchall()
         except sqlite3.Error as error:
             raise DatabaseIntegrityError(
                 f"Cannot preserve usable view {name!r} after table reconstruction: {error}"
             ) from error
-    for name, sql in triggers:
+    for name, _table, sql in triggers:
         try:
             connection.execute(sql)
         except sqlite3.Error as error:
             raise DatabaseIntegrityError(
                 f"Cannot preserve trigger {name!r} after table reconstruction: {error}"
             ) from error
+    _validate_recreated_triggers(connection, triggers)
 
 
 def _rebuild_account_tokens(connection: sqlite3.Connection) -> None:
     extra = _additional_indexes(connection, "account_tokens", {"account_token_expiry"})
     connection.execute(
-        """CREATE TABLE account_tokens_integrity_new (
-            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-            purpose TEXT NOT NULL CHECK(purpose IN ('verify','reset')),
-            token_hash TEXT NOT NULL UNIQUE, email_version INTEGER NOT NULL,
-            address_hash TEXT NOT NULL, created_at REAL NOT NULL, expires REAL NOT NULL,
-            consumed_at REAL, PRIMARY KEY(account_id,purpose))"""
+        ACCOUNT_TOKENS_HARDENED_SQL.replace(
+            "CREATE TABLE account_tokens", "CREATE TABLE account_tokens_integrity_new", 1
+        )
     )
     connection.execute(
         """INSERT INTO account_tokens_integrity_new
@@ -470,7 +855,7 @@ def _rebuild_account_tokens(connection: sqlite3.Connection) -> None:
     )
     connection.execute("DROP TABLE account_tokens")
     connection.execute("ALTER TABLE account_tokens_integrity_new RENAME TO account_tokens")
-    connection.execute("CREATE INDEX IF NOT EXISTS account_token_expiry ON account_tokens(expires)")
+    connection.execute(CANONICAL_INDEX_SQL["account_token_expiry"])
     for statement in extra:
         connection.execute(statement)
 
@@ -478,14 +863,9 @@ def _rebuild_account_tokens(connection: sqlite3.Connection) -> None:
 def _rebuild_account_mail(connection: sqlite3.Connection) -> None:
     extra = _additional_indexes(connection, "account_mail", {"account_mail_due"})
     connection.execute(
-        """CREATE TABLE account_mail_integrity_new (
-            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-            purpose TEXT NOT NULL CHECK(purpose IN ('verify','reset')),
-            generation TEXT NOT NULL, email_version INTEGER NOT NULL,
-            address_hash TEXT NOT NULL, status TEXT NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
-            next_attempt REAL NOT NULL, lease_id TEXT, lease_until REAL,
-            PRIMARY KEY(account_id,purpose))"""
+        ACCOUNT_MAIL_HARDENED_SQL.replace(
+            "CREATE TABLE account_mail", "CREATE TABLE account_mail_integrity_new", 1
+        )
     )
     connection.execute(
         """INSERT INTO account_mail_integrity_new
@@ -495,28 +875,15 @@ def _rebuild_account_mail(connection: sqlite3.Connection) -> None:
     )
     connection.execute("DROP TABLE account_mail")
     connection.execute("ALTER TABLE account_mail_integrity_new RENAME TO account_mail")
-    connection.execute(
-        "CREATE INDEX IF NOT EXISTS account_mail_due ON account_mail(status,next_attempt)"
-    )
+    connection.execute(CANONICAL_INDEX_SQL["account_mail_due"])
     for statement in extra:
         connection.execute(statement)
 
 
 def _rebuild_games(connection: sqlite3.Connection) -> None:
     extra = _additional_indexes(connection, "games", {"games_owner", "games_category_owner"})
-    allowed = ", ".join(repr(value) for value in GAME_CATEGORIES)
     connection.execute(
-        f"""CREATE TABLE games_integrity_new (
-            id TEXT PRIMARY KEY,
-            version INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            data TEXT NOT NULL CHECK(
-                CASE WHEN json_valid(data) THEN json_type(data)='object' ELSE 0 END
-            ),
-            owner_account_id TEXT REFERENCES accounts(id),
-            category TEXT NOT NULL DEFAULT 'account-single-player'
-                CHECK(category IN ({allowed}))
-        )"""
+        GAMES_HARDENED_SQL.replace("CREATE TABLE games", "CREATE TABLE games_integrity_new", 1)
     )
     connection.execute(
         """INSERT INTO games_integrity_new
@@ -524,69 +891,38 @@ def _rebuild_games(connection: sqlite3.Connection) -> None:
     )
     connection.execute("DROP TABLE games")
     connection.execute("ALTER TABLE games_integrity_new RENAME TO games")
-    connection.execute("CREATE INDEX IF NOT EXISTS games_owner ON games(owner_account_id)")
-    connection.execute(
-        "CREATE INDEX IF NOT EXISTS games_category_owner "
-        "ON games(category,owner_account_id,created_at DESC)"
-    )
+    connection.execute(CANONICAL_INDEX_SQL["games_owner"])
+    connection.execute(CANONICAL_INDEX_SQL["games_category_owner"])
     for statement in extra:
         connection.execute(statement)
 
 
-def _require_object(connection: sqlite3.Connection, kind: str, name: str, message: str) -> None:
-    if (
-        connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type=? AND name=?", (kind, name)
-        ).fetchone()
-        is None
-    ):
-        raise DatabaseIntegrityError(message)
-
-
-def _trigger_sql(connection: sqlite3.Connection, name: str) -> str | None:
+def _schema_sql(connection: sqlite3.Connection, kind: str, name: str) -> str | None:
     row = connection.execute(
-        "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+        "SELECT sql FROM sqlite_master WHERE type=? AND name=?", (kind, name)
     ).fetchone()
     return row[0] if row else None
 
 
-def _require_trigger(connection: sqlite3.Connection, name: str, *fragments: str) -> None:
-    sql = _trigger_sql(connection, name)
-    if sql is None:
-        raise DatabaseIntegrityError(f"Required database trigger {name} is missing")
-    missing = [fragment for fragment in fragments if fragment not in sql]
-    if missing:
+def _verify_schema_sql(connection: sqlite3.Connection, kind: str, name: str, expected: str) -> None:
+    actual = _schema_sql(connection, kind, name)
+    if actual is None:
+        raise DatabaseIntegrityError(f"Required {kind} {name!r} is missing")
+    if _normalise_schema_sql(actual) != _normalise_schema_sql(expected):
         raise DatabaseIntegrityError(
-            f"Database trigger {name} does not enforce the expected invariant"
+            f"Required {kind} {name!r} does not match its canonical definition"
         )
 
 
-def _verify_hardened_schema(connection: sqlite3.Connection) -> None:
-    _require_object(connection, "table", "games", "games table is missing after migration")
-    for index in (
-        "games_owner",
-        "games_category_owner",
-        "account_token_expiry",
-        "account_mail_due",
-    ):
-        _require_object(connection, "index", index, f"Required index {index} is missing")
+def verify_hardened_schema(connection: sqlite3.Connection) -> None:
+    _verify_schema_sql(connection, "table", "games", GAMES_HARDENED_SQL)
+    _verify_schema_sql(connection, "table", "account_tokens", ACCOUNT_TOKENS_HARDENED_SQL)
+    _verify_schema_sql(connection, "table", "account_mail", ACCOUNT_MAIL_HARDENED_SQL)
     if _table_exists(connection, "game_participants"):
         raise DatabaseIntegrityError("game_participants was not removed")
 
-    games_sql = connection.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='games'"
-    ).fetchone()[0]
-    allowed = ", ".join(repr(value) for value in GAME_CATEGORIES)
-    required_games_fragments = (
-        "json_valid(data)",
-        "json_type(data)='object'",
-        f"CHECK(category IN ({allowed}))",
-    )
-    if any(fragment not in games_sql for fragment in required_games_fragments):
-        raise DatabaseIntegrityError("games constraints are missing after migration")
-    for redundant in ("games_data_json_insert_guard", "games_data_json_update_guard"):
-        if _trigger_sql(connection, redundant) is not None:
-            raise DatabaseIntegrityError(f"games.data has a redundant JSON guard {redundant}")
+    for name, sql in CANONICAL_INDEX_SQL.items():
+        _verify_schema_sql(connection, "index", name, sql)
 
     for table, child, parent, parent_column, on_update, on_delete in REQUIRED_FOREIGN_KEYS:
         expected = (child, parent, parent_column, on_update, on_delete)
@@ -596,32 +932,38 @@ def _verify_hardened_schema(connection: sqlite3.Connection) -> None:
         }
         if expected not in actual:
             raise DatabaseIntegrityError(
-                f"{table}.{child} is missing its expected foreign key to "
-                f"{parent}.{parent_column} ({on_delete})"
+                f"Table {table} is missing its canonical foreign key "
+                f"{child} -> {parent}.{parent_column} ({on_delete})"
             )
 
-    for table, column, _identifiers_, _nullable, _expected in JSON_GUARDED_DOCUMENTS:
+    for table, column, _identifiers_, nullable, expected_types in JSON_GUARDED_DOCUMENTS:
         actions = ("insert", "update") if table not in APPEND_ONLY_TABLES else ("insert",)
         for action in actions:
-            _require_trigger(
+            name = f"{table}_{column}_json_{action}_guard"
+            _verify_schema_sql(
                 connection,
-                f"{table}_{column}_json_{action}_guard",
-                "json_valid(NEW." + column + ")",
-                "json_type(NEW." + column + ")",
-                "RAISE(ABORT",
+                "trigger",
+                name,
+                json_guard_sql(table, column, nullable, expected_types, action),
             )
 
     for table in APPEND_ONLY_TABLES:
         for action in ("update", "delete"):
-            _require_trigger(
+            name = f"{table}_{action}_immutable"
+            _verify_schema_sql(
                 connection,
-                f"{table}_{action}_immutable",
-                f"BEFORE {action.upper()} ON {table}",
-                "RAISE(ABORT",
+                "trigger",
+                name,
+                append_only_trigger_sql(table, action),
             )
 
 
-def migrate_database_integrity(connection: sqlite3.Connection) -> None:
+def migrate_database_integrity(
+    connection: sqlite3.Connection,
+    *,
+    preflight_complete: bool = False,
+    validated_json: Iterable[tuple[str, str]] = (),
+) -> None:
     """Validate and harden the schema inside the caller's migration transaction.
 
     Execution is permanently gated on schema 27, not on the current global
@@ -629,27 +971,32 @@ def migrate_database_integrity(connection: sqlite3.Connection) -> None:
     these tables or losing columns added afterwards.
     """
     require_foreign_keys(connection)
-    remove_redundant_json_guards(connection)
 
     current = int(connection.execute("PRAGMA user_version").fetchone()[0])
     if current >= INTEGRITY_SCHEMA_VERSION:
         return
 
-    # The pre-migration validation normally runs before additive DDL. Re-run the
-    # stage-specific checks here so tables/columns created by those migrations are
-    # covered and a direct caller cannot skip validation.
-    _integrity_check(connection, "before migration")
-    _check_json_documents(connection)
-    _check_game_categories(connection, required=True)
-    _check_game_participants(connection)
-    removed = _remove_orphaned_ephemeral_rows(connection)
-    _log_removed_orphans(removed)
-    violations = _foreign_key_violations(connection)
-    if violations:
-        raise DatabaseIntegrityError(
-            "Foreign-key violations must be resolved before upgrading: "
-            + _format_foreign_key_violations(violations)
-        )
+    # Store runs the pre-migration stage before additive DDL. Direct callers and
+    # tests may not, so retain the complete preflight in that case. When it has
+    # already run, only validate schema/data newly created by those migrations.
+    if not preflight_complete:
+        _integrity_check(connection, "before migration")
+        _check_json_documents(connection)
+        _check_game_categories(connection, required=False)
+        _check_game_participants(connection)
+        validate_reconstruction_safety(connection)
+        validate_cleanup_safety(connection)
+        removed = _remove_orphaned_ephemeral_rows(connection)
+        _log_removed_orphans(removed)
+        violations = _foreign_key_violations(connection)
+        if violations:
+            raise DatabaseIntegrityError(
+                "Foreign-key violations must be resolved before upgrading: "
+                + _format_foreign_key_violations(violations)
+            )
+    else:
+        _check_json_documents(connection, skip=validated_json)
+        _check_game_categories(connection, required=True)
 
     if _table_exists(connection, "game_participants"):
         for row in connection.execute(
@@ -660,6 +1007,8 @@ def migrate_database_integrity(connection: sqlite3.Connection) -> None:
                 "before the obsolete table can be reconstructed"
             )
 
+    validate_reconstruction_layouts(connection)
+    validate_reconstruction_indexes(connection)
     counts_before = {
         table: _count(connection, table) for table in ("games", "account_tokens", "account_mail")
     }
@@ -694,4 +1043,4 @@ def migrate_database_integrity(connection: sqlite3.Connection) -> None:
             + _format_foreign_key_violations(foreign_check)
         )
     _integrity_check(connection, "after migration")
-    _verify_hardened_schema(connection)
+    verify_hardened_schema(connection)

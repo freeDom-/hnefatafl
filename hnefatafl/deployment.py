@@ -6065,6 +6065,7 @@ for name, validate in (
             not callable(getattr(module, "retain_online_on_restore", None))
             or not callable(getattr(module, "pause_online_after_restore", None))
             or not callable(getattr(module, "validate_restore_candidate", None))
+            or not callable(getattr(module, "validate_restore_mutation_safety", None))
             or not callable(getattr(module, "configure_connection", None))
         ):
             raise DeploymentError(
@@ -6950,6 +6951,10 @@ for name, validate in (
                 # checked before commit.
                 copy.execute("PRAGMA defer_foreign_keys=ON")
                 try:
+                    try:
+                        support.validate_restore_mutation_safety(copy)
+                    except ValueError as error:
+                        raise DeploymentError(f"Restore candidate rejected: {error}") from error
                     # Remove saved sessions/tokens/mail before replacing accounts.
                     # They are capabilities, never restored user data. Cascading
                     # token/mail keys must not run after account replacement.
@@ -6994,6 +6999,10 @@ for name, validate in (
                 copy.execute("BEGIN IMMEDIATE")
                 copy.execute("PRAGMA defer_foreign_keys=ON")
                 try:
+                    try:
+                        support.validate_restore_mutation_safety(copy)
+                    except ValueError as error:
+                        raise DeploymentError(f"Restore candidate rejected: {error}") from error
                     self.revoke_restore_capabilities(copy)
                     try:
                         support.pause_online_after_restore(

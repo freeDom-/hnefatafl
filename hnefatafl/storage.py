@@ -85,8 +85,9 @@ class Store:
             # Schema-27 validation must precede expression indexes and historical
             # backfills that decode JSON or depend on valid relationships.
             integrity_required = integrity_migration_required(connection)
+            validated_json: frozenset[tuple[str, str]] = frozenset()
             if integrity_required:
-                validate_pre_migration(connection)
+                validated_json = frozenset(validate_pre_migration(connection))
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS jobs_status ON jobs(json_extract(data, '$.status'))"
             )
@@ -162,7 +163,11 @@ class Store:
             # Version 27 validates existing data, rebuilds only the tables that
             # need new constraints, and verifies the result before the schema
             # version is published.
-            migrate_database_integrity(connection)
+            migrate_database_integrity(
+                connection,
+                preflight_complete=integrity_required,
+                validated_json=validated_json,
+            )
             connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         # Reserve historical humans, including tombstones, in a stable order.
         # Saved game JSON and model/checkpoint bytes are never rewritten.
