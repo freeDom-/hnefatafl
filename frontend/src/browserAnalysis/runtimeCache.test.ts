@@ -291,7 +291,7 @@ describe('persistent runtime Cache Storage', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    void locks.request(
+    const held = locks.request(
       'hnefatafl-analysis-active-runtime-v1:aaaaaaaaaaaaaaaa',
       { mode: 'shared' },
       () => gate,
@@ -302,7 +302,7 @@ describe('persistent runtime Cache Storage', () => {
     expect(blocked.admitted).toBe(false);
     await expect(cache.match(oldUrl)).resolves.toBeDefined();
     release();
-    await Promise.resolve();
+    await held;
     const allowed = await asset.prepare('bbbbbbbbbbbbbbbb', [file], async () => payload.buffer, 12);
     expect(allowed.admitted).toBe(true);
     await expect(cache.match(oldUrl)).resolves.toBeUndefined();
