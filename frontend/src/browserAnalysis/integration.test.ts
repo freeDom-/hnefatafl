@@ -234,6 +234,7 @@ function api(overrides: Record<string, unknown> = {}) {
   return {
     availability: vi.fn(async () => ({ enabled: true })),
     initialize: vi.fn(async () => ({ state: 'ready' })),
+    promoteOfflineReadiness: vi.fn(async () => true),
     listModels: vi.fn(async () => [model]),
     downloadModel: vi.fn(async () => ({
       sha256: model.onnxSha256,
