@@ -25,6 +25,10 @@ local or remote publication. Record model and actor setup separately and include
 in end-to-end wall time. Report requested and effective workers and concurrency,
 per-model batch occupancy, completed decisions and fixed-work replay comparisons.
 Label API timings with the transport used and record how frequently reads ran.
+When comparing execution strategies, measure short series and larger series
+separately. The same initialization cost can dominate the wall time of a short
+series and contribute little to a longer run. Compare replay hashes and completed
+simulations before attributing a throughput difference to scheduling.
 See [AI Testing timing](ai-tournaments.md#fairness-requirements).
 
 ## Fair comparisons

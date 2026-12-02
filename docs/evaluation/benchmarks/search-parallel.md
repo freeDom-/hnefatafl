@@ -485,3 +485,12 @@ The ranges overlap in both comparisons. These runs establish matching work on
 the tested CPU paths and provide no evidence of a consistent timing change.
 See [raw regression samples](evidence/ai-tournament-pr133-review-cpu.json.gz)
 and [tournament measurements](ai-tournament-throughput.md#different-checkpoint-mcts-after-pr-133-review).
+
+The shutdown follow-up repeated both workloads on `9755f9b` and `9a6b7a6`.
+Each revision contributed six warmed samples from two fresh processes. The
+second pair reversed the source order. Evaluation moved from a median of
+1.110 s (1.061–1.142 s) to 1.163 s (1.130–1.271 s). Self-play moved from
+2.637 s (2.623–2.715 s) to 2.707 s (2.638–2.762 s). Work fingerprints matched
+across every sample. These short two-CPU measurements have overlapping timing
+ranges. The same follow-up ran a CPU model update and checkpoint reload while
+a tournament was active. [Raw follow-up samples](evidence/ai-tournament-pr133-reliability-cpu.json.gz)

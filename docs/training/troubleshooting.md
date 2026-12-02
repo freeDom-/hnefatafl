@@ -59,8 +59,10 @@ parameter and preserve the entered values.
 If an AI Testing series waits for a worker, check the worker heartbeat, application
 version, AI Testing capability and the requested inference device. A tournament-capable worker finishes
 its existing jobs before it starts the comparison. If the process stops, inspect
-the worker log and use the saved results to identify the games that finished. A
-worker restart can retry a pending result report while the same lease is valid.
+the worker log and use the saved results to identify the games received by the
+server. A worker restart under the same valid lease retries pending reports and
+sends the committed results. A forced stop can leave later work outside that
+saved progress. See [remote publication and recovery](../development/worker-protocol.md#ai-testing).
 See [AI Testing throughput](performance.md#ai-testing-throughput) for memory and
 thread settings.
 

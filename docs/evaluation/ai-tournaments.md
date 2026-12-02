@@ -60,6 +60,9 @@ stored with the history.
 Export writes the comparison configuration/result. Import validates fields instead
 of accepting arbitrary client configuration. Stopping a running series and deleting
 its data are separate actions; deletion protects live references.
+Use retained games when calculating results from an interrupted series. Saved
+move-cap truncations, failures and pending games without a retained result have
+separate counts.
 
 ## Limits
 

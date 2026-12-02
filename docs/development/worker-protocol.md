@@ -61,17 +61,29 @@ lease renewal runs during transfer, verification, initialization, execution and
 final publication. It also carries cancellation, and leaves the report sequence
 and acknowledged spool offset untouched.
 
-The worker persists each bounded report, its sequence and its end offset before
-sending it. It advances the acknowledged offset after the server acknowledges
-that report. On retry or restart it resends the pending payload exactly. The server
+The executor appends complete game records, flushes them, and atomically replaces
+its progress snapshot with the effective settings and committed spool byte offset.
+Each new report uses one snapshot and reads only records within its boundary.
+The supervisor persists the bounded payload, sequence and report end offset before
+sending it. It advances the acknowledged offset only when the server acknowledges
+that report. Retries and restarts resend the pending payload exactly. The server
 commits a payload digest with the result delta and acknowledges an identical retry.
-A conflicting payload or a stale sequence returns a conflict.
+A conflicting payload or a stale sequence returns a conflict. The byte boundary and
+journal format are worker-local. The wire protocol and advertised capability stay
+at AI tournament protocol 2.
 
 The server validates moves and derives turn counts and outcomes from legal replays. It checks
 worker-reported search and inference diagnostics against typed limits, replay
 counters and requested configuration. Malformed requests return a validation error
 with a redacted response. Replay validation establishes legality and
 the outcome. Search work and hardware use remain worker-reported measurements.
-Completion requires every scheduled index. A graceful worker shutdown drains retained
-results before sending the terminal status. Revoked or expired leases lose write
-authority. See [AI Testing authority](ai-testing.md) and the [worker API](api/README.md#worker-api).
+After executor exit, the supervisor retries any pending report and drains through the
+final snapshot's byte offset. It sends the final metrics even when the offset is already
+acknowledged. Revoked or expired leases lose write authority. A crash between a spool
+write and replacement of the progress snapshot can leave an uncommitted suffix, which
+the supervisor excludes from reports. When recovering an older manifest without byte
+boundaries, the supervisor can scan the complete records once the legacy executor
+has stopped and effective execution metadata is available. An incomplete trailing
+record is outside that prefix. Recovery assumes the worker filesystem remains
+available across process restarts. See [AI Testing authority](ai-testing.md) and the
+[worker API](api/README.md#worker-api).

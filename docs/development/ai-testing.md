@@ -72,14 +72,23 @@ earlier games are still running. A historical replay without game indices uses i
 recorded list position. Remote publication validates the scheduled opening and
 replays submitted moves on the authoritative engine before scoring the result.
 
-Cancellation stops admission, interrupts incomplete searches and drains successful
-results before publication. The executor owns graceful shutdown and reaps its actors.
-A process-group kill bounds forced termination. A healthy remote lease lets the
-worker drain completed spool entries during shutdown. A hard kill or expired lease
-can lose buffered updates. A move-cap truncation is recorded separately from failure,
-cancellation and a rule draw. A completed series requires a result for every scheduled
-game. Terminal series remain readable after model deletion. An active series protects
-its referenced checkpoints.
+Cancellation and fatal execution errors stop game admission and signal unfinished
+searches. The coordinator drains successful futures and actor messages before its final
+report. It releases games waiting for inference while the current native call retains
+its session until it returns. A pipe closure observed during cancellation is expected.
+An actor-reported error or failed inference still fails the series. The local coordinator
+receives a graceful termination signal and reaps its children. The manager escalates
+to a process-group kill after two seconds if the coordinator is still running.
+
+A healthy remote lease lets the supervisor deliver the final committed spool prefix and
+metrics after the executor stops. The [worker protocol](worker-protocol.md#ai-testing)
+defines that boundary and the recovery rules. A completed series requires a retained
+result for every scheduled game. Terminal settlement updates the summary and result
+metrics in one transaction. Active games become zero, ETA is cleared, and pending games
+are the scheduled games left after subtracting retained results and recorded failures.
+Move-cap truncations are retained results and count separately from rule draws. A
+stopped search produces no game result. Terminal series remain readable after model
+deletion. An active series protects its referenced checkpoints.
 
 ## API
 

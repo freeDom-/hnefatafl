@@ -139,6 +139,9 @@ chosen for each run. See
 A running series shows saved, active and pending games, with unfinished or failed
 games reported separately. The detail panel shows elapsed time, estimated remaining
 time, throughput, and the effective strategy, limits and device when available.
+Once the series ends, the active count drops to zero and the remaining-time
+estimate clears. Pending games are those that still have no saved result or
+recorded failure.
 
 ![AI testing results](../assets/training/training-ai-testing.jpg)
 

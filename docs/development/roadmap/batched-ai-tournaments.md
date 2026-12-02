@@ -33,6 +33,11 @@ search settings, authority and recoverability for local and remote comparisons.
 | F08 Publication | Measured the persisted paths and incrementally aggregates validated replay deltas | Profile sustained published workloads on the target deployment |
 | F09 Remote diagnostics | Typed measurements and replay-derived decision counts | Keep measurements identified as worker-reported |
 | F10 Different-model MCTS | Shared search actors with local PyTorch or parent-owned inference. The 32-game CPU fixture exceeded the 1.5× target with matching work | Repeat at higher CPU budgets and on CUDA, OpenVINO GPU and MPS |
+| F11 Final report drain | Acknowledges the stopped executor's full publication boundary and final metrics. Covers empty lost acknowledgements, multiple batches, restart and cancellation | — |
+| F12 Coherent worker snapshots | Atomically commits spool offsets with progress and effective settings. Covers concurrent publication and recovery of modern and legacy manifests | — |
+| F13 Fatal execution stop | Stops unfinished searches and drains successful results. Covers threaded games, spawned CPU workers, cooperative search, actor exits and shared inference | Sustained cancellation on accelerator hardware |
+| F14 Terminal progress | Settles both saved counter projections and preserves replays and execution settings. Covers normal finish, cancellation, forced process-group exit, failure, revocation, lease expiry and application shutdown | Measure local graceful shutdown with larger actors and accelerator workloads |
+| F15 Automatic CPU strategy | Retains the conservative default after comparing short and long trials. Documents when to select Batched explicitly | Repeat with trained checkpoints, larger networks and larger CPU allocations before selecting a broader policy |
 
 Different-checkpoint CPU acceptance requires repeated 32-game or larger paired
 series, identical seeds and budgets, and no systematic loss of completed work or

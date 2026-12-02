@@ -85,5 +85,6 @@ Select an enrolled compatible worker in the comparison's advanced settings. The
 worker finishes existing jobs before running the series and handles the whole
 comparison on that worker. The device menu reflects the worker's reported hardware.
 Update the worker if it lacks the current AI Testing capability. Saved results show
-its effective execution settings.
+its effective execution settings. After stopping a series, give the worker time
+to send completed games under its lease.
 See [AI Testing](interface.md#ai-testing) and [remote troubleshooting](troubleshooting.md#remote-workers).

@@ -142,14 +142,17 @@ increase peak tensor memory.
 Start with **Automatic** and the [execution defaults](parameters.md#ai-testing-execution).
 Automatic keeps PyTorch CPU, OpenVINO CPU and MPS neural comparisons sequential and
 uses batching for CUDA and OpenVINO GPU. Classical comparisons can use the available
-CPU search processes. For a larger PyTorch CPU comparison between different
-checkpoints, select **Batched** and start with 16 concurrent games, a maximum batch
-of 16 and two CPU search processes on an executor with two available CPUs. Each
+CPU search processes. In short PyTorch CPU comparisons, process startup can absorb
+the time saved during search. For a larger comparison between different checkpoints,
+select **Batched** and start with 16 concurrent games, a maximum batch of 16 and two
+CPU search processes on an executor with two available CPUs. Try a game and batch
+limit of 32 when the series has enough scheduled games and memory allows it. Each
 actor uses one CPU thread and holds its own read-only checkpoint copies. An explicit
 Batched accelerator run can reserve a CPU for shared inference and assign the
 remaining budget to search actors. Compare that run with zero workers on the target
 hardware before relying on it. The short OpenVINO CPU comparison favored zero
-workers once startup was included.
+workers once startup was included. The 32-game OpenVINO CPU fixture also ran
+faster with zero workers.
 
 For a mixed series, the CPU budget is split between classical searches and
 inference. Neural alpha-beta stays on the synchronous search path. Use the saved

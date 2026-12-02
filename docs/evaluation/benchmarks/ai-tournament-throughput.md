@@ -2,7 +2,8 @@
 
 [Benchmark methodology](../methodology.md) · [AI comparison tournaments](../ai-tournaments.md) ·
 [Original CPU runs](evidence/ai-tournament-throughput-cpu.json.gz) ·
-[PR 133 review CPU runs](evidence/ai-tournament-pr133-review-cpu.json.gz)
+[PR 133 review CPU runs](evidence/ai-tournament-pr133-review-cpu.json.gz) ·
+[PR 133 reliability CPU runs](evidence/ai-tournament-pr133-reliability-cpu.json.gz)
 
 ## Workload and environment
 
@@ -169,6 +170,68 @@ two and a 32-decision cap, running one classical search process took 2.66 s
 versus 3.28 s with zero processes. Both configurations finished all games with
 identical replays, decision counts and simulation counts.
 
+## Reliability follow-up and Automatic mode
+
+The reliability follow-up repeated the Brandubh different-checkpoint workload on
+the AMD EPYC 9V74 host with a two-CPU quota and an 8 GiB limit. It ran Linux
+6.18.64, Python 3.12.14, PyTorch 2.14.1+cpu and OpenVINO 2026.4.1.
+It used the same two synthetic (32-channel, two-block) FP32 networks, 64/128
+simulations, 15-second decision ceilings, seed 31 and paired openings. The
+large fixture scheduled 32 games with an 80-decision cap. The
+short fixture used four games and a 12-decision cap to expose initialization
+costs. Every strategy in a fixture completed the same decisions and simulations,
+with zero deadline cutoffs and matching replay hashes. The large fixture retained
+30 rule-finished games and two truncations (741 decisions, 68,224 simulations).
+The short fixture retained two rule-finished games and two truncations (45
+decisions, 4,096 simulations).
+
+Medians and ranges below cover three runs per strategy on `96704c8` and the
+reviewed head `9755f9b`. Wall time includes per-run setup. The warmed column
+starts after setup. Per-model batch sizes are mean positions per forward.
+
+| Fixture and strategy | Effective games / batch / actors | Median wall s (range) | Warmed search s | Mean batch by model |
+| --- | ---: | ---: | ---: | ---: |
+| Large PyTorch, reviewed cooperative | 32 / 32 / 0 | 20.90 (20.86–21.06) | 20.90 | 4.45 / 5.93 |
+| Large PyTorch, reviewed actor-local | 32 / 32 / 2 | 13.84 (13.59–13.86) | 12.76 | 4.29 / 4.34 |
+| Large PyTorch, sequential | 1 / 1 / 0 | 40.49 (39.46–40.76) | 40.48 | 1.00 / 1.00 |
+| Large PyTorch, cooperative | 32 / 32 / 0 | 20.88 (20.43–21.42) | 20.88 | 4.45 / 5.93 |
+| Large PyTorch, actor-local | 16 / 16 / 2 | 17.07 (16.70–17.25) | 16.10 | 2.61 / 3.40 |
+| Large PyTorch, actor-local | 32 / 32 / 2 | 14.56 (13.80–14.97) | 13.39 | 4.29 / 4.34 |
+| Large OpenVINO CPU, cooperative | 32 / 32 / 0 | 25.34 (25.29–26.31) | 24.45 | 4.45 / 5.93 |
+| Large OpenVINO CPU, shared owner | 32 / 32 / 1 | 27.76 (27.67–27.97) | 25.94 | 4.45 / 5.93 |
+| Short PyTorch, sequential | 1 / 1 / 0 | 2.32 (2.30–2.60) | 2.31 | 1.00 / 1.00 |
+| Short PyTorch, cooperative | 4 / 4 / 0 | 2.35 (2.25–2.69) | 2.34 | 1.83 / 2.34 |
+| Short PyTorch, actor-local | 4 / 4 / 2 | 2.49 (2.49–2.56) | 1.53 | 1.81 / 1.74 |
+| Short OpenVINO CPU, sequential | 1 / 1 / 0 | 2.94 (2.83–2.98) | 2.06 | 1.00 / 1.00 |
+| Short OpenVINO CPU, cooperative | 4 / 4 / 0 | 2.99 (2.90–3.03) | 2.09 | 1.83 / 2.34 |
+| Short OpenVINO CPU, shared owner | 4 / 4 / 1 | 4.45 (4.41–4.61) | 2.49 | 1.83 / 2.34 |
+
+Two PyTorch actors with 32 slots ran 2.56× faster than the historical sequential
+baseline and 1.53× faster than the original 32-slot cooperative review measurement.
+The updated 32-slot run used 197 MiB of parent peak RSS and reached 208 MiB
+maximum child RSS per process. Short PyTorch searches finished sooner with two
+actors. Actor startup absorbed that gain in wall time. OpenVINO CPU kept
+both model sessions in the parent and spent longer with a search actor on both
+fixtures. The large shared-owner run recorded 2.69 s of parent IPC time.
+Automatic remains conservative on CPU. Larger PyTorch comparisons
+benefited from explicitly selecting Batched with two actors and enough games to
+fill the available slots.
+
+Three interleaved fresh-process pairs rechecked the large PyTorch actor-local
+workload on `9755f9b` and `9a6b7a6`. The median was 14.37 s (14.19–14.85 s)
+on the reviewed head and 14.31 s (13.59–15.13 s) after the follow-up, with
+identical work and replays. The follow-up median corresponds to about 8,052 games
+per hour including setup, 2.61× the historical sequential throughput and 1.56×
+the original reviewed cooperative throughput at 32 slots.
+
+For shutdown, the local tournament manager cancelled live 100-game series on
+`9a6b7a6` after the saved progress showed active games and at least one retained
+result. Three trials with two classical search processes took 0.10–0.17 s.
+Three trials with two CPU neural actors took 0.77–0.80 s. Each coordinator
+exited normally and all three children, including the multiprocessing resource
+tracker, stopped. Every result saved before cancellation remained readable.
+The two-second local grace period covers these measured CPU workloads.
+
 ## Persisted local and remote execution
 
 The persisted benchmark uses the application API, authenticated fixture accounts,
@@ -243,6 +306,13 @@ for workers in 0 1 2; do
     > "/tmp/tafl-different-w$workers.json"
 done
 ```
+
+For the Automatic policy trials, also run the same 32-game input with
+`{"mode":"sequential"}` and with 32 slots and a 32-position batch. For the short
+fixture use `--games 4 --plies 12`, four slots and a four-position batch.
+For OpenVINO CPU, add `"inference_backend":"openvino","inference_device":"CPU"`
+and compare zero search workers against one. The two-CPU budget reserves one CPU
+for inference when the parent shares its session with a search actor.
 
 ## Accelerator acceptance
 
