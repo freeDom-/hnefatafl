@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "date": "2026-12-01",
+  "scope": "Phase 6 EE01-EE06 targeted acceptance corrections",
+  "build_fingerprint": "087bbf2c2bb271eb85d3881e4ecebfdaba6e69144229151446be2622e72e85a0",
+  "build": {"javascript_raw": 599926, "javascript_gzip": 191072, "css_raw": 115563},
+  "runtime": {"runtime_id": "6a47df4522aa6003", "model": "structural smoke 4x0, 32 MCTS iterations"},
+  "probes": [
+    {"name": "Brandubh cold Jarl/restart", "checks": 27, "passed": 27},
+    {"name": "Tablut cold Jarl/restart", "checks": 27, "passed": 27},
+    {"name": "Copenhagen cold Jarl/restart", "checks": 27, "passed": 27},
+    {"name": "Cold neural MCTS", "checks": 28, "passed": 28},
+    {"name": "Origin unreachable", "checks": 27, "passed": 27},
+    {"name": "Startup denial + offline restart", "checks": 12, "passed": 12},
+    {"name": "Outstanding receipt after restart", "checks": 12, "passed": 12}
+  ],
+  "implemented": {
+    "EE01": "Remote invalidation no longer writes denial evidence; local denial remains fail-closed. Denial markers carry collision-safe IDs, scoped clearance is identity-guarded, and recovery/warm paths reject denied grants.",
+    "EE02": "Disposal retains the captured runtime lease when the bounded drain is incomplete and releases it only when downloads actually settle; stale cleanup cannot release a newer runtime lease.",
+    "EE04": "Visible recovery revalidates signed authorization/epoch/denial state on restore, focus, visibility, before admission and before result publication."
+  },
+  "validation": {
+    "focused": "runtime lease disposal, scoped/remote denial and integration tests pass",
+    "production": "160 core checks pass on the recorded build",
+    "not_completed": [
+      "Genuine server-issued receipt production lifecycle",
+      "Real two-tab runtime admission/eviction",
+      "Quota/eviction, interrupted preparation, controlled invalidation failure",
+      "Two-build worker upgrade/rollback and Phase 5 rollback",
+      "Sustained-memory and full UI screenshot matrix"
+    ]
+  },
+  "limitations": [
+    "EE03 and most EE05 production resilience scenarios remain open.",
+    "No claim is made for unperformed storage, multi-tab or deployment-lifecycle probes.",
+    "Structural smoke model is not competitive-model acceptance."
+  ]
+}

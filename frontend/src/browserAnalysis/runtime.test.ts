@@ -1750,6 +1750,27 @@ describe('browser analysis runtime — initialization and admission coordination
   }, 20000);
 });
 
+class LeaseLocks {
+  held = new Map<string, number>();
+  async request(
+    name: string,
+    _options: { mode?: 'shared' | 'exclusive'; signal?: AbortSignal },
+    callback: () => Promise<unknown>,
+  ) {
+    this.held.set(name, (this.held.get(name) ?? 0) + 1);
+    try {
+      return await callback();
+    } finally {
+      const remaining = (this.held.get(name) ?? 1) - 1;
+      if (remaining) this.held.set(name, remaining);
+      else this.held.delete(name);
+    }
+  }
+  async query() {
+    return { held: [...this.held.keys()].map((name) => ({ name })) };
+  }
+}
+
 describe('browser analysis runtime — managed disposal admission (H2)', () => {
   it('retains the singleton reservation until active downloads retire', async () => {
     const env = harness();
@@ -1768,6 +1789,29 @@ describe('browser analysis runtime — managed disposal admission (H2)', () => {
     expect(await download).toBeInstanceOf(BrowserAnalysisError);
     const replacement = await waitForManagedCreate(env);
     await replacement.dispose();
+  }, 20000);
+
+  it('keeps the runtime lease until a bounded outstanding drain settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const env = harness();
+    const managed = await env.createManagedRuntime();
+    await managed.initialize();
+    const runtimeId = managed.getStatus().runtimeId;
+    expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${runtimeId}`)).toBe(true);
+    const gate = deferred();
+    env.setDigestGate(gate);
+    const download = managed.downloadModel(model).catch((error) => error);
+    await vi.waitFor(() => expect(env.modelRequests).toBe(1));
+    const outcome = await managed.dispose();
+    expect(outcome.drained).toBe(false);
+    expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${runtimeId}`)).toBe(true);
+    gate.resolve(undefined);
+    expect(await download).toBeInstanceOf(BrowserAnalysisError);
+    await vi.waitFor(() =>
+      expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${runtimeId}`)).toBe(false),
+    );
+    delete (navigator as { locks?: unknown }).locks;
   }, 20000);
 
   it('coordinates dispose with an active transfer and releases after retirement', async () => {

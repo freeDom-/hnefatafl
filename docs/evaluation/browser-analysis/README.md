@@ -78,6 +78,10 @@ Files retain their original names and revisions; superseded runs are not deleted
   evidence, executable shell accounting, warm-continuation denial and recovery
   shell repair:
   [`browser-analysis-phase6-dd01-dd05-2026-12-01.json`](evidence/browser-analysis-phase6-dd01-dd05-2026-12-01.json).
+  The EE correction adds remote-denial lifecycle separation, collision-safe
+  denial identities, settled runtime lease release and visible recovery
+  revalidation while preserving the 160-check core matrix:
+  [`browser-analysis-phase6-ee01-ee06-2026-12-01.json`](evidence/browser-analysis-phase6-ee01-ee06-2026-12-01.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

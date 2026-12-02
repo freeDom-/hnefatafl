@@ -84,6 +84,22 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   const generation = useRef(0);
   const game = useMemo(() => syntheticGame(session, cursor), [session, cursor]);
   const settings = useMemo(() => syntheticSettings(session), [session]);
+  const ensureCurrent = useCallback(async () => {
+    try {
+      const module = await import('./browserAnalysis/recovery');
+      const current = await module.recoveryAuthorizationCurrent(session);
+      if (current) return true;
+    } catch {
+      // Inaccessible authorization evidence is conservative.
+    }
+    setTerminated('revoked');
+    setReport(null);
+    setPending(false);
+    setStage(undefined);
+    controller.current?.abort();
+    generation.current += 1;
+    return false;
+  }, [session]);
 
   useEffect(() => {
     const online = () => setReconnected(true);
@@ -122,21 +138,23 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
       });
     });
     // An invalidation can land between grant verification and subscription.
-    void import('./browserAnalysis/recovery')
-      .then((module) => module.recoveryAuthorizationCurrent(session))
-      .then((current) => {
-        if (!alive || current) return;
-        setTerminated('revoked');
-        setReport(null);
-        controller.current?.abort();
-      })
-      .catch(() => undefined);
+    void ensureCurrent();
+    const revalidate = () => {
+      if (document.visibilityState === 'visible') void ensureCurrent();
+    };
+    const restored = () => void ensureCurrent();
+    document.addEventListener('visibilitychange', revalidate);
+    window.addEventListener('focus', revalidate);
+    window.addEventListener('pageshow', restored);
     return () => {
       alive = false;
       if (timer !== undefined) clearTimeout(timer);
       unsubscribe();
+      document.removeEventListener('visibilitychange', revalidate);
+      window.removeEventListener('focus', revalidate);
+      window.removeEventListener('pageshow', restored);
     };
-  }, [session]);
+  }, [ensureCurrent, session]);
 
   const run = useCallback(
     async (target: number) => {
@@ -151,6 +169,7 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
       setStage('preparing');
       setReport(null);
       try {
+        if (!(await ensureCurrent())) return;
         const integration = await loadAnalysisIntegration();
         await integration.setAnalysisAccount(session.accountId);
         integration.setAnalysisPolicy(session.policy, session.accountId);
@@ -168,6 +187,9 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
             if (generation.current === sequence) setStage(next);
           },
         });
+        if (generation.current !== sequence) return;
+        // Do not publish a result after expiry or a missed invalidation.
+        if (!(await ensureCurrent())) return;
         if (generation.current !== sequence) return;
         setReport(outcome.report);
       } catch (failure) {

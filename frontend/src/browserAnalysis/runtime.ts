@@ -712,7 +712,8 @@ export class BrowserAnalysisRuntime {
   private activeLeaseId: string | null = null;
   private activeLeaseHeld = false;
 
-  private releaseActiveRuntimeLease(): void {
+  private releaseActiveRuntimeLease(expectedId?: string | null): void {
+    if (expectedId !== undefined && this.activeLeaseId !== expectedId) return;
     this.activeLeaseRelease?.();
     this.activeLeaseRelease = null;
     this.activeLeaseId = null;
@@ -2213,6 +2214,7 @@ export class BrowserAnalysisRuntime {
     this.downloads.cancelAll('Runtime disposed');
     const search = this.activeSearch;
     this.activeSearch = null;
+    const capturedLeaseId = this.activeLeaseId;
     const captured = this.takeClients();
     const context = this.context;
     const retirementId = this.registerRetirement(captured);
@@ -2267,7 +2269,12 @@ export class BrowserAnalysisRuntime {
           if (this.cleanupBarrier === barrier) this.cleanupBarrier = Promise.resolve();
         }
         const drain = await this.downloads.drain(LIMITS.shutdownTimeoutMs);
-        this.releaseActiveRuntimeLease();
+        if (drain.drained) this.releaseActiveRuntimeLease(capturedLeaseId);
+        else
+          void this.downloads.whenIdle().then(
+            () => this.releaseActiveRuntimeLease(capturedLeaseId),
+            () => this.releaseActiveRuntimeLease(capturedLeaseId),
+          );
         outcome = {
           drained: drain.drained,
           activeTransfers: drain.activeTransfers,
@@ -2278,7 +2285,7 @@ export class BrowserAnalysisRuntime {
         };
       } catch {
         // Never leak the managed reservation on an unexpected disposal failure.
-        this.releaseActiveRuntimeLease();
+        this.releaseActiveRuntimeLease(capturedLeaseId);
         outcome = {
           drained: false,
           ...this.downloads.occupancy,

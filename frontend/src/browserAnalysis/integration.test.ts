@@ -20,10 +20,12 @@ import {
   __testing,
   disposeLocalAnalysis,
   runLocalAnalysis,
+  invalidateAnalysisAuthorization,
   setAnalysisAccount,
   setAnalysisPolicy,
   type LocalAnalysisInput,
 } from './integration';
+import { offlineRecoveryDenied } from './sessionInvalidation';
 import { __resetRetirements, addRetirement, retirementKey } from '../analysisRetirements';
 import { AnalysisPersistence } from './persistence';
 
@@ -687,6 +689,14 @@ describe('transparent local analysis integration', () => {
     const stopped = await runLocalAnalysis(input({ signal: abort.signal })).catch((error) => error);
     expect(stopped.category).toBe('cancelled');
     expect(stopped.fallbackEligible).toBe(false);
+  });
+
+  it('does not recreate denial evidence when consuming a remote invalidation', () => {
+    invalidateAnalysisAuthorization('account-1', 'remote', 4);
+    expect(offlineRecoveryDenied('account-1')).toBe(false);
+    invalidateAnalysisAuthorization('account-1', 'local', undefined, 'scope-a');
+    expect(offlineRecoveryDenied('account-1')).toBe(false);
+    expect(offlineRecoveryDenied('account-1', 'scope-a')).toBe(true);
   });
 
   it('runs warm offline Jarl and neural searches from prepared contexts', async () => {

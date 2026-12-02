@@ -48,9 +48,19 @@ function readEvidence(key: string, account: string): boolean | null {
 export function denyOfflineRecovery(account: string, scope?: string): void {
   try {
     const key = scope ? scopeDenialKey(account, scope) : globalDenialKey(account);
+    const denialId =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random()}`;
     globalThis.localStorage?.setItem(
       key,
-      JSON.stringify({ schema: 2, account, scope: scope ?? null, deniedAt: Date.now() }),
+      JSON.stringify({
+        schema: 2,
+        account,
+        scope: scope ?? null,
+        denialId,
+        deniedAt: Date.now(),
+      }),
     );
   } catch {
     // The caller still performs persistent invalidation. If no durable storage
@@ -74,26 +84,34 @@ export function offlineRecoveryDenied(account: string, scope?: string): boolean 
   }
 }
 
-export function offlineDenialVersion(account: string, scope?: string): number {
+export function offlineDenialVersion(account: string, scope?: string): string {
   try {
-    let version = 0;
-    for (const key of [
+    const identities: string[] = [];
+    const keys = [
       legacyDenialKey(account),
       globalDenialKey(account),
       ...(scope ? [scopeDenialKey(account, scope)] : []),
-    ]) {
+    ];
+    for (const key of keys) {
       const raw = globalThis.localStorage?.getItem(key);
       if (!raw) continue;
       try {
-        const value = JSON.parse(raw) as { deniedAt?: unknown } | null;
-        if (typeof value?.deniedAt === 'number') version = Math.max(version, value.deniedAt);
+        const value = JSON.parse(raw) as {
+          denialId?: unknown;
+          deniedAt?: unknown;
+        } | null;
+        identities.push(
+          typeof value?.denialId === 'string'
+            ? value.denialId
+            : `legacy:${key}:${String(value?.deniedAt ?? '')}`,
+        );
       } catch {
-        return Number.MAX_SAFE_INTEGER;
+        return 'malformed';
       }
     }
-    return version;
+    return identities.sort().join('|');
   } catch {
-    return Number.MAX_SAFE_INTEGER;
+    return 'unavailable';
   }
 }
 
@@ -101,7 +119,7 @@ export function offlineDenialVersion(account: string, scope?: string): number {
 export function clearOfflineDenial(
   account: string,
   scope?: string,
-  expectedVersion?: number,
+  expectedVersion?: string,
 ): void {
   try {
     if (expectedVersion !== undefined && offlineDenialVersion(account, scope) !== expectedVersion)

@@ -353,11 +353,11 @@ export function invalidateAnalysisAuthorization(
   onlineValidationRequired = true;
   authorizationRevision += 1;
   if (accountId) {
-    // Bind fail-closed evidence before asynchronous deletion. An ordinary later
-    // auth/me response must not clear it; scoped evidence leaves unrelated
-    // grants blocked only for their own context.
-    denyOfflineRecovery(accountId, scopeKey);
     if (origin === 'local') {
+      // Originating denial binds fail-closed evidence before asynchronous
+      // deletion. Consuming a committed remote invalidation must not recreate a
+      // marker: that tab already advanced the epoch and removed obsolete grants.
+      denyOfflineRecovery(accountId, scopeKey);
       // Originating an invalidation commits the epoch and broadcasts once.
       void invalidateOfflineSession(accountId);
     } else {

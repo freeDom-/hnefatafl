@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | Not started | **In progress: persistence/runtime/authorization foundation implemented; cold-offline and restart acceptance evidence open** | Software tests for the grant contract, persistent asset storage, context/grant persistence, retirement restart recovery and S01; no production-browser cold-offline run yet | Narrow recovery surface for a restarted browser, real cold-offline/restart probes, storage-pressure/version lifecycle evidence, sustained memory |
+| 6 | Offline readiness and resilience | **Implemented, production core validated; residual resilience validation open** | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart and genuine receipt protection pass; focused resource/denial tests pass | Multi-tab/quota/eviction, controlled invalidation failure, two-build upgrade/rollback, live-expiry and sustained-memory production probes |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -883,7 +883,18 @@ Phase 3 is not complete.
   | W05 | navigator.onLine is a hint; transport failure selects account recovery; explicit denial never eligible | Superseded by Y01: the failed production entry exposed the login form before the asynchronous recovery decision completed. |
   | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
-- **DD01–DD05 final phase-6 corrections (2026-12-01):**
+- **EE01–EE06 final acceptance corrections (2026-12-01):**
+
+  | Item | Current state | Evidence / limitation |
+  | --- | --- | --- |
+  | EE01 denial lifecycle | Remote invalidation consumption no longer writes denial evidence; scoped/global evidence uses collision-safe IDs; recovery and warm continuation reject denied grants. | Scoped/remote denial tests; controlled invalidation-failure production probe open. |
+  | EE02 runtime lease settlement | Lease release follows actual download settlement; captured lease identity prevents obsolete cleanup releasing a newer runtime. | Runtime disposal lease test; real two-tab production probe open. |
+  | EE03 genuine receipt | Seeded receipt regression remains; genuine server-issued receipt restart/retirement probe not yet implemented. | Open. |
+  | EE04 visible recovery | Visible content revalidates on restore/focus/visibility and before admission/result publication. | Component logic; dedicated suspension/bfcache production probe open. |
+  | EE05 resilience matrix | Core 160 checks pass; multi-tab, quota, controlled invalidation failure, two-build upgrade/rollback and sustained memory remain open. | Do not claim unperformed scenarios. |
+  | EE06 docs/UI | Active statuses corrected; UI screenshot matrix not regenerated in this round. | Remaining UI evidence open. |
+
+- **DD01–DD05 final phase-6 corrections (2026-12-01):**- **DD01–DD05 final phase-6 corrections (2026-12-01):**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |
@@ -971,7 +982,7 @@ Phase 3 is not complete.
   | V03 | Desired build-specific registration/update; waiting workers not forced; update success means expected control | source/unit; two-build production upgrade/rollback not rerun |
   | V04 | Readiness includes warmed mandatory URLs and rechecks them; shell byte/entry budgets | runtime/cache Vitest; quota/eviction production probe open |
   | V05 | Serialized pin mutation; immutable conflicts rejected; validated bounds; post-write ack | service-worker source; deterministic concurrent production pin test open |
-  | V06 | Not implemented: origin unreachable with onLine=true still shows login | documented limitation |
+  | V06 | Superseded by W05/Y01/DD: origin-unreachable transport failure now enters recovery while navigator.onLine remains true | production probes pass |
   | V07 | Prior cold Jarl/neural/restart probes preserved; no new production rerun | final host filesystem failure; new evidence explicitly not claimed |
 
 - **U01–U10 resilience corrections:** retirement ownership is enforced at the
@@ -1101,7 +1112,7 @@ not part of Phases 5–8.
 | Phase 6 / persistent canonical contexts and model catalogue | Implemented with bounded account-scoped storage |
 | Phase 6 / cold offline neural session reconstruction | Implemented from verified artifact cache; browser validation open |
 | Phase 6 / service-worker runtime/shell serving | Implemented narrowly; update/rollback/offline browser validation open |
-| Phase 6 / restarted-browser recovery surface | Not implemented (application auth still requires the origin) |
+| Phase 6 / restarted-browser recovery surface | Implemented; production-validated for offline restart and origin-unreachable transport failure |
 | Phase 6 / P06 retirement across browser restart | Implemented with bounded persisted metadata and authoritative reconciliation |
 | S01 / post-admission timeout classification | Resolved: `analysis_wait_timeout` / `analysis_interrupted` distinct from pre-admission rejection |
 | Phase 2 / Phase 1 follow-up corrections | Completed (retryable assets, lifecycle ownership, independent boundaries, mandatory identity) |
