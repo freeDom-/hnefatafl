@@ -7,7 +7,6 @@ import math
 import multiprocessing as mp
 import os
 import random
-import sys
 import threading
 import time
 from collections import deque
@@ -858,6 +857,7 @@ def run_tournament(
             report(snapshot(0))
 
     with ExitStack() as owned:
+        failure: BaseException | None = None
         try:
             if modern and any(neural) and not cancelled():
                 inference = _Inference(
@@ -954,19 +954,19 @@ def run_tournament(
                         raise
                     results.add(game, result)
                     publish(0)
-        except InterruptedError:
-            if should_stop is None or not should_stop():
+        except BaseException as error:
+            if not (isinstance(error, InterruptedError) and should_stop and should_stop()):
+                failure = error
                 raise
         finally:
             stop.set()
             if report_interval > 0:
-                error = sys.exception()
                 try:
                     publish(0, final=True)
                 except Exception as reporting_error:
-                    if error is None:
+                    if failure is None:
                         raise
-                    error.add_note(
+                    failure.add_note(
                         f"Saving the final tournament progress also failed: {reporting_error!r}"
                     )
         return snapshot(0)

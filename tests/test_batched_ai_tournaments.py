@@ -220,6 +220,28 @@ def test_fatal_neural_game_stops_running_classical_search_without_cpu_processes(
     assert reported[-1]["performance"]["pending_games"] == 5
 
 
+def test_final_report_failure_surfaces_when_caller_is_handling_another_error():
+    def report(result):
+        if result["games"]:
+            raise OSError("Final publication failed")
+
+    try:
+        raise ValueError("An unrelated error in the caller")
+    except ValueError:
+        with pytest.raises(OSError, match="Final publication failed"):
+            ai.tournament(
+                {
+                    "rulesets": ["brandubh"],
+                    "players": [{}, {}],
+                    "games": 2,
+                    "max_plies": 1,
+                    "execution": {"mode": "sequential"},
+                },
+                report,
+                report_interval=30,
+            )
+
+
 def _play_until_sibling_fails(game, opening, attackers, defenders, max_plies):
     from hnefatafl.tournament_execution import _cpu_stop
 

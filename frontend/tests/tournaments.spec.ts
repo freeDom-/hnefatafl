@@ -733,6 +733,13 @@ test('the fixed-role dialog and results follow the shared appearance settings', 
     expect(card!.width).toBeGreaterThan(0);
     expect(await fitsViewport(page)).toBe(true);
   }
+  const resultsUrl = page.url();
+  await openProfile(page);
+  await page.getByLabel('Language', { exact: true }).selectOption('de');
+  await page.goto(resultsUrl);
+  const execution = page.getByRole('region', { name: 'Turnierausführung' });
+  await expect(execution.getByText(/^0 aktiv · 0 ausstehend ·/)).toBeVisible();
+  await expect(execution.getByText(/^Noch etwa /)).toHaveCount(0);
   await expect.poll(() => fitsViewport(page)).toBe(true);
   expect(errors).toEqual([]);
   expect((await request.delete(`${tournamentApi}/${tournament.id}`)).ok()).toBe(true);

@@ -370,7 +370,9 @@ def test_unacknowledged_report_is_replayed_after_restart(client, tmp_path, monke
     assert finish(client, headers, lease.job, "completed").json()["status"] == "completed"
 
 
-@pytest.mark.parametrize("interruption", ["lost_ack", "restart", "cancellation"])
+@pytest.mark.parametrize(
+    "interruption", ["lost_ack", "restart", "cancellation", "failure_during_shutdown"]
+)
 def test_final_drain_retries_an_empty_report_before_publishing_all_games(
     client, tmp_path, monkeypatch, interruption
 ):
@@ -383,8 +385,12 @@ def test_final_drain_retries_an_empty_report_before_publishing_all_games(
     lease = Lease(claim(client, headers), 0.05, 120)
     result = tournament(lease.job["config"])
     games = spool_entries(result)[::-1]
-    cancelled = interruption == "cancellation"
-    if cancelled:
+    shutting_down = interruption in ("cancellation", "failure_during_shutdown")
+    expected = {
+        "cancellation": "cancelled",
+        "failure_during_shutdown": "failed",
+    }.get(interruption, "completed")
+    if shutting_down:
         games.pop()
     stop = threading.Event()
     sent = []
@@ -410,10 +416,8 @@ def test_final_drain_retries_an_empty_report_before_publishing_all_games(
                 )
                 with (tmp_path / "games.jsonl").open("ab") as stream:
                     stream.write(b'{"game_index":')
-                _write_private(
-                    tmp_path / "result.json", {"status": "cancelled" if cancelled else "completed"}
-                )
-                if cancelled:
+                _write_private(tmp_path / "result.json", {"status": expected})
+                if shutting_down:
                     stop.set()
                 if interruption != "restart":
                     raise WorkerAPIError("Lost acknowledgement")
@@ -443,7 +447,6 @@ def test_final_drain_retries_an_empty_report_before_publishing_all_games(
         assert pending["end_offset"] == 0
         runner = TournamentRunner(transport, lease, tmp_path, stop, recover=True)
 
-    expected = "cancelled" if cancelled else "completed"
     assert runner.run()["status"] == expected
     assert sent[1] == sent[2]
     assert [len(payload["games"]) for payload in sent[3:] if payload["games"]] == [
@@ -575,6 +578,39 @@ def test_recovery_drains_only_the_committed_prefix_or_complete_legacy_records(
     assert [game["game_index"] for game in detail["result"]["games"]] == (
         [0, 1, 2] if legacy else [0]
     )
+
+
+@pytest.mark.parametrize("finish_accepted", [False, True])
+def test_legacy_finishing_phase_recovers_without_reopening_a_completed_lease(
+    client, tmp_path, finish_accepted
+):
+    enrolled, headers = capable(client)
+    assert client.post("/api/tournaments", json=request(enrolled["id"])).status_code == 201
+    lease = Lease(claim(client, headers), 0.05, 120)
+    result = tournament(lease.job["config"])
+    games = spool_entries(result)
+    transport = LocalTransport(client, headers)
+    runner = TournamentRunner(transport, lease, tmp_path, threading.Event())
+    offset = append_spool(tmp_path, games)
+    _write_private(tmp_path / "progress.json", {"execution": result["execution"]})
+    if finish_accepted:
+        assert (
+            report(
+                client, headers, lease.job, 0, games=games, execution=result["execution"]
+            ).status_code
+            == 200
+        )
+        assert finish(client, headers, lease.job, "completed").status_code == 200
+    runner._save(
+        phase="finishing",
+        status="completed",
+        sequence=int(finish_accepted),
+        tournament_offset=offset if finish_accepted else 0,
+    )
+    recovered = TournamentRunner(transport, lease, tmp_path, threading.Event(), recover=True)
+    assert recovered.run()["status"] == "completed"
+    saved = client.get(f"/api/tournaments/{lease.job['id']}").json()
+    assert [game["game_index"] for game in saved["result"]["games"]] == list(range(4))
 
 
 @pytest.mark.parametrize("stop", [None, "cancel", "revoke"])
