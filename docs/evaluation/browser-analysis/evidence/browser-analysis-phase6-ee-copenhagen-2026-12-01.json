@@ -3,23 +3,23 @@
   "baseUrl": "http://127.0.0.1:8811",
   "build": {
     "schema": 1,
-    "revision": "355bf451f99a6cf917ee104fdaba4462438b83ea",
-    "dirty": true,
+    "revision": "c0afdc121d8814219576ea924002b3d79eb8aac3",
+    "dirty": false,
     "git": true,
     "fingerprint": "087bbf2c2bb271eb85d3881e4ecebfdaba6e69144229151446be2622e72e85a0",
-    "builtAt": "2026-12-02T09:53:10.566Z"
+    "builtAt": "2026-12-02T09:58:53.296Z"
   },
   "browser": "156.0.8078.4",
   "checks": [
     {
       "name": "account game is created",
       "ok": true,
-      "detail": "{\"id\":\"52aaabe8d7f24ff381e510c10fc1fcaf\",\"ruleset\":\"copenhagen\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":994048721,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":994048721,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-02T09:55:00.673904+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":11,\"board\":[\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\".\",\"D\",\"D\",\"K\",\"D\",\"D\",\".\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":14},{\"source\":3,\"target\":25},{\"source\":3,\"target\":36},{\"source\":3,\"target\":47},{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":4,\"target\":15},{\"source\":4,\"target\":26},{\"source\":4,\"target\":37},{\"source\":6,\"target\":17},{\"source\":6,\"target\":28},{\"source\":6,\"target\":39},{\"source\":7,\"target\":18},{\"source\":7,\"target\":29},{\"source\":7,\"target\":40},{\"source\":7,\"target\":51},{\"source\":7,\"target\":8},{\"source\":7,\"target\":9},{\"source\":16,\"target\":27},{\"source\":16,\"target\":15},{\"source\":16,\"target\":14},{\"source\":16,\"target\":13},{\"source\":16,\"target\":12},{\"source\":16,\"target\":11},{\"source\":16,\"target\":17},{\"source\":16,\"target\":18},{\"source\":16,\"target\":19},{\"source\":16,\"target\":20},{\"source\":16,\"target\":21},{\"source\":33,\"target\":22},{\"source\":33,\"target\":11},{\"source\":33,\"target\":34},{\"source\":33,\"target\":35},{\"source\":33,\"target\":36},{\"source\":33,\"target\":37},{\"source\":43,\"target\":32},{\"source\":43,\"target\":21},{\"source\":43,\"target\":42},{\"source\":43,\"target\":41},{\"source\":43,\"target\":40},{\"source\":43,\"target\":39},{\"source\":44,\"target\":45},{\"source\":44,\"target\":46},{\"source\":44,\"target\":47},{\"source\":54,\"target\":53},{\"source\":54,\"target\":52},{\"source\":54,\"target\":51},{\"source\":56,\"target\":45},{\"source\":56,\"target\":34},{\"source\":56,\"target\":23},{\"source\":56,\"target\":12},{\"source\":56,\"target\":1},{\"source\":56,\"target\":67},{\"source\":56,\"target\":78},{\"source\":56,\"target\":89},{\"source\":56,\"target\":100},{\"source\":56,\"target\":111},{\"source\":56,\"target\":57},{\"source\":64,\"target\":53},{\"source\":64,\"target\":42},{\"source\":64,\"target\":31},{\"source\":64,\"target\":20},{\"source\":64,\"target\":9},{\"source\":64,\"target\":75},{\"source\":64,\"target\":86},{\"source\":64,\"target\":97},{\"source\":64,\"target\":108},{\"source\":64,\"target\":119},{\"source\":64,\"target\":63},{\"source\":66,\"target\":67},{\"source\":66,\"target\":68},{\"source\":66,\"target\":69},{\"source\":76,\"target\":75},{\"source\":76,\"target\":74},{\"source\":76,\"target\":73},{\"source\":77,\"target\":88},{\"source\":77,\"target\":99},{\"source\":77,\"target\":78},{\"source\":77,\"target\":79},{\"source\":77,\"target\":80},{\"source\":77,\"target\":81},{\"source\":87,\"target\":98},{\"source\":87,\"target\":109},{\"source\":87,\"target\":86},{\"source\":87,\"target\":85},{\"source\":87,\"target\":84},{\"source\":87,\"target\":83},{\"source\":104,\"target\":93},{\"source\":104,\"target\":103},{\"source\":104,\"target\":102},{\"source\":104,\"target\":101},{\"source\":104,\"target\":100},{\"source\":104,\"target\":99},{\"source\":104,\"target\":105},{\"source\":104,\"target\":106},{\"source\":104,\"target\":107},{\"source\":104,\"target\":108},{\"source\":104,\"target\":109},{\"source\":113,\"target\":102},{\"source\":113,\"target\":91},{\"source\":113,\"target\":80},{\"source\":113,\"target\":69},{\"source\":113,\"target\":112},{\"source\":113,\"target\":111},{\"source\":114,\"target\":103},{\"source\":114,\"target\":92},{\"source\":114,\"target\":81},{\"source\":116,\"target\":105},{\"source\":116,\"target\":94},{\"source\":116,\"target\":83},{\"source\":117,\"target\":106},{\"source\":117,\"target\":95},{\"source\":117,\"target\":84},{\"source\":117,\"target\":73},{\"source\":117,\"target\":118},{\"source\":117,\"target\":119}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+      "detail": "{\"id\":\"74a329fe521b49239af77c56f9d7f49f\",\"ruleset\":\"copenhagen\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":3963311234,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":3963311234,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-02T10:00:41.856890+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":11,\"board\":[\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\".\",\"D\",\"D\",\"K\",\"D\",\"D\",\".\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":14},{\"source\":3,\"target\":25},{\"source\":3,\"target\":36},{\"source\":3,\"target\":47},{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":4,\"target\":15},{\"source\":4,\"target\":26},{\"source\":4,\"target\":37},{\"source\":6,\"target\":17},{\"source\":6,\"target\":28},{\"source\":6,\"target\":39},{\"source\":7,\"target\":18},{\"source\":7,\"target\":29},{\"source\":7,\"target\":40},{\"source\":7,\"target\":51},{\"source\":7,\"target\":8},{\"source\":7,\"target\":9},{\"source\":16,\"target\":27},{\"source\":16,\"target\":15},{\"source\":16,\"target\":14},{\"source\":16,\"target\":13},{\"source\":16,\"target\":12},{\"source\":16,\"target\":11},{\"source\":16,\"target\":17},{\"source\":16,\"target\":18},{\"source\":16,\"target\":19},{\"source\":16,\"target\":20},{\"source\":16,\"target\":21},{\"source\":33,\"target\":22},{\"source\":33,\"target\":11},{\"source\":33,\"target\":34},{\"source\":33,\"target\":35},{\"source\":33,\"target\":36},{\"source\":33,\"target\":37},{\"source\":43,\"target\":32},{\"source\":43,\"target\":21},{\"source\":43,\"target\":42},{\"source\":43,\"target\":41},{\"source\":43,\"target\":40},{\"source\":43,\"target\":39},{\"source\":44,\"target\":45},{\"source\":44,\"target\":46},{\"source\":44,\"target\":47},{\"source\":54,\"target\":53},{\"source\":54,\"target\":52},{\"source\":54,\"target\":51},{\"source\":56,\"target\":45},{\"source\":56,\"target\":34},{\"source\":56,\"target\":23},{\"source\":56,\"target\":12},{\"source\":56,\"target\":1},{\"source\":56,\"target\":67},{\"source\":56,\"target\":78},{\"source\":56,\"target\":89},{\"source\":56,\"target\":100},{\"source\":56,\"target\":111},{\"source\":56,\"target\":57},{\"source\":64,\"target\":53},{\"source\":64,\"target\":42},{\"source\":64,\"target\":31},{\"source\":64,\"target\":20},{\"source\":64,\"target\":9},{\"source\":64,\"target\":75},{\"source\":64,\"target\":86},{\"source\":64,\"target\":97},{\"source\":64,\"target\":108},{\"source\":64,\"target\":119},{\"source\":64,\"target\":63},{\"source\":66,\"target\":67},{\"source\":66,\"target\":68},{\"source\":66,\"target\":69},{\"source\":76,\"target\":75},{\"source\":76,\"target\":74},{\"source\":76,\"target\":73},{\"source\":77,\"target\":88},{\"source\":77,\"target\":99},{\"source\":77,\"target\":78},{\"source\":77,\"target\":79},{\"source\":77,\"target\":80},{\"source\":77,\"target\":81},{\"source\":87,\"target\":98},{\"source\":87,\"target\":109},{\"source\":87,\"target\":86},{\"source\":87,\"target\":85},{\"source\":87,\"target\":84},{\"source\":87,\"target\":83},{\"source\":104,\"target\":93},{\"source\":104,\"target\":103},{\"source\":104,\"target\":102},{\"source\":104,\"target\":101},{\"source\":104,\"target\":100},{\"source\":104,\"target\":99},{\"source\":104,\"target\":105},{\"source\":104,\"target\":106},{\"source\":104,\"target\":107},{\"source\":104,\"target\":108},{\"source\":104,\"target\":109},{\"source\":113,\"target\":102},{\"source\":113,\"target\":91},{\"source\":113,\"target\":80},{\"source\":113,\"target\":69},{\"source\":113,\"target\":112},{\"source\":113,\"target\":111},{\"source\":114,\"target\":103},{\"source\":114,\"target\":92},{\"source\":114,\"target\":81},{\"source\":116,\"target\":105},{\"source\":116,\"target\":94},{\"source\":116,\"target\":83},{\"source\":117,\"target\":106},{\"source\":117,\"target\":95},{\"source\":117,\"target\":84},{\"source\":117,\"target\":73},{\"source\":117,\"target\":118},{\"source\":117,\"target\":119}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
     },
     {
       "name": "replay has a second authorized position",
       "ok": true,
-      "detail": "{\"id\":\"52aaabe8d7f24ff381e510c10fc1fcaf\",\"ruleset\":\"copenhagen\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":994048721,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":994048721,\"moves\":[{\"source\":3,\"target\":14,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d11 → d10\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-02T09:55:00.673904+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":11,\"board\":[\".\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\".\",\"D\",\"D\",\"K\",\"D\",\"D\",\".\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":38,\"target\":27},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":34},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":38,\"target\":42},{\"source\":48,\"target\":37},{\"source\":48,\"target\":26},{\"source\":48,\"target\":15},{\"source\":48,\"target\":47},{\"source\":48,\"target\":46},{\"source\":48,\"target\":45},{\"source\":50,\"target\":39},{\"source\":50,\"target\":28},{\"source\":50,\"target\":17},{\"source\":50,\"target\":51},{\"source\":50,\"target\":52},{\"source\":50,\"target\":53},{\"source\":58,\"target\":47},{\"source\":58,\"target\":36},{\"source\":58,\"target\":25},{\"source\":58,\"target\":69},{\"source\":58,\"target\":80},{\"source\":58,\"target\":91},{\"source\":58,\"target\":102},{\"source\":58,\"target\":57},{\"source\":62,\"target\":51},{\"source\":62,\"target\":40},{\"source\":62,\"target\":29},{\"source\":62,\"target\":18},{\"source\":62,\"target\":73},{\"source\":62,\"target\":84},{\"source\":62,\"target\":95},{\"source\":62,\"target\":106},{\"source\":62,\"target\":63},{\"source\":70,\"target\":81},{\"source\":70,\"target\":92},{\"source\":70,\"target\":103},{\"source\":70,\"target\":69},{\"source\":70,\"target\":68},{\"source\":70,\"target\":67},{\"source\":72,\"target\":83},{\"source\":72,\"target\":94},{\"source\":72,\"target\":105},{\"source\":72,\"target\":73},{\"source\":72,\"target\":74},{\"source\":72,\"target\":75},{\"source\":82,\"target\":93},{\"source\":82,\"target\":81},{\"source\":82,\"target\":80},{\"source\":82,\"target\":79},{\"source\":82,\"target\":78},{\"source\":82,\"target\":83},{\"source\":82,\"target\":84},{\"source\":82,\"target\":85},{\"source\":82,\"target\":86}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+      "detail": "{\"id\":\"74a329fe521b49239af77c56f9d7f49f\",\"ruleset\":\"copenhagen\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"7f4293b2020144248382916cd305d692\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":3963311234,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":3963311234,\"moves\":[{\"source\":3,\"target\":14,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d11 → d10\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-02T10:00:41.856890+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":11,\"board\":[\".\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\".\",\"D\",\"D\",\"K\",\"D\",\"D\",\".\",\"A\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\"D\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\"A\",\"A\",\"A\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":38,\"target\":27},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":34},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":38,\"target\":42},{\"source\":48,\"target\":37},{\"source\":48,\"target\":26},{\"source\":48,\"target\":15},{\"source\":48,\"target\":47},{\"source\":48,\"target\":46},{\"source\":48,\"target\":45},{\"source\":50,\"target\":39},{\"source\":50,\"target\":28},{\"source\":50,\"target\":17},{\"source\":50,\"target\":51},{\"source\":50,\"target\":52},{\"source\":50,\"target\":53},{\"source\":58,\"target\":47},{\"source\":58,\"target\":36},{\"source\":58,\"target\":25},{\"source\":58,\"target\":69},{\"source\":58,\"target\":80},{\"source\":58,\"target\":91},{\"source\":58,\"target\":102},{\"source\":58,\"target\":57},{\"source\":62,\"target\":51},{\"source\":62,\"target\":40},{\"source\":62,\"target\":29},{\"source\":62,\"target\":18},{\"source\":62,\"target\":73},{\"source\":62,\"target\":84},{\"source\":62,\"target\":95},{\"source\":62,\"target\":106},{\"source\":62,\"target\":63},{\"source\":70,\"target\":81},{\"source\":70,\"target\":92},{\"source\":70,\"target\":103},{\"source\":70,\"target\":69},{\"source\":70,\"target\":68},{\"source\":70,\"target\":67},{\"source\":72,\"target\":83},{\"source\":72,\"target\":94},{\"source\":72,\"target\":105},{\"source\":72,\"target\":73},{\"source\":72,\"target\":74},{\"source\":72,\"target\":75},{\"source\":82,\"target\":93},{\"source\":82,\"target\":81},{\"source\":82,\"target\":80},{\"source\":82,\"target\":79},{\"source\":82,\"target\":78},{\"source\":82,\"target\":83},{\"source\":82,\"target\":84},{\"source\":82,\"target\":85},{\"source\":82,\"target\":86}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
     },
     {
       "name": "Jarl analytics settings are saved",
@@ -144,7 +144,7 @@
               "building": 0,
               "pending": 0,
               "waiting": 0,
-              "reconstructions": 63,
+              "reconstructions": 70,
               "rejections": 0,
               "max_records": 64,
               "max_concurrent": 4,
@@ -201,7 +201,7 @@
               "building": 0,
               "pending": 0,
               "waiting": 0,
-              "reconstructions": 63,
+              "reconstructions": 70,
               "rejections": 0,
               "max_records": 64,
               "max_concurrent": 4,
@@ -276,11 +276,11 @@
     }
   ],
   "measurements": {
-    "onlinePreparationMs": 8029,
+    "onlinePreparationMs": 8002,
     "runtimeCacheBytes": 14149439,
-    "contextBytes": 3263,
-    "storageQuotaBytes": 10753401595,
-    "storageUsageBytes": 15983355,
+    "contextBytes": 3266,
+    "storageQuotaBytes": 10753401604,
+    "storageUsageBytes": 15983364,
     "readiness": [
       {
         "key": "ready:index-C83HpyaO.js:6a47df4522aa6003:base",
@@ -295,12 +295,12 @@
         "complete": true
       }
     ],
-    "coldRestartAnalysisMs": 3830
+    "coldRestartAnalysisMs": 3325
   },
   "requests": {
     "online": [
       {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
@@ -384,7 +384,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/api/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/api/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
@@ -580,7 +580,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/api/games/52aaabe8d7f24ff381e510c10fc1fcaf/ai-move",
+        "url": "http://127.0.0.1:8811/api/games/74a329fe521b49239af77c56f9d7f49f/ai-move",
         "method": "POST"
       },
       {
@@ -609,6 +609,10 @@
       },
       {
         "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/assets.json",
         "method": "GET"
       },
       {
@@ -664,7 +668,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/api/games/52aaabe8d7f24ff381e510c10fc1fcaf/analysis-context?cursor=2&version=2&revision=1",
+        "url": "http://127.0.0.1:8811/api/games/74a329fe521b49239af77c56f9d7f49f/analysis-context?cursor=2&version=2&revision=1",
         "method": "GET"
       },
       {
@@ -1574,7 +1578,7 @@
     ],
     "offline": [
       {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
@@ -1654,7 +1658,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
@@ -1738,7 +1742,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
@@ -1818,543 +1822,7 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/analysis-client.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/worker.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/python_stdlib.zip",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.wasm",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide-lock.json",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/assets.json",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/__init__.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/engine.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/ai.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/openings.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/symmetry.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/tournament_statistics.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/shield_maiden.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/encoding.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/mcts_driver.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/browser_engine_identity.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/bridge.py",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/analysis-client.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/worker.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/python_stdlib.zip",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.wasm",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide-lock.json",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
-        "method": "GET"
-      },
-      {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
@@ -2518,7 +1986,543 @@
         "method": "GET"
       },
       {
-        "url": "http://127.0.0.1:8811/games/52aaabe8d7f24ff381e510c10fc1fcaf",
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/analysis-client.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/worker.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/python_stdlib.zip",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.wasm",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide-lock.json",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/appearance-init.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-C83HpyaO.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/index-CfVJSv5_.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/kings-table-parchment.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecoveryEntry-0MW6KXvF.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-CGeByRmk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-CbFEToQy.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arenaTopBar-Bd38qT3k.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysisPolicy-DrWFuhQh.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AuthenticatedArena-BR28sF9z.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/OfflineRecovery-CKJ1ghoK.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/AgentAnalysis-DRq2HtHg.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/analysis-5_VFRIrp.css",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/recovery-DtzJGYMa.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/offlineAuthorization-CloP6oS1.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/persistence-DrESPipk.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/serviceWorker-CR9q2zTH.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/sessionInvalidation-AWyUfLq7.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/arena-v2/assets/textures/board-ash-grain.webp",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/integration-Bv4mpuBj.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/assets/entry-DUTtc9wW.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/analysis-client.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/worker.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/python_stdlib.zip",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.wasm",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide-lock.json",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/runtime/pyodide.asm.js",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/assets.json",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/__init__.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/engine.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/ai.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/openings.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/symmetry.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/tournament_statistics.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/shield_maiden.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/encoding.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/mcts_driver.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/python/hnefatafl/browser_engine_identity.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/browser-analysis/runtime/6a47df4522aa6003/bridge.py",
+        "method": "GET"
+      },
+      {
+        "url": "http://127.0.0.1:8811/games/74a329fe521b49239af77c56f9d7f49f",
         "method": "GET"
       },
       {
