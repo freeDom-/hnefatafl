@@ -883,7 +883,17 @@ Phase 3 is not complete.
   | W05 | navigator.onLine is a hint; transport failure selects account recovery; explicit denial never eligible | Superseded by Y01: the failed production entry exposed the login form before the asynchronous recovery decision completed. |
   | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
-- **CC01–CC06 final phase-6 corrections (2026-12-01):**
+- **DD01–DD05 final phase-6 corrections (2026-12-01):**
+
+  | Finding | Correction | Evidence / limitation |
+  | --- | --- | --- |
+  | DD01 | Retention now deletes each victim identity only under an exclusive victim-runtime lock. Runtime leases remain until download/cleanup settlement, and no persistent readiness is claimed without a held lease. | Victim-lock and runtime tests; real two-tab production probe remains blocked because the cache module is bundled into an application chunk. |
+  | DD02 | Denial evidence uses per-account/per-scope keys, recovery rejects denied grants before constructing sessions, warm continuation is blocked, and scoped clearance is version-guarded. | Scoped-gate and recovery/integration tests; controlled invalidation-failure production probe remains open. |
+  | DD03 | Shell accounting reconciles live cache entries, preserves exact prior reservations for rollback, includes metadata writes, and fails closed without shared coordination. | Dedicated executable service-worker accounting tests (6/6). CC04's previous source-only claim is superseded by this evidence. |
+  | DD04 | Bounded online repair reconciles mandatory shell chunks, deferred recovery chunks and readiness without issuing a grant or extending authorization. | Integration/core probes; controller-replacement and shell-eviction production probes remain open. |
+  | DD05 | Core matrix rerun. | 160/160 checks; listed Priority A/B resilience scenarios remain unperformed. |
+
+- **CC01–CC06 final phase-6 corrections (2026-12-01):**- **CC01–CC06 final phase-6 corrections (2026-12-01):**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |

@@ -403,6 +403,10 @@ beforeEach(async () => {
   createBrowserAnalysis.mockReset();
   __testing.resetCaches();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith('hnefatafl-analysis-denial-v1:')) localStorage.removeItem(key);
+  }
   vi.stubGlobal('fetch', contextFetch());
   await setAnalysisAccount('account-1');
 });

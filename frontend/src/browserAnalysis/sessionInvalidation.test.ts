@@ -67,7 +67,7 @@ describe('cross-tab invalidation coordination', () => {
     await handleAuthenticationFailure(new ApiError(403, 'denied'));
     expect(offlineRecoveryDenied('denied-account')).toBe(true);
     expect(offlineRecoveryDenied('another-account')).toBe(false);
-    localStorage.removeItem('hnefatafl-analysis-denial-v1:denied-account');
+    clearOfflineDenial('denied-account');
     localStorage.removeItem('hnefatafl-account-cache');
   });
 

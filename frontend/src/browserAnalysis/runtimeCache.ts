@@ -432,12 +432,15 @@ export class RuntimeAssetCache {
         let removedBytes = 0;
         for (const [identity, entry] of identities) {
           if (retained.has(identity)) continue;
-          for (const item of entry.urls) {
-            if (await cache.delete(item.url)) {
-              removed += 1;
-              removedBytes += item.bytes;
+          await withVictimLock(identity, async () => {
+            for (const item of entry.urls) {
+              if (await cache.delete(item.url)) {
+                removed += 1;
+                removedBytes += item.bytes;
+              }
             }
-          }
+            return true;
+          });
         }
         this.admittedBytes = Math.max(0, (this.admittedBytes ?? 0) - removedBytes);
         return removed;

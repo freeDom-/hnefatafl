@@ -142,7 +142,7 @@ self.addEventListener('install', (event) => {
         if (!(await storeShellResponse(cache, SHELL_CACHE, SHELL, response, shellBytes))) {
           throw new Error('Mandatory shell exceeds the cache budget');
         }
-        await writeJson(cache, SHELL_META, { schema: 1, headers, savedAt: Date.now() });
+        await writeJsonAdmitted(cache, SHELL_META, { schema: 1, headers, savedAt: Date.now() });
         const urls = new Set();
         const pattern = /(?:src|href)="(\/assets\/[^"]+)"/g;
         let match;
@@ -263,7 +263,11 @@ self.addEventListener('message', (event) => {
             const bounded = {};
             for (const [identity, entry] of retained) bounded[identity] = entry;
             if (changed || !existing) {
-              await writeJson(cache, PINS, { schema: 2, runtimes: bounded, savedAt: Date.now() });
+              await writeJsonAdmitted(cache, PINS, {
+                schema: 2,
+                runtimes: bounded,
+                savedAt: Date.now(),
+              });
             }
             // Acknowledge only after every requested immutable entry is durably
             // present and identical in the merged inventory.
@@ -310,12 +314,24 @@ self.addEventListener('message', (event) => {
             if (requested.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES) {
               throw new Error('Mandatory inventory exceeds the shell budget');
             }
-            await writeJson(cache, MANDATORY, {
+            const value = {
               schema: 1,
               build: BUILD,
               urls: requested,
               savedAt: Date.now(),
+            };
+            const body = JSON.stringify(value);
+            const bytes = new TextEncoder().encode(body).byteLength;
+            const response = new Response(body, {
+              status: 200,
+              headers: {
+                'content-type': 'application/json',
+                'x-hnefatafl-bytes': String(bytes),
+              },
             });
+            if (!(await admitAndStoreLocked(cache, SHELL_CACHE, MANDATORY, response, bytes))) {
+              throw new Error('Mandatory metadata exceeds the shell budget');
+            }
           });
           const saved = await readJson(cache, MANDATORY);
           ok =
@@ -431,11 +447,12 @@ function canonicalShellUrl(value) {
 async function withShellLock(task) {
   const locks = self.navigator && self.navigator.locks;
   if (locks && typeof locks.request === 'function') {
-    return locks.request('hnefatafl-analysis-shell-admission-v1', task);
+    return locks.request('hnefatafl-analysis-shell-admission-v1', {}, (lock) =>
+      lock ? task() : false,
+    );
   }
-  // Cache Storage writes still fail safely without a lock; mandatory readiness
-  // is not published if the subsequent verification cannot see every entry.
-  return task();
+  // Persistent shell admission cannot be bounded without shared coordination.
+  return false;
 }
 
 async function protectedShellKeys(cache) {
@@ -460,6 +477,8 @@ async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
   const requests = await cache.keys();
   const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
   const protectedKeys = await protectedShellKeys(cache);
+  const present = new Set(requests.map((request) => request.url));
+  for (const key of sizes.keys()) if (!present.has(key)) sizes.delete(key);
   let total = 0;
   for (const request of requests) {
     let size = sizes.get(request.url);
@@ -470,8 +489,21 @@ async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
     }
     total += size;
   }
-  const previous = sizes.get(url) ?? 0;
-  let count = requests.length + (requests.some((request) => request.url === url) ? 0 : 1);
+  const existing = requests.find((request) => request.url === url);
+  let previous = 0;
+  if (existing) {
+    const response = await cache.match(existing);
+    if (response) {
+      const metadata = Number(response.headers.get('x-hnefatafl-bytes'));
+      previous = Number.isSafeInteger(metadata)
+        ? metadata
+        : (await response.arrayBuffer()).byteLength;
+      sizes.set(url, previous);
+    } else {
+      sizes.delete(url);
+    }
+  }
+  let count = requests.length + (existing ? 0 : 1);
   const evictable = requests
     .filter((request) => !protectedKeys.has(request.url) && request.url !== url)
     .map((request) => ({ url: request.url, bytes: sizes.get(request.url) ?? 0 }))
@@ -487,29 +519,47 @@ async function admitShellInsertionLocked(cache, cacheName, url, bytes) {
       sizes.delete(victim.url);
     }
   }
-  if (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES) return false;
+  if (count > SHELL_MAX_ENTRIES || total - previous + bytes > SHELL_MAX_BYTES) {
+    shellSizeMetadata.set(cacheName, sizes);
+    return { ok: false, before: null };
+  }
   sizes.set(url, bytes);
   shellSizeMetadata.set(cacheName, sizes);
-  return true;
+  return { ok: true, before: existing ? previous : null };
+}
+
+async function admitAndStoreLocked(cache, cacheName, request, response, bytes) {
+  const identity = canonicalShellUrl(request);
+  if (!identity) return false;
+  const reservation = await admitShellInsertionLocked(cache, cacheName, identity, bytes);
+  if (!reservation.ok) return false;
+  try {
+    await cache.put(request, response);
+    return true;
+  } catch {
+    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
+    if (reservation.before === null) sizes.delete(identity);
+    else sizes.set(identity, reservation.before);
+    shellSizeMetadata.set(cacheName, sizes);
+    return false;
+  }
 }
 
 async function storeShellResponse(cache, cacheName, request, response, bytes) {
-  const identity = canonicalShellUrl(request);
-  if (!identity) return false;
-  return withShellLock(async () => {
-    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
-    const previous = sizes.get(identity);
-    if (!(await admitShellInsertionLocked(cache, cacheName, identity, bytes))) return false;
-    try {
-      await cache.put(request, response);
-      return true;
-    } catch {
-      // Roll back exactly the reservation made by admission.
-      if (previous === undefined) sizes.delete(identity);
-      else sizes.set(identity, previous);
-      return false;
-    }
+  return withShellLock(() => admitAndStoreLocked(cache, cacheName, request, response, bytes));
+}
+
+async function writeJsonAdmitted(cache, key, value) {
+  const body = JSON.stringify(value);
+  const response = new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json',
+      'x-hnefatafl-bytes': String(new TextEncoder().encode(body).byteLength),
+    },
   });
+  const bytes = new TextEncoder().encode(body).byteLength;
+  return storeShellResponse(cache, SHELL_CACHE, key, response, bytes);
 }
 
 async function trimShellCache(cache, cacheName) {
@@ -630,3 +680,18 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(networkFirst(request, SHELL_CACHE));
   }
 });
+
+// Test-only surface for the executable accounting regression suite. It does not
+// alter production registration, caching or message handling.
+self.__analysisSwAccountingTest = {
+  admitAndStoreLocked,
+  storeShellResponse,
+  writeJsonAdmitted,
+  canonicalShellUrl,
+  shellSizeMetadata,
+  SHELL_CACHE,
+  SHELL_META,
+  PINS,
+  MANDATORY,
+  maxima: { entries: SHELL_MAX_ENTRIES, bytes: SHELL_MAX_BYTES },
+};

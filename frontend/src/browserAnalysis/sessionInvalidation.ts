@@ -20,54 +20,38 @@ const STORAGE_KEY = ANALYSIS_INVALIDATION_KEY;
 const STORAGE_SCHEMA = 1;
 const DENIAL_PREFIX = 'hnefatafl-analysis-denial-v1:';
 
-type DenialEvidence = {
-  schema: 2;
-  account: string;
-  global: boolean;
-  scopes: string[];
-  deniedAt: number;
-};
-
-function denialKey(account: string): string {
+function legacyDenialKey(account: string): string {
   return `${DENIAL_PREFIX}${account}`;
 }
 
-function readDenial(account: string): DenialEvidence | null {
-  const raw = globalThis.localStorage?.getItem(denialKey(account));
-  if (!raw) return null;
-  const value = JSON.parse(raw) as Record<string, unknown> | null;
-  if (!value || value.account !== account) return null;
-  // Schema 1 was account-wide; migrate it to a global gate conservatively.
-  if (value.schema === 1) {
-    return { schema: 2, account, global: true, scopes: [], deniedAt: 0 };
-  }
-  if (value.schema !== 2) throw new Error('Malformed denial evidence');
-  return {
-    schema: 2,
-    account,
-    global: value.global === true,
-    scopes: Array.isArray(value.scopes)
-      ? value.scopes.filter((scope): scope is string => typeof scope === 'string')
-      : [],
-    deniedAt: Number(value.deniedAt) || 0,
-  };
+function globalDenialKey(account: string): string {
+  return `${legacyDenialKey(account)}:global`;
 }
 
-/**
- * Persist denial evidence. Startup/session denial omits the scope and is
- * account-wide; analysis denial names the exact grant context.
- */
+function scopeDenialKey(account: string, scope: string): string {
+  return `${legacyDenialKey(account)}:scope:${encodeURIComponent(scope)}`;
+}
+
+function readEvidence(key: string, account: string): boolean | null {
+  const raw = globalThis.localStorage?.getItem(key);
+  if (raw === null) return null;
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!value || value.account !== account || value.schema !== 2) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Persist denial evidence without whole-record read-modify-write races. */
 export function denyOfflineRecovery(account: string, scope?: string): void {
   try {
-    const current = readDenial(account);
-    const next: DenialEvidence = {
-      schema: 2,
-      account,
-      global: !scope || current?.global === true,
-      scopes: [...new Set([...(current?.scopes ?? []), ...(scope ? [scope] : [])])],
-      deniedAt: Date.now(),
-    };
-    globalThis.localStorage?.setItem(denialKey(account), JSON.stringify(next));
+    const key = scope ? scopeDenialKey(account, scope) : globalDenialKey(account);
+    globalThis.localStorage?.setItem(
+      key,
+      JSON.stringify({ schema: 2, account, scope: scope ?? null, deniedAt: Date.now() }),
+    );
   } catch {
     // The caller still performs persistent invalidation. If no durable storage
     // exists, recovery cannot read a grant from that storage either.
@@ -76,29 +60,65 @@ export function denyOfflineRecovery(account: string, scope?: string): void {
 
 export function offlineRecoveryDenied(account: string, scope?: string): boolean {
   try {
-    const evidence = readDenial(account);
-    if (!evidence) return false;
-    if (evidence.global) return true;
-    return scope !== undefined && evidence.scopes.includes(scope);
+    if (readEvidence(legacyDenialKey(account), account) === true) return true;
+    if (readEvidence(globalDenialKey(account), account) === true) return true;
+    if (scope !== undefined) {
+      const scoped = readEvidence(scopeDenialKey(account, scope), account);
+      if (scoped === true) return true;
+      if (scoped === false) return true;
+    }
+    return false;
   } catch {
     // Malformed or inaccessible denial evidence is conservative.
     return true;
   }
 }
 
-/** Clear only the exact scope, or all evidence after conclusive invalidation. */
-export function clearOfflineDenial(account: string, scope?: string): void {
+export function offlineDenialVersion(account: string, scope?: string): number {
   try {
+    let version = 0;
+    for (const key of [
+      legacyDenialKey(account),
+      globalDenialKey(account),
+      ...(scope ? [scopeDenialKey(account, scope)] : []),
+    ]) {
+      const raw = globalThis.localStorage?.getItem(key);
+      if (!raw) continue;
+      try {
+        const value = JSON.parse(raw) as { deniedAt?: unknown } | null;
+        if (typeof value?.deniedAt === 'number') version = Math.max(version, value.deniedAt);
+      } catch {
+        return Number.MAX_SAFE_INTEGER;
+      }
+    }
+    return version;
+  } catch {
+    return Number.MAX_SAFE_INTEGER;
+  }
+}
+
+/** Clear only the exact scope, or all evidence after conclusive invalidation. */
+export function clearOfflineDenial(
+  account: string,
+  scope?: string,
+  expectedVersion?: number,
+): void {
+  try {
+    if (expectedVersion !== undefined && offlineDenialVersion(account, scope) !== expectedVersion)
+      return;
     if (!scope) {
-      globalThis.localStorage?.removeItem(denialKey(account));
+      globalThis.localStorage?.removeItem(legacyDenialKey(account));
+      globalThis.localStorage?.removeItem(globalDenialKey(account));
+      const prefix = `${legacyDenialKey(account)}:scope:`;
+      const keys: string[] = [];
+      for (let index = 0; index < (globalThis.localStorage?.length ?? 0); index += 1) {
+        const key = globalThis.localStorage?.key(index);
+        if (key?.startsWith(prefix)) keys.push(key);
+      }
+      for (const key of keys) globalThis.localStorage?.removeItem(key);
       return;
     }
-    const current = readDenial(account);
-    if (!current || current.global) return;
-    const scopes = current.scopes.filter((entry) => entry !== scope);
-    if (!scopes.length) globalThis.localStorage?.removeItem(denialKey(account));
-    else
-      globalThis.localStorage?.setItem(denialKey(account), JSON.stringify({ ...current, scopes }));
+    globalThis.localStorage?.removeItem(scopeDenialKey(account, scope));
   } catch {
     // Conservative failure leaves the gate in place.
   }
@@ -176,6 +196,7 @@ export async function invalidateOfflineSession(account: string): Promise<number>
   // share this promise. A later revocation after this one settles advances the
   // epoch again instead of being coalesced by an arbitrary time window.
   const promise = (async () => {
+    const denialVersion = offlineDenialVersion(account);
     let epoch = -1;
     try {
       const persistence = new AnalysisPersistence();
@@ -184,7 +205,7 @@ export async function invalidateOfflineSession(account: string): Promise<number>
       // Storage unavailable is an optional-readiness failure, not a reason to
       // break logout. No grant can be restored from an unavailable store.
     }
-    if (epoch > 0) clearOfflineDenial(account);
+    if (epoch > 0) clearOfflineDenial(account, undefined, denialVersion);
     persistAndBroadcast(account, epoch);
     return epoch;
   })();

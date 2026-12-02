@@ -710,11 +710,13 @@ export class BrowserAnalysisRuntime {
 
   /** Apply an availability result and invalidate obsolete runtime state. */
   private activeLeaseId: string | null = null;
+  private activeLeaseHeld = false;
 
   private releaseActiveRuntimeLease(): void {
     this.activeLeaseRelease?.();
     this.activeLeaseRelease = null;
     this.activeLeaseId = null;
+    this.activeLeaseHeld = false;
   }
 
   private async acquireActiveRuntimeLease(
@@ -751,6 +753,7 @@ export class BrowserAnalysisRuntime {
           async () => {
             this.activeLeaseRelease = release;
             this.activeLeaseId = runtimeId;
+            this.activeLeaseHeld = true;
             resolve('held');
             await gate;
           },
@@ -927,6 +930,7 @@ export class BrowserAnalysisRuntime {
    */
   async promoteOfflineReadiness(options: { signal?: AbortSignal } = {}): Promise<boolean> {
     if (this.disposed || this.offlineRuntime || !this.jarl || !this.manifest) return false;
+    if (!this.activeLeaseHeld) return false;
     if (this.status.state !== 'ready' && this.status.state !== 'searching') return false;
     const now = Date.now();
     if (now - this.lastPromotionAttempt < 60_000) return false;
@@ -1264,6 +1268,9 @@ export class BrowserAnalysisRuntime {
       prepared.admitted &&
       prepared.complete &&
       files.every((file) => prepared.verified.has(file.path));
+    // Online-only execution is valid, but no persistent readiness is claimed
+    // unless this runtime's shared lease was actually acquired.
+    if (!this.activeLeaseHeld && !this.offlineRuntime) complete = false;
     if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
     if (typeof this.runtimeCache.retainIdentities === 'function') {
       await this.runtimeCache.retainIdentities(manifest.runtimeId, 2);
@@ -2210,7 +2217,6 @@ export class BrowserAnalysisRuntime {
     const context = this.context;
     const retirementId = this.registerRetirement(captured);
     this.moduleCache.clear();
-    this.releaseActiveRuntimeLease();
     this.manifest = null;
     this.runtimeId = null;
     this.enabled = false;
@@ -2261,6 +2267,7 @@ export class BrowserAnalysisRuntime {
           if (this.cleanupBarrier === barrier) this.cleanupBarrier = Promise.resolve();
         }
         const drain = await this.downloads.drain(LIMITS.shutdownTimeoutMs);
+        this.releaseActiveRuntimeLease();
         outcome = {
           drained: drain.drained,
           activeTransfers: drain.activeTransfers,
@@ -2271,6 +2278,7 @@ export class BrowserAnalysisRuntime {
         };
       } catch {
         // Never leak the managed reservation on an unexpected disposal failure.
+        this.releaseActiveRuntimeLease();
         outcome = {
           drained: false,
           ...this.downloads.occupancy,

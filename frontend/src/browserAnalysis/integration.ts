@@ -36,6 +36,7 @@ import {
   clearOfflineDenial,
   denyOfflineRecovery,
   invalidateOfflineSession,
+  offlineDenialVersion,
   offlineRecoveryDenied,
   onOfflineInvalidation,
 } from './sessionInvalidation';
@@ -215,6 +216,7 @@ const modelLeases = new Map<
 >();
 let lastPolicySignature: string | null = null;
 let lastAuthorizationScope: string | null = null;
+let lastRecoveryRepair = 0;
 let onlineValidationRequired = true;
 let lastOnlineValidationAt = 0;
 let authorizationRevision = 0;
@@ -1672,6 +1674,7 @@ async function issueOfflineGrant(
     runtimeId,
     model,
   );
+  const denialVersion = offlineDenialVersion(input.accountId, scope);
   let stored;
   try {
     stored = await requestOfflineGrant(
@@ -1787,7 +1790,7 @@ async function issueOfflineGrant(
   if (!payload) return null;
   // A new applicable online grant supersedes the denial gate only after its
   // signature, context, policy and model bindings validate.
-  clearOfflineDenial(input.accountId, scope);
+  clearOfflineDenial(input.accountId, scope, denialVersion);
   return { expiresAt: payload.expires_at };
 }
 
@@ -2084,12 +2087,56 @@ async function localAttempt(
     // previous optional-preparation failure can be retried without rebuilding.
     await api.promoteOfflineReadiness({ signal: input.signal }).catch(() => false);
     assertCurrent();
+    // Recovery-shell repair is independent of grant issuance. At a bounded
+    // online point, reconcile mandatory chunks and the persisted readiness
+    // record without extending authorization.
+    if (Date.now() - lastRecoveryRepair > 300_000 && input.accountId) {
+      lastRecoveryRepair = Date.now();
+      const inventory = await loadRecoveryInventory();
+      if (inventory) {
+        const shellReady = await warmOfflineAssets(inventory.urls);
+        const mandatoryPublished =
+          shellReady && (await setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, inventory.urls));
+        let graphReady = mandatoryPublished;
+        if (graphReady) {
+          try {
+            await import('./recovery');
+            await import('../OfflineRecoveryEntry');
+          } catch {
+            graphReady = false;
+          }
+          if (graphReady) graphReady = await warmOfflineAssets(inventory.urls);
+        }
+        await persistence.saveRuntimeReadiness(
+          runtimeId,
+          'recovery',
+          inventory.urls.length,
+          graphReady,
+          inventory.urls,
+          ANALYSIS_BUILD_ID,
+        );
+        assertCurrent();
+      }
+    }
   }
   if (input.accountId) {
     const revision = Number(context.advisor?.revision ?? input.settings.revision);
     if (offline) {
       const restored = await restoreOfflineGrant(input, context, runtimeId, revision, model);
       if (!restored) {
+        if (
+          input.accountId &&
+          (offlineRecoveryDenied(input.accountId) ||
+            (lastAuthorizationScope !== null &&
+              offlineRecoveryDenied(input.accountId, lastAuthorizationScope)))
+        ) {
+          throw failure(
+            'unauthorized',
+            'This offline authorization was denied. Reconnect to reauthorize.',
+            false,
+            'analysis_unauthorized',
+          );
+        }
         // Warm Phase 5 leases remain valid when persistent storage is
         // unavailable or the grant could not be retained; they never outlive
         // their original online authorization.

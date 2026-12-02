@@ -309,6 +309,7 @@ export async function loadOfflineRecovery(
   if (!newestAccount) return null;
   for (const grant of grants) {
     if (grant.account !== newestAccount) break;
+    if (offlineRecoveryDenied(grant.account, grant.key)) continue;
     const session = await verifiedSession(grant, keys, persistence, clock, options.now).catch(
       () => null,
     );
