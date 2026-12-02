@@ -712,12 +712,28 @@ export class BrowserAnalysisRuntime {
   private activeLeaseId: string | null = null;
   private activeLeaseHeld = false;
 
-  private releaseActiveRuntimeLease(expectedId?: string | null): void {
-    if (expectedId !== undefined && this.activeLeaseId !== expectedId) return;
-    this.activeLeaseRelease?.();
+  private detachActiveRuntimeLease(): { id: string; release: () => void } | null {
+    const release = this.activeLeaseRelease;
+    const id = this.activeLeaseId;
     this.activeLeaseRelease = null;
     this.activeLeaseId = null;
     this.activeLeaseHeld = false;
+    return release && id ? { id, release } : null;
+  }
+
+  private releaseLeaseHandle(handle: { release: () => void } | null): void {
+    handle?.release();
+  }
+
+  private releaseActiveRuntimeLease(): void {
+    const handle = this.detachActiveRuntimeLease();
+    if (!handle) return;
+    // Retired resources may still be in use by transfers or cleanup. The lock
+    // is released when those operations actually settle.
+    void this.downloads.whenIdle().then(
+      () => this.releaseLeaseHandle(handle),
+      () => this.releaseLeaseHandle(handle),
+    );
   }
 
   private async acquireActiveRuntimeLease(
@@ -2214,7 +2230,7 @@ export class BrowserAnalysisRuntime {
     this.downloads.cancelAll('Runtime disposed');
     const search = this.activeSearch;
     this.activeSearch = null;
-    const capturedLeaseId = this.activeLeaseId;
+    const capturedLease = this.detachActiveRuntimeLease();
     const captured = this.takeClients();
     const context = this.context;
     const retirementId = this.registerRetirement(captured);
@@ -2269,11 +2285,11 @@ export class BrowserAnalysisRuntime {
           if (this.cleanupBarrier === barrier) this.cleanupBarrier = Promise.resolve();
         }
         const drain = await this.downloads.drain(LIMITS.shutdownTimeoutMs);
-        if (drain.drained) this.releaseActiveRuntimeLease(capturedLeaseId);
+        if (drain.drained) this.releaseLeaseHandle(capturedLease);
         else
           void this.downloads.whenIdle().then(
-            () => this.releaseActiveRuntimeLease(capturedLeaseId),
-            () => this.releaseActiveRuntimeLease(capturedLeaseId),
+            () => this.releaseLeaseHandle(capturedLease),
+            () => this.releaseLeaseHandle(capturedLease),
           );
         outcome = {
           drained: drain.drained,
@@ -2285,7 +2301,7 @@ export class BrowserAnalysisRuntime {
         };
       } catch {
         // Never leak the managed reservation on an unexpected disposal failure.
-        this.releaseActiveRuntimeLease(capturedLeaseId);
+        this.releaseLeaseHandle(capturedLease);
         outcome = {
           drained: false,
           ...this.downloads.occupancy,

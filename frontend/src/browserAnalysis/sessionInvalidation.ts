@@ -84,30 +84,40 @@ export function offlineRecoveryDenied(account: string, scope?: string): boolean 
   }
 }
 
+function denialToken(key: string): string | null {
+  const raw = globalThis.localStorage?.getItem(key);
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as { denialId?: unknown; deniedAt?: unknown } | null;
+    return typeof value?.denialId === 'string'
+      ? value.denialId
+      : `legacy:${key}:${String(value?.deniedAt ?? '')}`;
+  } catch {
+    return 'malformed';
+  }
+}
+
+function accountDenialKeys(account: string): string[] {
+  const prefix = legacyDenialKey(account);
+  const keys: string[] = [];
+  for (let index = 0; index < (globalThis.localStorage?.length ?? 0); index += 1) {
+    const key = globalThis.localStorage?.key(index);
+    if (key === prefix || key?.startsWith(`${prefix}:`)) keys.push(key);
+  }
+  return keys;
+}
+
 export function offlineDenialVersion(account: string, scope?: string): string {
   try {
     const identities: string[] = [];
-    const keys = [
-      legacyDenialKey(account),
-      globalDenialKey(account),
-      ...(scope ? [scopeDenialKey(account, scope)] : []),
-    ];
+    const keys = scope
+      ? [legacyDenialKey(account), globalDenialKey(account), scopeDenialKey(account, scope)]
+      : accountDenialKeys(account);
     for (const key of keys) {
-      const raw = globalThis.localStorage?.getItem(key);
-      if (!raw) continue;
-      try {
-        const value = JSON.parse(raw) as {
-          denialId?: unknown;
-          deniedAt?: unknown;
-        } | null;
-        identities.push(
-          typeof value?.denialId === 'string'
-            ? value.denialId
-            : `legacy:${key}:${String(value?.deniedAt ?? '')}`,
-        );
-      } catch {
-        return 'malformed';
-      }
+      const token = denialToken(key);
+      if (token === null) continue;
+      if (token === 'malformed') return 'malformed';
+      identities.push(token);
     }
     return identities.sort().join('|');
   } catch {
@@ -122,21 +132,19 @@ export function clearOfflineDenial(
   expectedVersion?: string,
 ): void {
   try {
-    if (expectedVersion !== undefined && offlineDenialVersion(account, scope) !== expectedVersion)
-      return;
-    if (!scope) {
-      globalThis.localStorage?.removeItem(legacyDenialKey(account));
-      globalThis.localStorage?.removeItem(globalDenialKey(account));
-      const prefix = `${legacyDenialKey(account)}:scope:`;
-      const keys: string[] = [];
-      for (let index = 0; index < (globalThis.localStorage?.length ?? 0); index += 1) {
-        const key = globalThis.localStorage?.key(index);
-        if (key?.startsWith(prefix)) keys.push(key);
-      }
-      for (const key of keys) globalThis.localStorage?.removeItem(key);
+    if (scope) {
+      if (expectedVersion !== undefined && offlineDenialVersion(account, scope) !== expectedVersion)
+        return;
+      globalThis.localStorage?.removeItem(scopeDenialKey(account, scope));
       return;
     }
-    globalThis.localStorage?.removeItem(scopeDenialKey(account, scope));
+    const allowed = expectedVersion ? new Set(expectedVersion.split('|')) : null;
+    for (const key of accountDenialKeys(account)) {
+      const token = denialToken(key);
+      if (token === null) continue;
+      // A newer marker has a token outside the captured snapshot and survives.
+      if (allowed === null || allowed.has(token)) globalThis.localStorage?.removeItem(key);
+    }
   } catch {
     // Conservative failure leaves the gate in place.
   }

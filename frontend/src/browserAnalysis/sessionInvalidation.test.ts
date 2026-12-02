@@ -13,6 +13,7 @@ import {
   handleAuthenticationFailure,
   invalidateOfflineSession,
   offlineRecoveryDenied,
+  offlineDenialVersion,
   denyOfflineRecovery,
   clearOfflineDenial,
   onOfflineInvalidation,
@@ -79,6 +80,28 @@ describe('cross-tab invalidation coordination', () => {
     expect(offlineRecoveryDenied('account-scoped', 'grant-a')).toBe(true);
     clearOfflineDenial('account-scoped', 'grant-a');
     expect(offlineRecoveryDenied('account-scoped', 'grant-a')).toBe(false);
+  });
+
+  it('does not erase a newer scoped denial after an older account snapshot', () => {
+    denyOfflineRecovery('account-race', 'scope-old');
+    const snapshot = offlineDenialVersion('account-race');
+    denyOfflineRecovery('account-race', 'scope-new');
+    clearOfflineDenial('account-race', undefined, snapshot);
+    expect(offlineRecoveryDenied('account-race', 'scope-old')).toBe(false);
+    expect(offlineRecoveryDenied('account-race', 'scope-new')).toBe(true);
+    clearOfflineDenial('account-race');
+  });
+
+  it('keeps distinct same-scope denials until the newer identity is cleared', () => {
+    denyOfflineRecovery('account-same', 'scope');
+    const first = offlineDenialVersion('account-same', 'scope');
+    denyOfflineRecovery('account-same', 'scope');
+    const second = offlineDenialVersion('account-same', 'scope');
+    expect(second).not.toBe(first);
+    clearOfflineDenial('account-same', 'scope', first);
+    expect(offlineRecoveryDenied('account-same', 'scope')).toBe(true);
+    clearOfflineDenial('account-same', 'scope', second);
+    expect(offlineRecoveryDenied('account-same', 'scope')).toBe(false);
   });
 
   it('advances the epoch and broadcasts once for concurrent logical invalidations', async () => {

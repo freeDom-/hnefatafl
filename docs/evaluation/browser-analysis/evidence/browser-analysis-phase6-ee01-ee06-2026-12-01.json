@@ -2,7 +2,7 @@
   "schema": 1,
   "date": "2026-12-01",
   "scope": "Phase 6 EE01-EE06 targeted acceptance corrections",
-  "build_fingerprint": "087bbf2c2bb271eb85d3881e4ecebfdaba6e69144229151446be2622e72e85a0",
+  "build_fingerprint": "03c1a7dfc952d7622e5c56e99897daccc466cf34524fd22f7dd5d2aeff32ec9b",
   "build": {
     "javascript_raw": 599926,
     "javascript_gzip": 191072,
@@ -50,8 +50,8 @@
     }
   ],
   "implemented": {
-    "EE01": "Remote invalidation no longer writes denial evidence; local denial remains fail-closed. Denial markers carry collision-safe IDs, scoped clearance is identity-guarded, and recovery/warm paths reject denied grants.",
-    "EE02": "Disposal retains the captured runtime lease when the bounded drain is incomplete and releases it only when downloads actually settle; stale cleanup cannot release a newer runtime lease.",
+    "EE01": "Remote invalidation never writes denial evidence. Account-wide clearance removes only denial tokens captured before asynchronous invalidation; newer scoped/global markers survive. Scoped grant clearance is identity-version guarded.",
+    "EE02": "Runtime identity replacement and disposal retain captured lease handles until dependent downloads settle; obsolete handle release cannot affect a newer lease.",
     "EE04": "Visible recovery revalidates signed authorization/epoch/denial state on restore, focus, visibility, before admission and before result publication."
   },
   "validation": {
