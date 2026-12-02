@@ -89,7 +89,11 @@ const report = {
 };
 const failures = [];
 report.command = process.argv
-  .map((value, index, all) => (all[index - 1] === '--password' ? '<redacted>' : value))
+  .map((value, index, all) => {
+    if (index === 0) return 'node';
+    if (all[index - 1] === '--password') return '<redacted>';
+    return value;
+  })
   .join(' ');
 
 function check(name, ok, detail = null) {
@@ -556,6 +560,25 @@ try {
   log('phase A: authenticate and prepare the eligible replay');
   await login();
   const accountId = session.account.id;
+  try {
+    const availability = await getJson('/api/browser-analysis/availability');
+    const models = await getJson('/api/browser-analysis/models');
+    report.fixture = {
+      analysisMode: availability.analysis_mode,
+      runtimeAvailable: availability.runtime_available,
+      runtimeId: availability.runtime?.runtime_id ?? null,
+      runtimeBytes: availability.runtime?.total_bytes ?? null,
+      publishedModels: (models.models ?? []).map((model) => ({
+        publicationId: model.publication_id,
+        displayName: model.display_name,
+        onnxSha256: model.onnx_sha256,
+        ruleset: model.ruleset,
+        registeredModelIds: model.registered_model_ids,
+      })),
+    };
+  } catch (error) {
+    report.fixture = { error: error?.message ?? String(error) };
+  }
   gameId = await createGameWithPosition();
   await writeJarlAdvisor(gameId);
 
