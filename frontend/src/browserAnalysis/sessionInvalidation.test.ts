@@ -104,6 +104,28 @@ describe('cross-tab invalidation coordination', () => {
     expect(offlineRecoveryDenied('account-same', 'scope')).toBe(false);
   });
 
+  it('treats an empty account snapshot as authorization to clear nothing', () => {
+    const empty = offlineDenialVersion('account-empty');
+    expect(empty).toBe('');
+    denyOfflineRecovery('account-empty', 'scope-new');
+    clearOfflineDenial('account-empty', undefined, empty);
+    expect(offlineRecoveryDenied('account-empty', 'scope-new')).toBe(true);
+    denyOfflineRecovery('account-empty');
+    clearOfflineDenial('account-empty', undefined, empty);
+    expect(offlineRecoveryDenied('account-empty')).toBe(true);
+    clearOfflineDenial('account-empty');
+  });
+
+  it('never clears malformed evidence through an uncomparable snapshot', () => {
+    localStorage.setItem('hnefatafl-analysis-denial-v1:account-bad:global:bad', '{not-json');
+    const version = offlineDenialVersion('account-bad');
+    expect(version).toBe('malformed');
+    clearOfflineDenial('account-bad', undefined, version);
+    expect(offlineRecoveryDenied('account-bad')).toBe(true);
+    clearOfflineDenial('account-bad');
+    localStorage.removeItem('hnefatafl-analysis-denial-v1:account-bad:global:bad');
+  });
+
   it('advances the epoch and broadcasts once for concurrent logical invalidations', async () => {
     const account = `account-${Math.random()}`;
     const [first, second] = await Promise.all([

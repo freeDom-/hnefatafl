@@ -2,10 +2,10 @@
   "schema": 1,
   "date": "2026-12-01",
   "scope": "Phase 6 EE01-EE06 targeted acceptance corrections",
-  "build_fingerprint": "03c1a7dfc952d7622e5c56e99897daccc466cf34524fd22f7dd5d2aeff32ec9b",
+  "build_fingerprint": "46cc949343c12feb129d62d305ee7875fd2facc987f572dc2c9e78107c6994ec",
   "build": {
     "javascript_raw": 599926,
-    "javascript_gzip": 191072,
+    "javascript_gzip": 191075,
     "css_raw": 115563
   },
   "runtime": {
@@ -50,12 +50,12 @@
     }
   ],
   "implemented": {
-    "EE01": "Remote invalidation never writes denial evidence. Account-wide clearance removes only denial tokens captured before asynchronous invalidation; newer scoped/global markers survive. Scoped grant clearance is identity-version guarded.",
-    "EE02": "Runtime identity replacement and disposal retain captured lease handles until dependent downloads settle; obsolete handle release cannot affect a newer lease.",
+    "EE01": "Denial markers use identity-unique storage keys; empty snapshots clear nothing, malformed/unavailable snapshots clear nothing, and clearance removes only exact captured tokens. Concurrent writes cannot be deleted by older clearance.",
+    "EE02": "Exceptional disposal now retains the captured lease until downloads settle, matching ordinary incomplete-drain disposal.",
     "EE04": "Visible recovery revalidates signed authorization/epoch/denial state on restore, focus, visibility, before admission and before result publication."
   },
   "validation": {
-    "focused": "runtime lease disposal, scoped/remote denial and integration tests pass",
+    "focused": "220 focused tests pass including empty-snapshot, malformed-evidence and lease-drain regressions",
     "production": "160 core checks pass on the recorded build",
     "not_completed": [
       "Genuine server-issued receipt production lifecycle",

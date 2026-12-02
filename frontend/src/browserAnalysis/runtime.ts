@@ -2300,8 +2300,12 @@ export class BrowserAnalysisRuntime {
           cacheVerifications: drain.cacheVerifications,
         };
       } catch {
-        // Never leak the managed reservation on an unexpected disposal failure.
-        this.releaseLeaseHandle(capturedLease);
+        // Never leak the managed reservation on an unexpected disposal failure,
+        // but do not release resources while outstanding work may still use them.
+        void this.downloads.whenIdle().then(
+          () => this.releaseLeaseHandle(capturedLease),
+          () => this.releaseLeaseHandle(capturedLease),
+        );
         outcome = {
           drained: false,
           ...this.downloads.occupancy,

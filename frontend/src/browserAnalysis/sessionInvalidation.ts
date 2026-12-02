@@ -24,34 +24,91 @@ function legacyDenialKey(account: string): string {
   return `${DENIAL_PREFIX}${account}`;
 }
 
-function globalDenialKey(account: string): string {
-  return `${legacyDenialKey(account)}:global`;
+function globalDenialKey(account: string, denialId?: string): string {
+  return denialId
+    ? `${legacyDenialKey(account)}:global:${denialId}`
+    : `${legacyDenialKey(account)}:global`;
 }
 
-function scopeDenialKey(account: string, scope: string): string {
-  return `${legacyDenialKey(account)}:scope:${encodeURIComponent(scope)}`;
+function scopePrefix(account: string): string {
+  return `${legacyDenialKey(account)}:scope:`;
 }
 
-function readEvidence(key: string, account: string): boolean | null {
+function scopeDenialKey(account: string, scope: string, denialId?: string): string {
+  const base = `${scopePrefix(account)}${encodeURIComponent(scope)}`;
+  return denialId ? `${base}:${denialId}` : base;
+}
+
+type DenialEntry = {
+  key: string;
+  token: string;
+  global: boolean;
+  scope: string | null;
+  malformed: boolean;
+};
+
+function denialEntry(account: string, key: string): DenialEntry | null {
+  const base = legacyDenialKey(account);
+  let global = false;
+  let scope: string | null = null;
+  if (key === base || key.startsWith(`${base}:global`)) global = true;
+  else if (key.startsWith(scopePrefix(account))) {
+    const rest = key.slice(scopePrefix(account).length);
+    const marker = rest.indexOf(':');
+    try {
+      scope = decodeURIComponent(marker === -1 ? rest : rest.slice(0, marker));
+    } catch {
+      return { key, token: 'malformed', global: false, scope: null, malformed: true };
+    }
+  } else return null;
   const raw = globalThis.localStorage?.getItem(key);
   if (raw === null) return null;
   try {
-    const value = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!value || value.account !== account || value.schema !== 2) return false;
-    return true;
+    const value = JSON.parse(raw) as {
+      account?: unknown;
+      denialId?: unknown;
+      deniedAt?: unknown;
+    } | null;
+    if (!value || value.account !== account) {
+      return { key, token: 'malformed', global, scope, malformed: true };
+    }
+    return {
+      key,
+      token:
+        typeof value.denialId === 'string'
+          ? value.denialId
+          : `legacy:${key}:${String(value.deniedAt ?? '')}`,
+      global,
+      scope,
+      malformed: false,
+    };
   } catch {
-    return false;
+    return { key, token: 'malformed', global, scope, malformed: true };
   }
 }
 
-/** Persist denial evidence without whole-record read-modify-write races. */
+function accountDenialEntries(account: string): DenialEntry[] {
+  const prefix = legacyDenialKey(account);
+  const result: DenialEntry[] = [];
+  for (let index = 0; index < (globalThis.localStorage?.length ?? 0); index += 1) {
+    const key = globalThis.localStorage?.key(index);
+    if (!key || (key !== prefix && !key.startsWith(`${prefix}:`))) continue;
+    const entry = denialEntry(account, key);
+    if (entry) result.push(entry);
+  }
+  return result;
+}
+
+/** Persist a new marker under an identity-unique key; no whole-record update. */
 export function denyOfflineRecovery(account: string, scope?: string): void {
   try {
-    const key = scope ? scopeDenialKey(account, scope) : globalDenialKey(account);
     const denialId =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random()}`;
+    const key = scope
+      ? scopeDenialKey(account, scope, denialId)
+      : globalDenialKey(account, denialId);
     globalThis.localStorage?.setItem(
       key,
       JSON.stringify({
@@ -70,80 +127,54 @@ export function denyOfflineRecovery(account: string, scope?: string): void {
 
 export function offlineRecoveryDenied(account: string, scope?: string): boolean {
   try {
-    if (readEvidence(legacyDenialKey(account), account) === true) return true;
-    if (readEvidence(globalDenialKey(account), account) === true) return true;
-    if (scope !== undefined) {
-      const scoped = readEvidence(scopeDenialKey(account, scope), account);
-      if (scoped === true) return true;
-      if (scoped === false) return true;
-    }
-    return false;
+    const entries = accountDenialEntries(account);
+    if (entries.some((entry) => entry.malformed)) return true;
+    if (entries.some((entry) => entry.global)) return true;
+    return scope !== undefined && entries.some((entry) => entry.scope === scope);
   } catch {
     // Malformed or inaccessible denial evidence is conservative.
     return true;
   }
 }
 
-function denialToken(key: string): string | null {
-  const raw = globalThis.localStorage?.getItem(key);
-  if (!raw) return null;
-  try {
-    const value = JSON.parse(raw) as { denialId?: unknown; deniedAt?: unknown } | null;
-    return typeof value?.denialId === 'string'
-      ? value.denialId
-      : `legacy:${key}:${String(value?.deniedAt ?? '')}`;
-  } catch {
-    return 'malformed';
-  }
-}
-
-function accountDenialKeys(account: string): string[] {
-  const prefix = legacyDenialKey(account);
-  const keys: string[] = [];
-  for (let index = 0; index < (globalThis.localStorage?.length ?? 0); index += 1) {
-    const key = globalThis.localStorage?.key(index);
-    if (key === prefix || key?.startsWith(`${prefix}:`)) keys.push(key);
-  }
-  return keys;
-}
-
 export function offlineDenialVersion(account: string, scope?: string): string {
   try {
-    const identities: string[] = [];
-    const keys = scope
-      ? [legacyDenialKey(account), globalDenialKey(account), scopeDenialKey(account, scope)]
-      : accountDenialKeys(account);
-    for (const key of keys) {
-      const token = denialToken(key);
-      if (token === null) continue;
-      if (token === 'malformed') return 'malformed';
-      identities.push(token);
-    }
-    return identities.sort().join('|');
+    const entries = accountDenialEntries(account).filter(
+      (entry) => !scope || entry.global || entry.scope === scope,
+    );
+    if (entries.some((entry) => entry.malformed)) return 'malformed';
+    return entries
+      .map((entry) => entry.token)
+      .sort()
+      .join('|');
   } catch {
     return 'unavailable';
   }
 }
 
-/** Clear only the exact scope, or all evidence after conclusive invalidation. */
+/**
+ * Remove only keys whose denial identity was present in the captured snapshot.
+ * New denials use new keys, so a concurrent write cannot be deleted by an older
+ * clearance even between reading and removing an entry.
+ */
 export function clearOfflineDenial(
   account: string,
   scope?: string,
   expectedVersion?: string,
 ): void {
   try {
-    if (scope) {
-      if (expectedVersion !== undefined && offlineDenialVersion(account, scope) !== expectedVersion)
-        return;
-      globalThis.localStorage?.removeItem(scopeDenialKey(account, scope));
-      return;
+    if (expectedVersion === 'malformed' || expectedVersion === 'unavailable') return;
+    if (scope && expectedVersion !== undefined) {
+      if (offlineDenialVersion(account, scope) !== expectedVersion) return;
     }
-    const allowed = expectedVersion ? new Set(expectedVersion.split('|')) : null;
-    for (const key of accountDenialKeys(account)) {
-      const token = denialToken(key);
-      if (token === null) continue;
-      // A newer marker has a token outside the captured snapshot and survives.
-      if (allowed === null || allowed.has(token)) globalThis.localStorage?.removeItem(key);
+    const allowed =
+      expectedVersion === undefined ? null : new Set(expectedVersion.split('|').filter(Boolean));
+    for (const entry of accountDenialEntries(account)) {
+      if (entry.malformed) continue;
+      if (scope && entry.scope !== scope) continue;
+      // Empty snapshot authorizes no deletion. New identity keys are not in it.
+      if (allowed !== null && !allowed.has(entry.token)) continue;
+      globalThis.localStorage?.removeItem(entry.key);
     }
   } catch {
     // Conservative failure leaves the gate in place.
