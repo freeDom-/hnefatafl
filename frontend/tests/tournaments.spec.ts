@@ -432,6 +432,8 @@ test('a running tournament can be stopped and its retained data deleted', async 
   await setUpTournament(page, name, 1000, 0.1, 100);
   const detail = page.locator('.tournament-detail');
   await expect(detail.locator('.tournament-status')).toHaveText('In progress');
+  const execution = detail.getByRole('region', { name: 'Tournament execution' });
+  await expect(execution).toBeVisible();
   const tournaments = await (await request.get(tournamentApi)).json();
   const tournament = tournaments.find((entry: { name: string }) => entry.name === name);
   expect(tournament).toBeTruthy();
@@ -441,6 +443,10 @@ test('a running tournament can be stopped and its retained data deleted', async 
   const stopped = await (await request.get(`${tournamentApi}/${tournament.id}`)).json();
   expect(stopped.status).toBe('cancelled');
   expect(stopped.progress.completed_games).toBeLessThan(stopped.progress.total_games);
+  expect(stopped.performance.active_games).toBe(0);
+  expect(stopped.performance.eta_seconds).toBeNull();
+  await expect(execution.getByText(/^0 active ·/)).toBeVisible();
+  await expect(execution.getByText(/^About .* remaining$/)).toHaveCount(0);
   await page.getByRole('button', { name: 'Delete tournament data', exact: true }).click();
   await page
     .getByRole('dialog', { name: `Delete tournament ${name}?` })

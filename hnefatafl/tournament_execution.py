@@ -7,6 +7,7 @@ import math
 import multiprocessing as mp
 import os
 import random
+import sys
 import threading
 import time
 from collections import deque
@@ -96,6 +97,7 @@ class InferenceQueue:
         self.gather_seconds = gather_seconds
         self.condition = threading.Condition()
         self.requests: deque[_Request] = deque()
+        self.in_flight: list[_Request] = []
         self.error: BaseException | None = None
         self.queue_seconds = 0.0
         self.served = 0
@@ -121,7 +123,6 @@ class InferenceQueue:
         return future.result()
 
     def _run(self) -> None:
-        batch: list[_Request] = []
         try:
             while True:
                 with self.condition:
@@ -147,6 +148,7 @@ class InferenceQueue:
                         raise InterruptedError("Tournament stopped during inference")
                     selected = {item.ready for item in batch}
                     self.requests = deque(r for r in self.requests if r.ready not in selected)
+                    self.in_flight = batch
                     self.queue_seconds += sum(time.monotonic() - r.submitted for r in batch)
                     self.served += len(batch)
                     self.condition.notify_all()
@@ -154,22 +156,20 @@ class InferenceQueue:
                 if len(values) != len(batch):
                     raise RuntimeError("Inference returned the wrong number of evaluations")
                 with self.condition:
-                    for item, value in zip(batch, values):
-                        if self.error is not None:
-                            item.ready.set_exception(self.error)
-                        else:
+                    if self.error is None:
+                        for item, value in zip(batch, values):
                             item.ready.set_result(value)
-                    batch = []
+                    self.in_flight = []
         except BaseException as error:
             with self.condition:
                 self._fail(error)
-                for item in batch:
-                    if not item.ready.done():
-                        item.ready.set_exception(error)
 
     def _fail(self, error: BaseException) -> None:
         if self.error is None:
             self.error = error
+        for item in self.in_flight:
+            item.ready.set_exception(self.error)
+        self.in_flight = []
         while self.requests:
             self.requests.popleft().ready.set_exception(self.error)
         self.condition.notify_all()
@@ -613,10 +613,12 @@ def _run_concurrent(
     schedule: TournamentSchedule,
     players: list[dict],
     effective: dict,
-    should_stop: Callable[[], bool],
+    should_stop: Callable[[], bool] | None,
     update: Callable[[int], None],
     results: TournamentResults,
     inference: _Inference | None,
+    *,
+    stop: threading.Event,
 ) -> None:
     concurrency = effective["concurrent_games"]
     processes = effective["search_workers"]
@@ -626,27 +628,33 @@ def _run_concurrent(
     exhausted = False
     classical = threading.Lock()
 
+    def cancelled() -> bool:
+        return stop.is_set() or (should_stop is not None and should_stop())
+
     def collect(ready) -> Exception | None:
         failure = None
         for future in sorted(ready, key=lambda f: waiting[f].index):
             game = waiting.pop(future)
             try:
                 results.add(game, future.result())
-            except (CancelledError, InterruptedError):
-                if not should_stop() and not shutting_down:
-                    raise
             except Exception as error:
-                if not should_stop():
-                    results.failures += 1
+                if isinstance(error, (CancelledError, InterruptedError)) and cancelled():
+                    continue
+                results.failures += 1
                 failure = failure or error
         return failure
 
-    shutting_down = False
+    def drain(_exc_type, error, _traceback) -> None:
+        failure = collect(waiting.copy())
+        if failure is not None:
+            if error is None:
+                raise failure
+            error.add_note(f"Another tournament game also failed: {failure!r}")
 
     with ExitStack() as pools:
         # This callback runs after the executors have reaped their workers.
         # Futures that finished before or during shutdown are still valid.
-        pools.callback(lambda: collect(waiting.copy()))
+        pools.push(drain)
         cpu = (
             pools.enter_context(
                 ProcessPoolExecutor(
@@ -683,7 +691,7 @@ def _run_concurrent(
 
         def fill() -> None:
             nonlocal exhausted
-            while len(waiting) < concurrency and not exhausted and not should_stop():
+            while len(waiting) < concurrency and not exhausted and not cancelled():
                 entry = next(entries, None)
                 if entry is None:
                     exhausted = True
@@ -707,22 +715,22 @@ def _run_concurrent(
                         attackers,
                         defenders,
                         schedule.max_plies,
-                        should_stop,
+                        cancelled,
                         decide,
                     )
                 waiting[future] = game
 
         try:
             fill()
-            while waiting and not should_stop():
+            while waiting and not cancelled():
                 update(len(waiting))
                 ready, _ = wait(waiting, timeout=0.1, return_when=FIRST_COMPLETED)
                 failure = collect(ready)
-                if failure is not None and not should_stop():
+                if failure is not None:
                     raise failure
                 fill()
         finally:
-            shutting_down = True
+            stop.set()
             if cpu_stop is not None:
                 cpu_stop.set()
             if inference is not None and inference.queue is not None:
@@ -919,7 +927,15 @@ def run_tournament(
                 )
             elif effective["concurrent_games"] > 1:
                 _run_concurrent(
-                    entries, schedule, players, effective, cancelled, publish, results, inference
+                    entries,
+                    schedule,
+                    players,
+                    effective,
+                    should_stop,
+                    publish,
+                    results,
+                    inference,
+                    stop=stop,
                 )
             else:
                 for game, opening in entries:
@@ -939,10 +955,18 @@ def run_tournament(
                     results.add(game, result)
                     publish(0)
         except InterruptedError:
-            if not cancelled():
+            if should_stop is None or not should_stop():
                 raise
         finally:
             stop.set()
             if report_interval > 0:
-                publish(0, final=True)
+                error = sys.exception()
+                try:
+                    publish(0, final=True)
+                except Exception as reporting_error:
+                    if error is None:
+                        raise
+                    error.add_note(
+                        f"Saving the final tournament progress also failed: {reporting_error!r}"
+                    )
         return snapshot(0)

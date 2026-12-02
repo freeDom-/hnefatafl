@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from .storage import Store
 from .identities import agent_identity
-from .tournament_statistics import historical_statistics, standing
+from .tournament_statistics import historical_statistics, standing, terminal_game_counts
 
 
 STOPPED_WORKER_ERROR = "The tournament worker stopped. Completed games have been kept."
@@ -84,8 +84,12 @@ class TournamentManager:
             if tournament["status"] == "running" and not self.alive(tournament):
                 # The conditional transition keeps a terminal state that the
                 # worker published concurrently.
-                self.store.fail_running_tournament(
-                    identifier, ended_at=timestamp(), error=STOPPED_WORKER_ERROR
+                self.store.settle_tournament(
+                    identifier,
+                    status="failed",
+                    ended_at=timestamp(),
+                    error=STOPPED_WORKER_ERROR,
+                    honor_cancel=True,
                 )
                 tournament = self.store.get_tournament(identifier)
                 if tournament is None:
@@ -124,6 +128,14 @@ class TournamentManager:
         }
         progress = tournament.get("progress")
         if isinstance(progress, dict):
+            if tournament["status"] != "running":
+                retained = result.get("result") or {}
+                metrics = retained.get("performance") or {}
+                terminal = terminal_game_counts(progress, metrics, retained.get("truncated"))
+                if terminal:
+                    progress = {**progress, **terminal}
+                    if retained:
+                        result["result"] = {**retained, "performance": {**metrics, **terminal}}
             counters = {"completed_games", "total_games"}
             result["progress"] = {key: value for key, value in progress.items() if key in counters}
             performance = {key: value for key, value in progress.items() if key not in counters}
@@ -194,8 +206,12 @@ class TournamentManager:
                     continue
                 # Liveness uses only the loaded id and pid, so a running
                 # tournament is never decoded merely to poll its status.
-                updated = self.store.fail_running_tournament(
-                    identifier, ended_at=timestamp(), error=STOPPED_WORKER_ERROR
+                updated = self.store.settle_tournament(
+                    identifier,
+                    status="failed",
+                    ended_at=timestamp(),
+                    error=STOPPED_WORKER_ERROR,
+                    honor_cancel=True,
                 )
                 self.reap(identifier)
                 if updated is None:
@@ -344,13 +360,11 @@ class TournamentManager:
                 self.processes[identifier] = process
                 self.store.update_tournament(identifier, {"pid": process.pid})
             except OSError:
-                self.store.update_tournament(
+                self.store.settle_tournament(
                     identifier,
-                    {
-                        "status": "failed",
-                        "ended_at": timestamp(),
-                        "error": "The tournament worker could not start.",
-                    },
+                    status="failed",
+                    ended_at=timestamp(),
+                    error="The tournament worker could not start.",
                 )
             record = self.read(identifier)
             assert record is not None
@@ -362,12 +376,14 @@ class TournamentManager:
             if tournament is None or not self.alive(tournament):
                 return tournament
             if remote := tournament.get("remote"):
-                changes: dict = (
-                    {"remote": {**remote, "cancel_requested": True}}
-                    if remote.get("worker_id")
-                    else {"status": "cancelled", "ended_at": timestamp()}
-                )
-                self.store.update_tournament(identifier, changes, running=True)
+                if remote.get("worker_id"):
+                    self.store.update_tournament(
+                        identifier, {"remote": {**remote, "cancel_requested": True}}, running=True
+                    )
+                else:
+                    self.store.settle_tournament(
+                        identifier, status="cancelled", ended_at=timestamp()
+                    )
                 return self.store.get_tournament(identifier)
             process = self.processes.get(identifier)
             pid = process.pid if process is not None else tournament["pid"]
@@ -395,9 +411,7 @@ class TournamentManager:
                 self.processes.pop(identifier, None)
             # Merge after the worker has stopped; never overwrite its last
             # successfully persisted result with an older API snapshot.
-            self.store.update_tournament(
-                identifier, {"status": "cancelled", "ended_at": timestamp()}, running=True
-            )
+            self.store.settle_tournament(identifier, status="cancelled", ended_at=timestamp())
             return self.store.get_tournament(identifier)
 
     def delete(self, identifier: str) -> bool:
@@ -484,22 +498,19 @@ def run_worker(database: Path, identifier: str) -> int:
         result = run_tournament(config, report=report, should_stop=stop.is_set, report_interval=1.0)
         if not stop.is_set() and len(result["games"]) != record["progress"]["total_games"]:
             raise RuntimeError("Tournament ended before every scheduled game was saved")
-        store.update_tournament(
+        store.settle_tournament(
             identifier,
-            {"status": "cancelled" if stop.is_set() else "completed", "ended_at": timestamp()},
-            running=True,
+            status="cancelled" if stop.is_set() else "completed",
+            ended_at=timestamp(),
         )
         return 0
     except Exception:
         traceback.print_exc()
-        store.update_tournament(
+        store.settle_tournament(
             identifier,
-            {
-                "status": "failed",
-                "ended_at": timestamp(),
-                "error": "The tournament worker failed. Completed games have been kept. See its worker log.",
-            },
-            running=True,
+            status="failed",
+            ended_at=timestamp(),
+            error="The tournament worker failed. Completed games have been kept. See its worker log.",
         )
         return 1
 
@@ -516,32 +527,26 @@ def run_remote_worker(configuration: Path) -> int:
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     published: set[int] = set()
     status = "failed"
-    with (directory / "games.jsonl").open("w", encoding="utf-8") as stream:
+    with (directory / "games.jsonl").open("wb") as stream:
 
         def report(result: dict) -> None:
             for game in result["games"]:
                 index = game["game_index"]
                 if index not in published:
-                    stream.write(
-                        json.dumps(
-                            {
-                                key: game[key]
-                                for key in (
-                                    "game_index",
-                                    "moves",
-                                    "total_decision_time",
-                                    "diagnostics",
-                                )
-                            },
-                            allow_nan=False,
-                        )
-                        + "\n"
+                    line = json.dumps(
+                        {
+                            key: game[key]
+                            for key in ("game_index", "moves", "total_decision_time", "diagnostics")
+                        },
+                        allow_nan=False,
                     )
+                    stream.write(line.encode("utf-8") + b"\n")
                     published.add(index)
             stream.flush()
             progress = result["performance"]
             _write_private(
-                directory / "progress.json", {**progress, "execution": result.get("execution")}
+                directory / "progress.json",
+                {**progress, "execution": result.get("execution"), "spool_offset": stream.tell()},
             )
 
         try:

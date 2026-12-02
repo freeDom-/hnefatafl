@@ -3,6 +3,27 @@
 from __future__ import annotations
 
 
+def terminal_game_counts(progress: dict, performance: dict, truncated: int | None) -> dict:
+    """Settle modern counters from retained results and the scheduled total."""
+    if "active_games" not in progress and "active_games" not in performance:
+        return {}
+    total = progress["total_games"]
+    completed = progress["completed_games"]
+    remaining = max(0, total - completed)
+    failed = min(remaining, progress.get("failed_games", performance.get("failed_games", 0)))
+    return {
+        "total_games": total,
+        "completed_games": completed,
+        "active_games": 0,
+        "pending_games": remaining - failed,
+        "failed_games": failed,
+        "unfinished_games": truncated
+        if truncated is not None
+        else progress.get("unfinished_games", 0),
+        "eta_seconds": None,
+    }
+
+
 def performance() -> dict:
     return dict(
         games=0,

@@ -1,9 +1,15 @@
 """Real tournament workers, retained results, safe deletion and deterministic replay."""
 
 from copy import deepcopy
+from contextlib import suppress
 import json
+import os
 from pathlib import Path
+import signal
 import sqlite3
+import subprocess
+import sys
+import threading
 import time
 
 import pytest
@@ -477,7 +483,7 @@ def test_worker_failure_keeps_results_and_hides_checkpoint_details(client, tmp_p
     )
     model = ModelRegistry(client.app.state.data_dir / "models").register(checkpoint)
     Path(model["path"]).write_bytes(b"Not a tensor checkpoint")
-    config = configuration()
+    config = configuration(execution={"mode": "sequential"})
     config["players"][0] = {
         "name": "Unavailable champion",
         "profile_id": "neural",
@@ -489,6 +495,10 @@ def test_worker_failure_keeps_results_and_hides_checkpoint_details(client, tmp_p
     assert failed["ended_at"]
     assert failed["progress"]["completed_games"] == 0
     assert failed["result"]["games"] == []
+    for stats in (failed["performance"], failed["result"]["performance"]):
+        assert stats["active_games"] == 0
+        assert stats["eta_seconds"] is None
+        assert stats["pending_games"] == 2
     assert "model_path" not in json.dumps(failed)
     assert str(tmp_path) not in json.dumps(failed)
     assert "Traceback" not in json.dumps(failed)
@@ -510,6 +520,99 @@ def test_server_shutdown_stops_its_worker_and_retains_the_tournament(tmp_path):
         assert record["progress"]["completed_games"] == 0
         assert record["result"]["games"] == []
         assert record["ended_at"]
+
+
+@pytest.mark.parametrize("stop", ["cancel", "shutdown", "lost", "existing_terminal"])
+def test_local_terminal_progress_and_replay_survive_executor_loss(client, tmp_path, stop):
+    from hnefatafl.ai import tournament
+    from hnefatafl.tournaments import TournamentManager, tournament_progress
+
+    identifier = "a" * 32
+    config = configuration(games=4, execution={"mode": "sequential"})
+    complete = threading.Event()
+    retained = tournament(
+        {**config, "players": [player["config"] for player in config["players"]]},
+        lambda outcome: complete.set(),
+        complete.is_set,
+    )
+    live = {"active_games": 2, "pending_games": 0, "failed_games": 1, "eta_seconds": 9}
+    retained["performance"].update(live)
+    store = client.app.state.store
+    original = {
+        "id": identifier,
+        "name": config["name"],
+        "status": "cancelled" if stop == "existing_terminal" else "running",
+        "created_at": "2026-01-01T00:00:00Z",
+        "config": config,
+        "progress": tournament_progress(retained, 4),
+        "result": retained,
+        "pid": 2147483647,
+    }
+    store.save_tournament(original)
+    if stop in ("cancel", "shutdown"):
+        manager = TournamentManager(store, client.app.state.data_dir)
+        child_pid_path = tmp_path / "child.pid"
+        coordinator = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                """import signal, subprocess, sys
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+Path(sys.argv[1]).write_text(str(child.pid))
+signal.pause()
+""",
+                str(child_pid_path),
+            ],
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not child_pid_path.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            child_pid = int(child_pid_path.read_text())
+            manager.processes[identifier] = coordinator
+            if stop == "shutdown":
+                manager.shutdown()
+            else:
+                manager.cancel(identifier)
+            assert coordinator.returncode == -signal.SIGKILL
+            assert identifier not in manager.processes
+            child_status = Path(f"/proc/{child_pid}/status")
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                try:
+                    if "State:\tZ" in child_status.read_text():
+                        break
+                except FileNotFoundError:
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail("The coordinator's child is still running")
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(coordinator.pid, signal.SIGKILL)
+            coordinator.wait(timeout=5)
+
+    record = client.get(f"/api/tournaments/{identifier}").json()
+    assert record["status"] == ("failed" if stop == "lost" else "cancelled")
+    assert record["progress"] == {"completed_games": 1, "total_games": 4}
+    copies = [record["performance"], record["result"]["performance"]]
+    saved = store.get_tournament(identifier)
+    if stop == "existing_terminal":
+        assert saved == original
+    else:
+        copies.extend([saved["progress"], saved["result"]["performance"]])
+    for stats in copies:
+        assert stats["active_games"] == 0
+        assert stats["eta_seconds"] is None
+        assert stats["pending_games"] == 2
+        assert stats["failed_games"] == 1
+        assert stats["unfinished_games"] == 1
+    assert record["performance"]["execution"] == retained["execution"]
+    assert record["result"]["games"] == retained["games"]
+    assert client.get(f"/api/tournaments/{identifier}/games/0/replay").json()["validated"]
 
 
 def test_schema_two_upgrade_keeps_existing_history_and_archived_metadata(tmp_path):

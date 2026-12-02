@@ -41,6 +41,10 @@ from .tournament_schedule import ScheduledGame
 DEFAULT_FLUSH_SECONDS = 0.008
 
 
+class _ActorDisconnected(RuntimeError):
+    """A search pipe closed while the coordinator was using it."""
+
+
 def plan_batches(
     groups: dict[Any, list[State]], order: list[Any], limit: int
 ) -> list[tuple[list[State], list[tuple[Any, int]]]]:
@@ -863,7 +867,7 @@ class SearchPool:
                 if tournament:
                     tournament.complete(message[1], result)
                     if not stopping and not (should_stop and should_stop()):
-                        connection.send(("admit", next(tournament.entries, None)))
+                        send(connection, ("admit", next(tournament.entries, None)))
                 else:
                     streamed.append((message[1], result))
             elif message[0] == "finished":
@@ -880,13 +884,29 @@ class SearchPool:
             else:
                 raise RuntimeError(f"Search actor failed: {message[1]}")
 
+        def send(connection: Connection, message) -> None:
+            try:
+                connection.send(message)
+            except (EOFError, ConnectionError) as error:
+                if tournament is None:
+                    raise
+                cancelled()
+                raise _ActorDisconnected("Search actor connection closed") from error
+
+        def receive(connection: Connection):
+            try:
+                return connection.recv()
+            except (EOFError, ConnectionError) as error:
+                if tournament is not None:
+                    cancelled()
+                elif not isinstance(error, EOFError):
+                    raise
+                raise _ActorDisconnected("Search actor connection closed") from error
+
         def drain(connection: Connection) -> None:
             while True:
                 started = time.monotonic() if tournament else 0.0
-                try:
-                    message = connection.recv()
-                except EOFError as error:
-                    raise RuntimeError("Search actor connection closed") from error
+                message = receive(connection)
                 if tournament:
                     self.tournament_metrics["search_ipc_seconds"] += time.monotonic() - started
                 handle(connection, message)
@@ -915,6 +935,8 @@ class SearchPool:
                     groups[key].extend(states)
                 values: dict[tuple[Connection, int], list] = {key: [] for key in order}
                 for batch, spans in plan_batches(groups, order, limit):
+                    if tournament:
+                        cancelled()
                     evaluated = (
                         tournament.evaluate(identity, batch)
                         if tournament and tournament.evaluate is not None
@@ -936,7 +958,9 @@ class SearchPool:
                 for key in order:
                     connection, token = key
                     started = time.monotonic() if tournament else 0.0
-                    connection.send(("values", token, values[key]))
+                    if tournament:
+                        cancelled()
+                    send(connection, ("values", token, values[key]))
                     if tournament:
                         self.tournament_metrics["search_ipc_seconds"] += time.monotonic() - started
                     awaiting.discard(connection)
@@ -964,7 +988,8 @@ class SearchPool:
                 indices = share[cursor : cursor + allowance]
                 cursors[slot] = cursor + allowance
                 granted += allowance
-            connection.send(
+            send(
+                connection,
                 (
                     "run",
                     {
@@ -978,7 +1003,7 @@ class SearchPool:
                         "batch_size": min(capacity, limit) if tournament else capacity,
                         "progress": tournament is not None or monitor is not None,
                     },
-                )
+                ),
             )
             busy.add(connection)
             idle.discard(connection)
@@ -989,17 +1014,19 @@ class SearchPool:
 
         def check_alive() -> None:
             if any(not self.processes[index].is_alive() for index in active):
+                if tournament:
+                    cancelled()
                 raise RuntimeError("Search actor exited unexpectedly")
 
         def cancelled() -> None:
             if should_stop and should_stop():
                 raise InterruptedError("Parallel search was cancelled")
 
-        def retain_completed() -> None:
+        def retain_completed(error: BaseException) -> BaseException:
             """Drain completed games even when another actor or inference fails."""
             nonlocal stopping
             if tournament is None:
-                return
+                return error
             stopping = True
             self.cancel.set()
             deadline = time.monotonic() + 1.0
@@ -1010,25 +1037,35 @@ class SearchPool:
                 ):
                     try:
                         drain(connection)
-                    except (OSError, RuntimeError):
+                    except (_ActorDisconnected, InterruptedError):
                         busy.discard(connection)
+                    except Exception as failure:
+                        if isinstance(error, InterruptedError):
+                            error = failure
+                        else:
+                            error.add_note(
+                                f"Draining another search actor also failed: {failure!r}"
+                            )
+                        busy.discard(connection)
+            return error
 
         try:
             for connection in used:
-                connection.send(
+                send(
+                    connection,
                     (
                         "bind",
                         snapshots,
                         config.get("inference_cache_mode", "off"),
                         config.get("inference_cache_capacity", 4096),
-                    )
+                    ),
                 )
             bound = set(used)
             while bound:
                 if should_stop and should_stop():
                     raise InterruptedError("Parallel search was cancelled")
                 for connection in cast(list[Connection], wait(list(bound), timeout=0.05)):
-                    message = connection.recv()
+                    message = receive(connection)
                     if message[0] != "bound":
                         raise RuntimeError(f"Search actor initialization failed: {message[1]}")
                     bound.discard(connection)
@@ -1136,15 +1173,21 @@ class SearchPool:
                     metric.snapshot(finalize_cuda=measure_cuda) for metric in self.inference_metrics
                 ],
             }
-        except (EOFError, BrokenPipeError) as error:
-            retain_completed()
-            self.close()
-            _close_owned(owned, error)
-            raise RuntimeError("Search actor connection closed") from error
         except BaseException as error:
-            retain_completed()
-            self.close()
-            _close_owned(owned, error)
+            failure = error
+            try:
+                failure = retain_completed(error)
+            except Exception as cleanup:
+                failure.add_note(f"Draining completed search results also failed: {cleanup!r}")
+            try:
+                self.close()
+            except Exception as cleanup:
+                failure.add_note(f"Stopping search workers also failed: {cleanup!r}")
+            _close_owned(owned, failure)
+            if failure is not error:
+                raise failure from error
+            if tournament is None and isinstance(error, (EOFError, BrokenPipeError)):
+                raise RuntimeError("Search actor connection closed") from error
             raise
         else:
             _close_owned(owned)

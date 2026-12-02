@@ -304,26 +304,20 @@ class RemoteTournaments:
                     self.expire(record)
 
     def expire(self, record: dict) -> None:
-        self.store.fail_running_tournament(record["id"], ended_at=ended_at(), error=_LOST)
+        self.store.settle_tournament(
+            record["id"], status="failed", ended_at=ended_at(), error=_LOST, honor_cancel=True
+        )
 
     def revoke(self, worker_id: str) -> None:
         with self.manager.lock:
             for record in self.store.remote_tournaments(worker_id):
                 remote = record.get("remote", {})
                 if record["status"] == "running" and remote.get("target_worker_id") == worker_id:
-                    self.store.update_tournament(
+                    self.store.settle_tournament(
                         record["id"],
-                        {
-                            "status": "failed" if "worker_id" in remote else "cancelled",
-                            "ended_at": ended_at(),
-                            "error": "The remote worker was revoked.",
-                            "progress": {
-                                **record["progress"],
-                                "active_games": 0,
-                                "eta_seconds": None,
-                            },
-                        },
-                        running=True,
+                        status="failed" if "worker_id" in remote else "cancelled",
+                        ended_at=ended_at(),
+                        error="The remote worker was revoked.",
                     )
 
     def claim(self, worker: dict, compatibility: dict, nonce: str, bearer: str, active: int):
@@ -872,31 +866,22 @@ class RemoteTournaments:
                     if remote.get("finish_requested_status") == request.status:
                         return {"status": record["status"]}
                     fail("The tournament lease is no longer active.", 409)
-                status = "cancelled" if remote.get("cancel_requested") else request.status
+                status = request.status
                 if status not in {"completed", "cancelled", "failed"}:
                     fail("Invalid tournament finish status.")
+                if status == "completed" and remote.get("cancel_requested"):
+                    status = "cancelled"
                 progress = record["progress"]
                 if status == "completed" and progress["completed_games"] != progress["total_games"]:
                     fail("Save every scheduled result before completing the tournament.", 409)
-                self.store.update_tournament(
+                self.store.settle_tournament(
                     job_id,
-                    {
-                        "status": status,
-                        "ended_at": ended_at(),
-                        "error": "The remote tournament process failed. See its worker log."
-                        if status == "failed"
-                        else None,
-                        "remote": {**remote, "finish_requested_status": request.status},
-                        "progress": {
-                            **progress,
-                            "active_games": 0,
-                            "eta_seconds": None,
-                            "pending_games": progress["total_games"]
-                            - progress["completed_games"]
-                            - progress.get("failed_games", 0),
-                        },
-                    },
-                    running=True,
+                    status=status,
+                    ended_at=ended_at(),
+                    error="The remote tournament process failed. See its worker log."
+                    if status == "failed"
+                    else None,
+                    remote_fields={"finish_requested_status": request.status},
                 )
                 self.results_cache = None
                 return {"status": status}

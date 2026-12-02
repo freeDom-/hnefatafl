@@ -614,10 +614,13 @@ class JobRunner:
         try:
             self.process.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            if os.name == "posix":
-                os.killpg(self.process.pid, signal.SIGKILL)
-            else:
-                self.process.kill()
+            try:
+                if os.name == "posix":
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                else:
+                    self.process.kill()
+            except ProcessLookupError:
+                pass
             self.process.wait(timeout=5)
 
     def _recover_process(self) -> None:
@@ -631,14 +634,28 @@ class JobRunner:
             candidates.update(
                 int(path.name) for path in Path("/proc").iterdir() if path.name.isdecimal()
             )
+
+        def wait_for_exit(candidate: int, command: list[bytes], seconds: float) -> bool:
+            path = Path(f"/proc/{candidate}")
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                try:
+                    if "State:\tZ" in (path / "status").read_text():
+                        return True
+                    if (path / "cmdline").read_bytes().split(b"\0") != command:
+                        return True
+                except OSError:
+                    return True
+                time.sleep(0.1)
+            return False
+
+        tournament = self.job.get("kind") == "tournament"
         for candidate in candidates:
             try:
                 command = Path(f"/proc/{candidate}/cmdline").read_bytes().split(b"\0")
                 config_index = command.index(b"--config")
                 matches = (
-                    b"hnefatafl.tournaments"
-                    if self.job.get("kind") == "tournament"
-                    else b"hnefatafl.cli"
+                    b"hnefatafl.tournaments" if tournament else b"hnefatafl.cli"
                 ) in command and command[config_index + 1] == str(
                     self.directory / "config.json"
                 ).encode()
@@ -649,28 +666,19 @@ class JobRunner:
             # Only a matching owned configuration identifies a child; PID reuse
             # must never terminate another process.
             try:
-                if self.job.get("kind") == "tournament":
+                if tournament:
                     os.kill(candidate, signal.SIGTERM)
                 else:
                     os.killpg(candidate, signal.SIGTERM)
             except ProcessLookupError:
                 continue
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                try:
-                    status = Path(f"/proc/{candidate}/status").read_text()
-                    if "State:\tZ" in status:
-                        break
-                    if not Path(f"/proc/{candidate}/cmdline").read_bytes():
-                        break
-                except OSError:
-                    break
-                time.sleep(0.1)
-            else:
+            if not wait_for_exit(candidate, command, 30):
                 try:
                     os.killpg(candidate, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                if tournament and not wait_for_exit(candidate, command, 5):
+                    raise TimeoutError("The recovered tournament executor did not stop")
 
     def run(self) -> dict:
         reporter = threading.Thread(target=self._report, daemon=True)
@@ -816,13 +824,15 @@ class JobRunner:
 class TournamentRunner(JobRunner):
     """Supervise the tournament child within one exclusive worker lease."""
 
-    def _publish_tournament(self) -> tuple[bool, int]:
+    def _publish_tournament(self, snapshot: tuple[dict, int] | None = None) -> tuple[bool, int]:
         from .remote_tournaments import REPORT_GAMES, TournamentReport
 
         pending = self.manifest.get("pending_tournament_report")
         if pending is None:
             pending = self._prepare_tournament_report(
-                REPORT_GAMES, TournamentReport.model_fields.keys()
+                REPORT_GAMES,
+                TournamentReport.model_fields.keys(),
+                snapshot if snapshot is not None else self._tournament_snapshot(),
             )
             self._save(pending_tournament_report=pending)
         payload = pending["payload"]
@@ -839,18 +849,51 @@ class TournamentRunner(JobRunner):
             self.cancel.set()
         return self.cancel.is_set(), len(payload["games"])
 
-    def _prepare_tournament_report(self, limit: int, fields) -> dict:
+    def _tournament_snapshot(self, *, stopped: bool = False) -> tuple[dict, int]:
         progress = _read_json(self.directory / "progress.json")
         offset = self.manifest.get("tournament_offset", 0)
-        spool = self.directory / "games.jsonl"
+        version = self.manifest.get("tournament_spool_version")
+        if version not in (1, None):
+            raise ValueError("Unsupported tournament result spool version")
+        if "spool_offset" in progress:
+            boundary = progress["spool_offset"]
+            if (
+                type(boundary) is not int
+                or boundary < offset
+                or (boundary and progress.get("execution") is None)
+            ):
+                raise ValueError("Invalid tournament result spool boundary")
+            return progress, boundary
+        if version == 1:
+            if progress or offset:
+                raise ValueError("Missing tournament result spool boundary")
+        elif stopped and progress.get("execution") is not None:
+            # Retained legacy executors had no boundary. Once stopped, no
+            # more records can arrive, and the effective execution is fixed
+            # for all their complete records.
+            with (self.directory / "games.jsonl").open("rb") as stream:
+                stream.seek(offset)
+                while stream.readline().endswith(b"\n"):
+                    offset = stream.tell()
+        return progress, offset
+
+    def _prepare_tournament_report(self, limit: int, fields, snapshot: tuple[dict, int]) -> dict:
+        progress, boundary = snapshot
+        offset = self.manifest.get("tournament_offset", 0)
+        if offset > boundary:
+            raise ValueError("Tournament result spool precedes an acknowledged report")
         games = []
-        if spool.is_file():
-            with spool.open("rb") as stream:
+        if offset < boundary:
+            with (self.directory / "games.jsonl").open("rb") as stream:
                 stream.seek(offset)
                 for _ in range(limit):
-                    line = stream.readline()
-                    if not line.endswith(b"\n"):
+                    if offset == boundary:
                         break
+                    line = stream.readline(boundary - offset)
+                    if not line.endswith(b"\n"):
+                        raise ValueError(
+                            "Incomplete record within the tournament result spool boundary"
+                        )
                     games.append(json.loads(line))
                     offset = stream.tell()
         payload = {
@@ -860,6 +903,18 @@ class TournamentRunner(JobRunner):
             "games": games,
         }
         return {"payload": payload, "end_offset": offset}
+
+    def _drain_tournament(self) -> None:
+        if self.manifest.get("pending_tournament_report") is not None:
+            self._exchange(self._publish_tournament)
+        snapshot = self._tournament_snapshot(stopped=True)
+        # Send the final metadata even if a pending report acknowledged every
+        # game. Every fresh report advances toward the fixed byte boundary or
+        # acknowledges that we have reached it.
+        while True:
+            self._exchange(lambda: self._publish_tournament(snapshot))
+            if self.manifest["tournament_offset"] == snapshot[1]:
+                return
 
     def _renew_tournament(self) -> None:
         interval = min(self.interval, self.lease_seconds / 3)
@@ -941,6 +996,7 @@ class TournamentRunner(JobRunner):
         config["players"] = players
         configuration = directory / "config.json"
         _write_private(configuration, config)
+        self._save(tournament_spool_version=1)
         environment = dict(os.environ)
         environment.pop("HNEFATAFL_WORKER_TOKEN", None)
         with (directory / "worker.log").open("ab") as log:
@@ -966,27 +1022,34 @@ class TournamentRunner(JobRunner):
                 self._recover_process()
             if self.manifest.get("phase") == "finishing":
                 status = self.manifest["status"]
+                if not self.manifest.get("tournament_final_reported") and not self._exchange(
+                    self._renew_request
+                ).get("terminal"):
+                    self._drain_tournament()
+                    self._save(tournament_final_reported=True)
             else:
-                cancelled, _ = self._exchange(self._publish_tournament)
                 started = False
-                if not self.recover and not cancelled and not self.stop.is_set():
-                    try:
-                        started = self._start_tournament(checkpoints)
-                    except InterruptedError:
-                        if not self._transfer_stopped():
-                            raise
-                    except WorkerAPIError as error:
-                        # A transfer rejected just after the operator cancels
-                        # may beat the next periodic renewal to the worker.
-                        if error.status != 409 or not self._renew_request().get("cancel_requested"):
-                            raise
+                if not self.recover:
+                    cancelled, _ = self._exchange(self._publish_tournament)
+                    if not cancelled and not self.stop.is_set():
+                        try:
+                            started = self._start_tournament(checkpoints)
+                        except InterruptedError:
+                            if not self._transfer_stopped():
+                                raise
+                        except WorkerAPIError as error:
+                            # A transfer rejected just after the operator cancels
+                            # may beat the next periodic renewal to the worker.
+                            if error.status != 409 or not self._renew_request().get(
+                                "cancel_requested"
+                            ):
+                                raise
                 if started:
                     next_report = time.monotonic()
                     assert self.process is not None
                     while self.process.poll() is None:
                         if self.cancel.is_set() or self.stop.is_set():
                             self._signal_child()
-                            self._reap()
                             break
                         now = time.monotonic()
                         if now >= next_report:
@@ -997,16 +1060,16 @@ class TournamentRunner(JobRunner):
                                     raise
                             next_report = now + self.progress_interval
                         self.cancel.wait(0.25)
-                while True:
-                    _, count = self._exchange(self._publish_tournament)
-                    if count == 0:
-                        break
+                    self._reap()
+                self._drain_tournament()
                 result = _read_json(self.directory / "result.json")
-                if self.stop.is_set() or self.cancel.is_set():
+                if result.get("status") == "failed":
+                    status = "failed"
+                elif self.stop.is_set() or self.cancel.is_set():
                     status = "cancelled"
                 elif result.get("status") in {"completed", "cancelled"}:
                     status = result["status"]
-                self._save(phase="finishing", status=status)
+                self._save(phase="finishing", status=status, tournament_final_reported=True)
             reply = self._exchange(
                 lambda: self.api.request(
                     f"/api/worker/tournaments/{self.job_id}/finish",
