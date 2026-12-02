@@ -65,8 +65,9 @@
       "Sustained-memory and full UI screenshot matrix"
     ],
     "provenance": {
-      "revision": "c0afdc121d8814219576ea924002b3d79eb8aac3",
-      "dirty": false
+      "revision": "7c008e4d8df73c8321c02c4b689e2e71b16aafc7",
+      "dirty": false,
+      "fingerprint": "03c1a7dfc952d7622e5c56e99897daccc466cf34524fd22f7dd5d2aeff32ec9b"
     }
   },
   "limitations": [
@@ -74,5 +75,5 @@
     "No claim is made for unperformed storage, multi-tab or deployment-lifecycle probes.",
     "Structural smoke model is not competitive-model acceptance."
   ],
-  "source_revision": "c0afdc121d8814219576ea924002b3d79eb8aac3"
+  "source_revision": "7c008e4d8df73c8321c02c4b689e2e71b16aafc7"
 }
