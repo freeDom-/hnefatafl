@@ -30,57 +30,45 @@
  *     --dist <dir> --password <admin password> --control-dir <dir>
  *     --output <report.json> [--profile <user-data-dir>] [--data-dir <dir>]
  */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 function argument(name, fallback = null) {
   const index = process.argv.indexOf(`--${name}`);
   return index === -1 ? fallback : process.argv[index + 1];
 }
 
-const baseUrl = argument("base-url", "http://127.0.0.1:8823").replace(
-  /\/$/,
-  "",
-);
-const dist = resolve(argument("dist", "frontend/dist"));
-const password = argument("password", process.env.BROWSER_ANALYSIS_PASSWORD);
-const output = argument("output");
-const profile = resolve(
-  argument("profile", "/tmp/hnefatafl-p6-receipt-profile"),
-);
-const controlDir = resolve(
-  argument("control-dir", "/tmp/hnefatafl-p6-receipt-control"),
-);
-const releaseFile = resolve(argument("release-file", `${controlDir}/release`));
-const barrierLog = resolve(
-  argument("barrier-log", `${controlDir}/barrier.jsonl`),
-);
-const dataDir = argument("data-dir");
-const ruleset = argument("ruleset", "brandubh");
-if (!password)
-  throw new Error("Provide --password or BROWSER_ANALYSIS_PASSWORD");
-if (ruleset !== "brandubh")
-  throw new Error("The receipt lifecycle probe uses the brandubh fixture");
+const baseUrl = argument('base-url', 'http://127.0.0.1:8823').replace(/\/$/, '');
+const dist = resolve(argument('dist', 'frontend/dist'));
+const password = argument('password', process.env.BROWSER_ANALYSIS_PASSWORD);
+const output = argument('output');
+const profile = resolve(argument('profile', '/tmp/hnefatafl-p6-receipt-profile'));
+const controlDir = resolve(argument('control-dir', '/tmp/hnefatafl-p6-receipt-control'));
+const releaseFile = resolve(argument('release-file', `${controlDir}/release`));
+const barrierLog = resolve(argument('barrier-log', `${controlDir}/barrier.jsonl`));
+const dataDir = argument('data-dir');
+const ruleset = argument('ruleset', 'brandubh');
+if (!password) throw new Error('Provide --password or BROWSER_ANALYSIS_PASSWORD');
+if (ruleset !== 'brandubh')
+  throw new Error('The receipt lifecycle probe uses the brandubh fixture');
 
 const { chromium } = await import(
-  pathToFileURL(resolve("frontend/node_modules/playwright/index.mjs")).href
+  pathToFileURL(resolve('frontend/node_modules/playwright/index.mjs')).href
 );
-const manifest = JSON.parse(
-  await readFile(resolve(dist, ".vite", "manifest.json"), "utf8"),
-);
-const integrationChunk = manifest["src/browserAnalysis/integration.ts"]?.file;
-const recoveryEntry = manifest["src/OfflineRecoveryEntry.tsx"]?.file;
+const manifest = JSON.parse(await readFile(resolve(dist, '.vite', 'manifest.json'), 'utf8'));
+const integrationChunk = manifest['src/browserAnalysis/integration.ts']?.file;
+const recoveryEntry = manifest['src/OfflineRecoveryEntry.tsx']?.file;
 if (!integrationChunk || !recoveryEntry)
-  throw new Error("Required deferred chunks are not in the build");
+  throw new Error('Required deferred chunks are not in the build');
 const integrationPath = `/${integrationChunk}`;
 
 const report = {
   schema: 1,
-  scenario: "genuine server receipt lifecycle (EE03)",
+  scenario: 'genuine server receipt lifecycle (EE03)',
   baseUrl,
   dataDir: dataDir ?? null,
-  build: JSON.parse(await readFile(resolve(dist, "arena-build.json"), "utf8")),
+  build: JSON.parse(await readFile(resolve(dist, 'arena-build.json'), 'utf8')),
   environment: {
     node: process.version,
     platform: `${process.platform}-${process.arch}`,
@@ -100,6 +88,9 @@ const report = {
   requests: { online: [], offline: [] },
 };
 const failures = [];
+report.command = process.argv
+  .map((value, index, all) => (all[index - 1] === '--password' ? '<redacted>' : value))
+  .join(' ');
 
 function check(name, ok, detail = null) {
   report.checks.push({ name, ok: Boolean(ok), detail: detail ?? null });
@@ -111,11 +102,11 @@ function require_(name, ok, detail = null) {
   check(name, ok, detail);
   if (!ok)
     throw new Error(
-      `${name}${detail === null || detail === undefined ? "" : `: ${JSON.stringify(detail).slice(0, 800)}`}`,
+      `${name}${detail === null || detail === undefined ? '' : `: ${JSON.stringify(detail).slice(0, 800)}`}`,
     );
 }
 
-const log = (...values) => console.error("[receipt-probe]", ...values);
+const log = (...values) => console.error('[receipt-probe]', ...values);
 
 /* ------------------------------------------------------------------ browser */
 
@@ -142,7 +133,7 @@ const workerProbe = () => {
   };
   window.__p6Local = state;
   const Native = window.Worker;
-  if (typeof Native !== "function") return;
+  if (typeof Native !== 'function') return;
   const nativePost = Native.prototype.postMessage;
   window.Worker = class P6ObservedWorker extends Native {
     constructor(...args) {
@@ -152,16 +143,14 @@ const workerProbe = () => {
         let action = null;
         try {
           const request = message?.request;
-          if (typeof request === "string")
-            action = JSON.parse(request)?.action ?? null;
-          else if (request && typeof request === "object")
-            action = request.action ?? null;
+          if (typeof request === 'string') action = JSON.parse(request)?.action ?? null;
+          else if (request && typeof request === 'object') action = request.action ?? null;
         } catch {
           action = null;
         }
-        if (typeof action === "string") {
+        if (typeof action === 'string') {
           state.actions.push({ action, at: Date.now() });
-          if (action === "analysis") {
+          if (action === 'analysis') {
             state.searches += 1;
             if (state.holding) {
               state.held += 1;
@@ -187,7 +176,7 @@ const capabilityBarrier = () => {
   // Deterministic technical local failure: the production runtime reports the
   // required WebAssembly capability as unavailable in this page only.
   try {
-    Object.defineProperty(window, "WebAssembly", {
+    Object.defineProperty(window, 'WebAssembly', {
       configurable: true,
       get: () => undefined,
     });
@@ -202,7 +191,7 @@ async function launch() {
   });
   context.setDefaultTimeout(120_000);
   if (!report.environment.chromium)
-    report.environment.chromium = context.browser()?.version() ?? "unknown";
+    report.environment.chromium = context.browser()?.version() ?? 'unknown';
   return context;
 }
 
@@ -211,17 +200,25 @@ let context = await launch();
 function track(page, bucket) {
   const requests = [];
   const responses = [];
-  page.on("request", (request) => {
+  page.on('request', (request) => {
+    // Evidence keeps only the analysis-relevant headers; session cookies and
+    // CSRF tokens are never written to a committed report.
+    const rawHeaders = request.headers();
+    const headers = {};
+    for (const name of ['x-analysis-fallback', 'x-analysis-receipt', 'content-type']) {
+      if (rawHeaders[name] !== undefined) headers[name] = rawHeaders[name];
+    }
     let postData = null;
     try {
-      postData = request.postDataJSON();
+      const parsed = request.postDataJSON();
+      if (parsed && JSON.stringify(parsed).length <= 2048) postData = parsed;
     } catch {
       postData = null;
     }
     requests.push({
       url: request.url(),
       method: request.method(),
-      headers: request.headers(),
+      headers,
       postData,
       at: Date.now(),
     });
@@ -230,16 +227,16 @@ function track(page, bucket) {
       method: request.method(),
     });
   });
-  page.on("response", (response) => {
+  page.on('response', (response) => {
     const url = response.url();
-    if (!url.includes("/api/")) return;
+    if (!url.includes('/api/')) return;
     const entry = {
       url,
       status: response.status(),
       method: response.request().method(),
     };
     responses.push(entry);
-    if (entry.method === "POST" && url.includes("/analysis-receipt")) {
+    if (entry.method === 'POST' && url.includes('/analysis-receipt')) {
       void response
         .json()
         .then((body) => {
@@ -255,29 +252,26 @@ async function openPage(options = {}) {
   const page = await context.newPage();
   await page.addInitScript(workerProbe);
   if (options.capabilityBarrier) await page.addInitScript(capabilityBarrier);
-  const tracked = track(page, options.bucket ?? "online");
+  const tracked = track(page, options.bucket ?? 'online');
   if (process.env.P6_DEBUG) {
-    page.on("console", (message) =>
-      console.error("console:", message.type(), message.text()),
-    );
-    page.on("pageerror", (error) => console.error("pageerror:", error.message));
+    page.on('console', (message) => console.error('console:', message.type(), message.text()));
+    page.on('pageerror', (error) => console.error('pageerror:', error.message));
   }
   return { page, ...tracked };
 }
 
 async function authenticated(page) {
-  await page.waitForFunction(
-    () => Boolean(document.documentElement.dataset.workspace),
-    { timeout: 120_000 },
-  );
+  await page.waitForFunction(() => Boolean(document.documentElement.dataset.workspace), {
+    timeout: 120_000,
+  });
 }
 
 async function openAnalytics(page, { expectEstimate = true } = {}) {
-  await page.waitForSelector(".agent-analysis", {
-    state: "attached",
+  await page.waitForSelector('.agent-analysis', {
+    state: 'attached',
     timeout: 120_000,
   });
-  const tabs = page.getByRole("tab", { name: "Analytics" });
+  const tabs = page.getByRole('tab', { name: 'Analytics' });
   for (let index = 0; index < (await tabs.count()); index += 1) {
     const candidate = tabs.nth(index);
     if (await candidate.isVisible()) {
@@ -285,8 +279,7 @@ async function openAnalytics(page, { expectEstimate = true } = {}) {
       break;
     }
   }
-  if (expectEstimate)
-    await page.waitForSelector(".agent-estimate", { timeout: 180_000 });
+  if (expectEstimate) await page.waitForSelector('.agent-estimate', { timeout: 180_000 });
 }
 
 /* ------------------------------------------------------------------- server */
@@ -294,19 +287,18 @@ async function openAnalytics(page, { expectEstimate = true } = {}) {
 function sessionHeaders() {
   return {
     Origin: baseUrl,
-    "Content-Type": "application/json",
-    "X-CSRF-Token": session.csrf_token,
+    'Content-Type': 'application/json',
+    'X-CSRF-Token': session.csrf_token,
   };
 }
 
 let session;
 async function login() {
   const response = await context.request.post(`${baseUrl}/api/auth/login`, {
-    data: { identity: "Odin", password },
-    headers: { Origin: baseUrl, "Content-Type": "application/json" },
+    data: { identity: 'Odin', password },
+    headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
   });
-  if (response.status() !== 200)
-    throw new Error(`login failed: ${await response.text()}`);
+  if (response.status() !== 200) throw new Error(`login failed: ${await response.text()}`);
   session = await response.json();
   return session;
 }
@@ -316,15 +308,12 @@ const getJson = async (path) => {
     headers: sessionHeaders(),
   });
   if (!response.ok())
-    throw new Error(
-      `GET ${path} failed ${response.status()}: ${await response.text()}`,
-    );
+    throw new Error(`GET ${path} failed ${response.status()}: ${await response.text()}`);
   return response.json();
 };
 
-const metrics = () => getJson("/api/analysis/metrics");
-const receiptStatus = (receipt) =>
-  getJson(`/api/analysis/receipts/${encodeURIComponent(receipt)}`);
+const metrics = () => getJson('/api/analysis/metrics');
+const receiptStatus = (receipt) => getJson(`/api/analysis/receipts/${encodeURIComponent(receipt)}`);
 const analysisStatus = (gameId, data, receipt) => {
   const query = new URLSearchParams({
     version: String(data.game.version),
@@ -348,59 +337,41 @@ async function createGameWithPosition() {
   const created = await context.request.post(`${baseUrl}/api/games`, {
     data: {
       ruleset,
-      mode: "human-ai",
-      human_side: "attackers",
-      players: { defenders: { profile_id: "baseline" } },
+      mode: 'human-ai',
+      human_side: 'attackers',
+      players: { defenders: { profile_id: 'baseline' } },
     },
     headers: sessionHeaders(),
   });
-  require_(
-    "account game is created",
-    created.status() === 201,
-    await created.text(),
-  );
+  require_('account game is created', created.status() === 201, await created.text());
   let game = await created.json();
-  const moved = await context.request.post(
-    `${baseUrl}/api/games/${game.id}/moves`,
-    {
-      data: { ...game.legal_moves[0], version: game.version },
-      headers: sessionHeaders(),
-    },
-  );
-  require_(
-    "replay has a second authorized position",
-    moved.status() === 200,
-    await moved.text(),
-  );
+  const moved = await context.request.post(`${baseUrl}/api/games/${game.id}/moves`, {
+    data: { ...game.legal_moves[0], version: game.version },
+    headers: sessionHeaders(),
+  });
+  require_('replay has a second authorized position', moved.status() === 200, await moved.text());
   return game.id;
 }
 
 async function writeJarlAdvisor(gameId) {
-  const saved = await context.request.put(
-    `${baseUrl}/api/games/${gameId}/analytics`,
-    {
-      data: {
-        advisor: {
-          name: "Jarl advisor",
-          profile_id: "alpha_beta",
-          config: {
-            algorithm: "alpha_beta",
-            depth: 3,
-            time_limit: 1,
-            heuristic: "shield_maiden",
-          },
+  const saved = await context.request.put(`${baseUrl}/api/games/${gameId}/analytics`, {
+    data: {
+      advisor: {
+        name: 'Jarl advisor',
+        profile_id: 'alpha_beta',
+        config: {
+          algorithm: 'alpha_beta',
+          depth: 3,
+          time_limit: 1,
+          heuristic: 'shield_maiden',
         },
-        time_limit: 5,
-        show_win_chances: true,
       },
-      headers: sessionHeaders(),
+      time_limit: 5,
+      show_win_chances: true,
     },
-  );
-  require_(
-    "Jarl analytics settings are saved",
-    saved.status() === 200,
-    await saved.text(),
-  );
+    headers: sessionHeaders(),
+  });
+  require_('Jarl analytics settings are saved', saved.status() === 200, await saved.text());
   return saved.json();
 }
 
@@ -418,14 +389,14 @@ const workKeyFor = (accountId, gameId, data) =>
 
 async function readRetirements(page) {
   const raw = await page.evaluate(() => {
-    const prefix = "hnefatafl-analysis-retirement-v2:";
+    const prefix = 'hnefatafl-analysis-retirement-v2:';
     const records = [];
     const settled = [];
     for (let index = 0; index < localStorage.length; index += 1) {
       const name = localStorage.key(index);
       if (!name || !name.startsWith(prefix)) continue;
       const value = localStorage.getItem(name);
-      if (name.endsWith(":settled")) settled.push({ name, value });
+      if (name.endsWith(':settled')) settled.push({ name, value });
       else records.push({ name, value });
     }
     return { records, settled };
@@ -434,7 +405,7 @@ async function readRetirements(page) {
     entries.map((entry) => {
       let parsed = null;
       try {
-        parsed = JSON.parse(entry.value ?? "");
+        parsed = JSON.parse(entry.value ?? '');
       } catch {
         parsed = null;
       }
@@ -445,9 +416,7 @@ async function readRetirements(page) {
 
 const storedRecord = (state, key) => {
   const entry = state.records.find(
-    (candidate) =>
-      candidate.name ===
-      `hnefatafl-analysis-retirement-v2:${encodeURIComponent(key)}`,
+    (candidate) => candidate.name === `hnefatafl-analysis-retirement-v2:${encodeURIComponent(key)}`,
   );
   if (!entry) return null;
   // Persisted envelope: {schema, key, record}. Return the ownership record.
@@ -479,9 +448,7 @@ async function heldLockNames(page, key) {
         ...(snapshot.held ?? []).map((lock) => lock.name),
         ...(snapshot.pending ?? []).map((lock) => lock.name),
       ];
-      return names.filter(
-        (name) => name === `hnefatafl-analysis-local-owner:${key}`,
-      );
+      return names.filter((name) => name === `hnefatafl-analysis-local-owner:${key}`);
     },
     { key },
   );
@@ -501,7 +468,7 @@ async function runLocal(page, { accountId, data }) {
         const outcome = await integration.runLocalAnalysis({
           accountId,
           game,
-          basePath: "/games",
+          basePath: '/games',
           cursor: game.cursor,
           settings,
           policy,
@@ -540,7 +507,7 @@ async function runLocalEventually(page, options, attempts = 5) {
   let result = null;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     result = await runLocal(page, options);
-    if (result.ok || result.category !== "busy") return result;
+    if (result.ok || result.category !== 'busy') return result;
     await page.waitForTimeout(600);
   }
   return result;
@@ -557,7 +524,7 @@ async function runCompetingFallback(page, request) {
         const outcome = await integration.runServerFallback(request, {
           signal: controller.signal,
           onStage: (stage) => stages.push(stage),
-          onWaiting: () => stages.push("waiting"),
+          onWaiting: () => stages.push('waiting'),
         });
         return { outcome, stages };
       } catch (error) {
@@ -586,7 +553,7 @@ let gameTwoId = null;
 let onlineMetricsBefore = null;
 
 try {
-  log("phase A: authenticate and prepare the eligible replay");
+  log('phase A: authenticate and prepare the eligible replay');
   await login();
   const accountId = session.account.id;
   gameId = await createGameWithPosition();
@@ -594,7 +561,7 @@ try {
 
   const preparation = await openPage();
   await preparation.page.goto(`${baseUrl}/games/${gameId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(preparation.page);
   const preparationStart = Date.now();
@@ -611,28 +578,26 @@ try {
       }
       const read = (store) =>
         new Promise((resolvePromise) => {
-          const open = indexedDB.open("hnefatafl-browser-analysis");
+          const open = indexedDB.open('hnefatafl-browser-analysis');
           open.onsuccess = () => {
             const db = open.result;
-            const tx = db.transaction(store, "readonly");
+            const tx = db.transaction(store, 'readonly');
             const request = tx.objectStore(store).getAll();
             request.onsuccess = () => resolvePromise(request.result);
             request.onerror = () => resolvePromise([]);
           };
           open.onerror = () => resolvePromise([]);
         });
-      const grants = await read("grants");
-      const contexts = await read("contexts");
-      const keys = await read("metadata");
-      const readiness = keys.filter((entry) =>
-        String(entry.key ?? "").startsWith("ready:"),
-      );
+      const grants = await read('grants');
+      const contexts = await read('contexts');
+      const keys = await read('metadata');
+      const readiness = keys.filter((entry) => String(entry.key ?? '').startsWith('ready:'));
       return {
         controlled,
         scope: registration.scope,
         grants: grants.length,
         contexts: contexts.length,
-        pinnedKeys: keys.filter((entry) => entry.key === "grant-keys").length,
+        pinnedKeys: keys.filter((entry) => entry.key === 'grant-keys').length,
         readiness: readiness.map((entry) => ({
           key: entry.key,
           buildId: entry.buildId,
@@ -643,43 +608,26 @@ try {
     },
     { recoveryPath: `/${recoveryEntry}` },
   );
+  check('the service worker controls the preparing page', prepared.controlled === true);
+  check('a signed grant was persisted', prepared.grants >= 1, prepared.grants);
+  check('the canonical context was persisted', prepared.contexts >= 1, prepared.contexts);
+  check('public verification keys were pinned', prepared.pinnedKeys === 1, prepared.pinnedKeys);
   check(
-    "the service worker controls the preparing page",
-    prepared.controlled === true,
-  );
-  check("a signed grant was persisted", prepared.grants >= 1, prepared.grants);
-  check(
-    "the canonical context was persisted",
-    prepared.contexts >= 1,
-    prepared.contexts,
-  );
-  check(
-    "public verification keys were pinned",
-    prepared.pinnedKeys === 1,
-    prepared.pinnedKeys,
-  );
-  check(
-    "recovery readiness covers this build",
-    prepared.readiness.some(
-      (entry) => entry.complete === true && entry.urls >= 3,
-    ),
+    'recovery readiness covers this build',
+    prepared.readiness.some((entry) => entry.complete === true && entry.urls >= 3),
     prepared.readiness,
   );
   report.measurements.readiness = prepared.readiness;
   const preparedState = await readRetirements(preparation.page);
   check(
-    "no fallback ownership exists before the eligible local failure",
+    'no fallback ownership exists before the eligible local failure',
     preparedState.records.length === 0,
     preparedState.records.map((entry) => entry.name),
   );
-  report.observations.localSearchInvocations.preparation = await localState(
-    preparation.page,
-  );
+  report.observations.localSearchInvocations.preparation = await localState(preparation.page);
   await preparation.page.close();
 
-  log(
-    "phase A: deterministic eligible local technical failure and server admission",
-  );
+  log('phase A: deterministic eligible local technical failure and server admission');
   const data = await gameData(gameId);
   recordKey = workKeyFor(accountId, gameId, data);
   report.observations.records.expectedKey = recordKey;
@@ -689,7 +637,7 @@ try {
     version: data.game.version,
     cursor: data.game.cursor,
     revision: data.settings.revision,
-    basePath: "/games",
+    basePath: '/games',
   };
 
   const before = await metrics();
@@ -698,7 +646,7 @@ try {
 
   failingPage = await openPage({ capabilityBarrier: true });
   await failingPage.page.goto(`${baseUrl}/games/${gameId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(failingPage.page);
   await openAnalytics(failingPage.page, { expectEstimate: false });
@@ -711,23 +659,23 @@ try {
     await failingPage.page.waitForTimeout(250);
   }
   require_(
-    "the client persisted one genuine ownership record",
+    'the client persisted one genuine ownership record',
     storedState?.records.length === 1,
     storedState?.records ?? null,
   );
   record = storedRecord(storedState, recordKey);
   require_(
-    "the persisted ownership record matches the exact work identity",
+    'the persisted ownership record matches the exact work identity',
     Boolean(record) &&
       record.account === accountId &&
       record.gameId === gameId &&
-      record.basePath === "/games" &&
+      record.basePath === '/games' &&
       record.version === data.game.version &&
       record.cursor === data.game.cursor &&
       record.revision === data.settings.revision &&
-      typeof record.receipt === "string" &&
+      typeof record.receipt === 'string' &&
       record.receipt.length > 0 &&
-      typeof record.epoch === "string" &&
+      typeof record.epoch === 'string' &&
       record.epoch.length > 0 &&
       Number.isSafeInteger(record.sequence) &&
       record.sequence > 0,
@@ -741,24 +689,26 @@ try {
   report.observations.receipts.issued = receiptFields;
   report.observations.receipts.context = contextFields;
   const fallbackPosts = failingPage.requests.filter(
-    (entry) =>
-      entry.method === "POST" &&
-      entry.url.endsWith(`/api/games/${gameId}/analysis`),
+    (entry) => entry.method === 'POST' && entry.url.endsWith(`/api/games/${gameId}/analysis`),
   );
+  report.observations.requests.admission = fallbackPosts.map((entry) => ({
+    url: entry.url,
+    method: entry.method,
+    headers: entry.headers,
+  }));
   check(
-    "the fallback submitted exactly one computation with this receipt",
+    'the fallback submitted exactly one computation with this receipt',
     fallbackPosts.length === 1 &&
-      fallbackPosts[0].headers["x-analysis-fallback"] === "1" &&
-      fallbackPosts[0].headers["x-analysis-receipt"] === receipt,
+      fallbackPosts[0].headers['x-analysis-fallback'] === '1' &&
+      fallbackPosts[0].headers['x-analysis-receipt'] === receipt,
     fallbackPosts,
   );
   const receiptCreations = failingPage.responses.filter(
     (entry) =>
-      entry.method === "POST" &&
-      entry.url.includes(`/api/games/${gameId}/analysis-receipt`),
+      entry.method === 'POST' && entry.url.includes(`/api/games/${gameId}/analysis-receipt`),
   );
   check(
-    "the server issued the receipt through the production receipt endpoint",
+    'the server issued the receipt through the production receipt endpoint',
     receiptCreations.length === 1 &&
       receiptCreations[0].status === 200 &&
       receiptCreations[0].body?.receipt === receipt &&
@@ -767,47 +717,45 @@ try {
     receiptCreations,
   );
   check(
-    "the receipt identity, account, context, epoch and sequence match the admitted operation",
+    'the receipt identity, account, context, epoch and sequence match the admitted operation',
     receiptFields.receipt === receipt &&
       receiptFields.epoch === record.epoch &&
       receiptFields.sequence === record.sequence &&
-      receiptFields.state !== "prepared" &&
+      receiptFields.state !== 'prepared' &&
       receiptFields.terminal === false &&
       contextFields.active === true &&
       contextFields.position_key === record.positionKey &&
       contextFields.receipt_epoch === record.epoch &&
       contextFields.receipt_terminal === false &&
-      ["submitted", "active"].includes(contextFields.receipt_state),
+      ['submitted', 'active'].includes(contextFields.receipt_state),
     { receiptFields, contextFields, record },
   );
   check(
-    "admitted server computation is actually outstanding",
-    ["submitted", "active"].includes(receiptFields.state),
+    'admitted server computation is actually outstanding',
+    ['submitted', 'active'].includes(receiptFields.state),
     receiptFields.state,
   );
   const after = await metrics();
   const afterAdmission = counters(after);
   report.observations.metrics.afterAdmission = afterAdmission;
   check(
-    "the server admitted exactly one fallback computation",
-    afterAdmission.fallbackRequest ===
-      onlineMetricsBefore.fallbackRequest + 1 &&
-      afterAdmission.receiptsSequence ===
-        onlineMetricsBefore.receiptsSequence + 1 &&
+    'the server admitted exactly one fallback computation',
+    afterAdmission.fallbackRequest === onlineMetricsBefore.fallbackRequest + 1 &&
+      afterAdmission.receiptsSequence === onlineMetricsBefore.receiptsSequence + 1 &&
       afterAdmission.admitted >= onlineMetricsBefore.admitted + 1 &&
       afterAdmission.active >= 1,
     { before: onlineMetricsBefore, after: afterAdmission },
   );
   check(
-    "the failing page executed no local search",
+    'the failing page executed no local search',
     (await localState(failingPage.page))?.searches === 0,
     await localState(failingPage.page),
   );
 
-  log("phase B: concurrent tab ownership exclusion");
+  log('phase B: concurrent tab ownership exclusion');
   const competitor = await openPage();
   await competitor.page.goto(`${baseUrl}/games/${gameId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(competitor.page);
   const sameTabData = { game: data.game, settings: data.settings };
@@ -815,73 +763,66 @@ try {
     accountId,
     data: sameTabData,
   });
-  report.observations.localSearchInvocations.crossTab = await localState(
-    competitor.page,
-  );
+  report.observations.localSearchInvocations.crossTab = await localState(competitor.page);
   check(
-    "the outstanding server receipt prevents equivalent local execution in another tab",
+    'the outstanding server receipt prevents equivalent local execution in another tab',
     blocked.ok === false &&
-      blocked.category === "retirement-pending" &&
-      blocked.code === "retirement-pending",
+      blocked.category === 'retirement-pending' &&
+      blocked.code === 'retirement-pending',
     blocked,
   );
   check(
-    "the blocked tab executed zero local searches",
+    'the blocked tab executed zero local searches',
     (await localState(competitor.page))?.searches === 0 &&
       (await localState(competitor.page))?.workers === 0,
     await localState(competitor.page),
   );
   check(
-    "the blocked tab submitted no duplicate server computation",
+    'the blocked tab submitted no duplicate server computation',
     !competitor.requests.some(
-      (entry) =>
-        entry.method === "POST" &&
-        entry.url.endsWith(`/api/games/${gameId}/analysis`),
+      (entry) => entry.method === 'POST' && entry.url.endsWith(`/api/games/${gameId}/analysis`),
     ),
-    competitor.requests.filter((entry) => entry.method === "POST"),
+    competitor.requests.filter((entry) => entry.method === 'POST'),
   );
   const afterCrossTab = counters(await metrics());
   check(
-    "no duplicate server admission occurred from the second tab",
+    'no duplicate server admission occurred from the second tab',
     afterCrossTab.fallbackRequest === afterAdmission.fallbackRequest &&
       afterCrossTab.receiptsSequence === afterAdmission.receiptsSequence &&
       afterCrossTab.active >= 1,
     { before: afterAdmission, after: afterCrossTab },
   );
   check(
-    "the ownership record was not settled while the computation is outstanding",
+    'the ownership record was not settled while the computation is outstanding',
     Boolean(storedRecord(await readRetirements(competitor.page), recordKey)),
     await readRetirements(competitor.page),
   );
   await competitor.page.close();
 
-  log("phase C: complete browser restart with the origin unreachable");
+  log('phase C: complete browser restart with the origin unreachable');
   report.observations.restarts.push({
-    phase: "before-offline-restart",
+    phase: 'before-offline-restart',
     at: Date.now(),
   });
   await context.close();
   context = await launch();
   const stillOutstanding = await receiptStatus(receipt);
   check(
-    "closing the complete browser process did not retire the server computation",
-    stillOutstanding.terminal === false &&
-      ["submitted", "active"].includes(stillOutstanding.state),
+    'closing the complete browser process did not retire the server computation',
+    stillOutstanding.terminal === false && ['submitted', 'active'].includes(stillOutstanding.state),
     stillOutstanding,
   );
-  await context.route("**/api/**", (route) => route.abort("connectionfailed"));
-  const offline = await openPage({ bucket: "offline" });
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  const offline = await openPage({ bucket: 'offline' });
   const offlineResponses = [];
-  offline.page.on("response", (response) => {
-    if (response.url().includes("/api/") && response.ok())
-      offlineResponses.push(response.url());
+  offline.page.on('response', (response) => {
+    if (response.url().includes('/api/') && response.ok()) offlineResponses.push(response.url());
   });
-  await offline.page.goto(`${baseUrl}/games/${gameId}`, { waitUntil: "load" });
-  await offline.page.waitForSelector("h1", { timeout: 120_000 });
-  const heading =
-    (await offline.page.locator("h1").first().textContent()) ?? "";
+  await offline.page.goto(`${baseUrl}/games/${gameId}`, { waitUntil: 'load' });
+  await offline.page.waitForSelector('h1', { timeout: 120_000 });
+  const heading = (await offline.page.locator('h1').first().textContent()) ?? '';
   require_(
-    "the restarted browser enters the offline recovery surface",
+    'the restarted browser enters the offline recovery surface',
     /Offline analysis recovery/.test(heading),
     heading,
   );
@@ -889,7 +830,7 @@ try {
   const restartedRecord = storedRecord(restartedState, recordKey);
   report.observations.records.afterRestart = restartedRecord;
   check(
-    "the genuine receipt ownership survived the complete browser restart",
+    'the genuine receipt ownership survived the complete browser restart',
     Boolean(restartedRecord) &&
       restartedRecord.receipt === receipt &&
       restartedRecord.epoch === record.epoch &&
@@ -897,9 +838,7 @@ try {
       restartedRecord.positionKey === record.positionKey,
     restartedRecord,
   );
-  await offline.page
-    .getByRole("button", { name: "Analyze this position" })
-    .click();
+  await offline.page.getByRole('button', { name: 'Analyze this position' }).click();
   await offline.page
     .waitForFunction(
       () =>
@@ -908,50 +847,46 @@ try {
       { timeout: 120_000 },
     )
     .catch(() => undefined);
-  const offlineText = await offline.page.locator("main").innerText();
+  const offlineText = await offline.page.locator('main').innerText();
   const offlineLocal = await localState(offline.page);
   report.observations.localSearchInvocations.afterRestart = offlineLocal;
   check(
-    "persisted server ownership prevents equivalent local execution after the restart",
+    'persisted server ownership prevents equivalent local execution after the restart',
     /previous server analysis|retirement/i.test(offlineText) &&
       !/Heuristic estimate|Neural search estimate/.test(offlineText),
     offlineText.slice(0, 500),
   );
   check(
-    "the restarted offline page executed zero local searches",
+    'the restarted offline page executed zero local searches',
     offlineLocal?.searches === 0 && offlineLocal?.workers === 0,
     offlineLocal,
   );
   check(
-    "the unavailable origin served no API response during the blocked attempt",
+    'the unavailable origin served no API response during the blocked attempt',
     offlineResponses.length === 0,
     offlineResponses.slice(0, 5),
   );
   check(
-    "the ownership record remains outstanding after the blocked offline attempt",
+    'the ownership record remains outstanding after the blocked offline attempt',
     Boolean(storedRecord(await readRetirements(offline.page), recordKey)),
     await readRetirements(offline.page),
   );
 
-  log("phase D: authoritative retirement and subsequent local execution");
+  log('phase D: authoritative retirement and subsequent local execution');
   report.observations.restarts.push({
-    phase: "before-online-restart",
+    phase: 'before-online-restart',
     at: Date.now(),
   });
   await context.close();
-  await writeFile(
-    releaseFile,
-    `released ${new Date().toISOString()}\n`,
-    "utf8",
-  );
+  await writeFile(releaseFile, `released ${new Date().toISOString()}\n`, 'utf8');
   report.measurements.releasedAt = Date.now();
 
   context = await launch();
   const evidence = await openPage();
-  await evidence.page.goto(`${baseUrl}/favicon.svg`, { waitUntil: "load" });
+  await evidence.page.goto(`${baseUrl}/favicon.svg`, { waitUntil: 'load' });
   const preRetirement = await readRetirements(evidence.page);
   check(
-    "the ownership record is still persisted before authoritative evidence arrives",
+    'the ownership record is still persisted before authoritative evidence arrives',
     Boolean(storedRecord(preRetirement, recordKey)),
     preRetirement,
   );
@@ -961,19 +896,19 @@ try {
   const retirementDeadline = Date.now() + 90_000;
   while (Date.now() < retirementDeadline) {
     terminal = await receiptStatus(receipt);
-    if (terminal.terminal === true && terminal.state === "completed") break;
+    if (terminal.terminal === true && terminal.state === 'completed') break;
     await new Promise((done) => setTimeout(done, 250));
   }
   report.observations.receipts.retired = terminal;
   check(
-    "the real server operation completed and the receipt is authoritatively terminal",
-    terminal?.terminal === true && terminal?.state === "completed",
+    'the real server operation completed and the receipt is authoritatively terminal',
+    terminal?.terminal === true && terminal?.state === 'completed',
     terminal,
   );
 
   const retirement = await openPage();
   await retirement.page.goto(`${baseUrl}/games/${gameId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(retirement.page);
   let settledState = null;
@@ -986,20 +921,18 @@ try {
   report.observations.records.settled = settledState;
   const settledTombstone = settledState?.settled.find(
     (entry) =>
-      entry.name ===
-      `hnefatafl-analysis-retirement-v2:${encodeURIComponent(recordKey)}:settled`,
+      entry.name === `hnefatafl-analysis-retirement-v2:${encodeURIComponent(recordKey)}:settled`,
   )?.value;
   check(
-    "the application settles exactly the authoritative receipt",
+    'the application settles exactly the authoritative receipt',
     !storedRecord(settledState ?? { records: [] }, recordKey) &&
       settledTombstone?.receipt === receipt &&
-      typeof settledTombstone?.settledAt === "number",
+      typeof settledTombstone?.settledAt === 'number',
     { settledState, settledTombstone },
   );
 
   const afterSettlementData = await gameData(gameId);
-  const searchesBeforeSuccess =
-    (await localState(retirement.page))?.searches ?? 0;
+  const searchesBeforeSuccess = (await localState(retirement.page))?.searches ?? 0;
   const resumed = await runLocalEventually(retirement.page, {
     accountId,
     data: afterSettlementData,
@@ -1008,44 +941,38 @@ try {
   report.observations.localSearchInvocations.afterRetirement = retirementLocal;
   report.observations.localSuccess = resumed;
   check(
-    "equivalent local analysis now succeeds",
+    'equivalent local analysis now succeeds',
     resumed.ok === true &&
-      resumed.report?.status === "complete" &&
-      resumed.report?.evaluations?.[0]?.source === "heuristic" &&
-      resumed.report?.evaluations?.[0]?.config?.algorithm === "alpha_beta",
+      resumed.report?.status === 'complete' &&
+      resumed.report?.evaluations?.[0]?.source === 'heuristic' &&
+      resumed.report?.evaluations?.[0]?.config?.algorithm === 'alpha_beta',
     resumed,
   );
   check(
-    "the successful local analysis performed a real local search",
+    'the successful local analysis performed a real local search',
     Number(retirementLocal?.searches ?? 0) >= searchesBeforeSuccess + 1 &&
-      retirementLocal.actions.some((entry) => entry.action === "analysis"),
+      retirementLocal.actions.some((entry) => entry.action === 'analysis'),
     { searchesBeforeSuccess, retirementLocal },
   );
   const postRetirementPosts = retirement.requests.filter(
-    (entry) =>
-      entry.method === "POST" &&
-      entry.url.endsWith(`/api/games/${gameId}/analysis`),
+    (entry) => entry.method === 'POST' && entry.url.endsWith(`/api/games/${gameId}/analysis`),
   );
   check(
-    "the successful local analysis submitted no server computation",
+    'the successful local analysis submitted no server computation',
     postRetirementPosts.length === 0 &&
-      counters(await metrics()).fallbackRequest ===
-        afterAdmission.fallbackRequest &&
-      counters(await metrics()).receiptsSequence ===
-        afterAdmission.receiptsSequence,
+      counters(await metrics()).fallbackRequest === afterAdmission.fallbackRequest &&
+      counters(await metrics()).receiptsSequence === afterAdmission.receiptsSequence,
     { postRetirementPosts, metrics: counters(await metrics()) },
   );
   await retirement.page.close();
 
-  log(
-    "phase E: inverse ownership race (active local execution vs server fallback)",
-  );
+  log('phase E: inverse ownership race (active local execution vs server fallback)');
   gameTwoId = await createGameWithPosition();
   await writeJarlAdvisor(gameTwoId);
 
   const holder = await openPage();
   await holder.page.goto(`${baseUrl}/games/${gameTwoId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(holder.page);
   // Let the visible surface apply its own AI move and finish its analysis
@@ -1066,11 +993,7 @@ try {
     previousData = candidate;
     await holder.page.waitForTimeout(300);
   }
-  require_(
-    "the inverse scenario position is stable",
-    Boolean(inverseData),
-    previousData,
-  );
+  require_('the inverse scenario position is stable', Boolean(inverseData), previousData);
   const inverseKey = workKeyFor(accountId, gameTwoId, inverseData);
   report.observations.inverse = { key: inverseKey };
   // Wait until the visible surface releases its claim for the settled position.
@@ -1080,7 +1003,7 @@ try {
       const snapshot = await navigator.locks.query();
       return [...(snapshot.held ?? []), ...(snapshot.pending ?? [])]
         .map((lock) => lock.name)
-        .filter((name) => name.startsWith("hnefatafl-analysis-local-owner:"));
+        .filter((name) => name.startsWith('hnefatafl-analysis-local-owner:'));
     });
     if (locks.length === 0) break;
     await holder.page.waitForTimeout(250);
@@ -1108,7 +1031,7 @@ try {
       }
       const result = settled ?? (await pending);
       attempts.push(result);
-      if (result?.category !== "busy") return result;
+      if (result?.category !== 'busy') return result;
       await holder.page.waitForTimeout(800);
     }
     return settled ?? pending;
@@ -1129,26 +1052,26 @@ try {
     report.observations.inverse.failedAttempt = settled;
   }
   require_(
-    "one real local search is active and withheld at the worker boundary",
+    'one real local search is active and withheld at the worker boundary',
     heldState?.held === 1,
     heldState,
   );
   const heldLocks = await heldLockNames(holder.page, inverseKey);
   check(
-    "the active local execution holds the production per-position ownership lock",
+    'the active local execution holds the production per-position ownership lock',
     Array.isArray(heldLocks) && heldLocks.length === 1,
     heldLocks,
   );
 
   const competing = await openPage();
   await competing.page.goto(`${baseUrl}/games/${gameTwoId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(competing.page);
   const competingOutcome = await runCompetingFallback(competing.page, {
     key: inverseKey,
     account: accountId,
-    basePath: "/games",
+    basePath: '/games',
     gameId: gameTwoId,
     version: inverseData.game.version,
     cursor: inverseData.game.cursor,
@@ -1158,26 +1081,27 @@ try {
   });
   report.observations.inverse.competing = competingOutcome;
   check(
-    "an active local execution prevents the competing server fallback admission",
-    competingOutcome?.outcome?.kind === "failed" &&
-      competingOutcome?.outcome?.category === "server-busy",
+    'an active local execution prevents the competing server fallback admission',
+    competingOutcome?.outcome?.kind === 'failed' &&
+      competingOutcome?.outcome?.category === 'server-busy',
     competingOutcome,
   );
-  const competingRequests = competing.requests.filter(
-    (entry) => entry.method === "POST",
-  );
+  const competingRequests = competing.requests.filter((entry) => entry.method === 'POST');
+  report.observations.requests.inverse = competingRequests.map((entry) => ({
+    url: entry.url,
+    method: entry.method,
+    headers: entry.headers,
+  }));
   const competingReceipts = competing.responses.filter(
     (entry) =>
-      entry.method === "POST" &&
-      entry.url.includes(`/api/games/${gameTwoId}/analysis-receipt`),
+      entry.method === 'POST' && entry.url.includes(`/api/games/${gameTwoId}/analysis-receipt`),
   );
   check(
-    "the competing fallback requested a receipt but submitted no computation",
+    'the competing fallback requested a receipt but submitted no computation',
     competingReceipts.length === 1 &&
       !competing.requests.some(
         (entry) =>
-          entry.method === "POST" &&
-          entry.url.endsWith(`/api/games/${gameTwoId}/analysis`),
+          entry.method === 'POST' && entry.url.endsWith(`/api/games/${gameTwoId}/analysis`),
       ),
     { competingRequests, competingReceipts },
   );
@@ -1186,9 +1110,8 @@ try {
     const competingStatus = await receiptStatus(competingReceipt);
     report.observations.inverse.competingReceipt = competingStatus;
     check(
-      "the refused competing reservation never admitted computation",
-      competingStatus.state === "prepared" &&
-        competingStatus.terminal === false,
+      'the refused competing reservation never admitted computation',
+      competingStatus.state === 'prepared' && competingStatus.terminal === false,
       competingStatus,
     );
   }
@@ -1198,7 +1121,7 @@ try {
     after: inverseAfter,
   };
   check(
-    "the inverse race added no server admission",
+    'the inverse race added no server admission',
     inverseAfter.fallbackRequest === inverseBefore.fallbackRequest &&
       inverseAfter.receiptsSequence === inverseBefore.receiptsSequence + 1 &&
       inverseAfter.admitted >= inverseBefore.admitted,
@@ -1206,9 +1129,8 @@ try {
   );
   const stillHeld = await localState(holder.page);
   check(
-    "the local computation was still active while the competing admission was refused",
-    stillHeld?.held === 1 &&
-      (await heldLockNames(holder.page, inverseKey)).length === 1,
+    'the local computation was still active while the competing admission was refused',
+    stillHeld?.held === 1 && (await heldLockNames(holder.page, inverseKey)).length === 1,
     stillHeld,
   );
 
@@ -1221,18 +1143,16 @@ try {
   });
   report.observations.inverse.released = released;
   const inverseLocal = await localPromise;
-  report.observations.localSearchInvocations.inverseComplete = await localState(
-    holder.page,
-  );
+  report.observations.localSearchInvocations.inverseComplete = await localState(holder.page);
   check(
-    "the released local execution completes one real local search",
+    'the released local execution completes one real local search',
     inverseLocal.ok === true &&
-      inverseLocal.report?.status === "complete" &&
+      inverseLocal.report?.status === 'complete' &&
       inverseLocal.searches >= 1,
     inverseLocal,
   );
   check(
-    "the local ownership lock is released when the local execution finishes",
+    'the local ownership lock is released when the local execution finishes',
     (await heldLockNames(holder.page, inverseKey)).length === 0,
     await heldLockNames(holder.page, inverseKey),
   );
@@ -1241,11 +1161,11 @@ try {
 
   // Document the deterministic local failure classification with production
   // integration code at a cursor the visible surface does not analyze.
-  log("classification: eligible local technical failure");
+  log('classification: eligible local technical failure');
   const classificationData = await gameData(gameId);
   const classification = await openPage({ capabilityBarrier: true });
   await classification.page.goto(`${baseUrl}/games/${gameId}`, {
-    waitUntil: "load",
+    waitUntil: 'load',
   });
   await authenticated(classification.page);
   const earlyCursor = {
@@ -1259,37 +1179,33 @@ try {
   await classification.page.close();
   report.observations.technicalFailure = technical;
   check(
-    "the production integration classifies the unavailable capability as an eligible local technical failure",
+    'the production integration classifies the unavailable capability as an eligible local technical failure',
     technical.ok === false &&
-      technical.category === "browser-unsupported" &&
-      technical.code === "capability-missing" &&
+      technical.category === 'browser-unsupported' &&
+      technical.code === 'capability-missing' &&
       technical.fallbackEligible === true &&
       technical.searches === 0,
     technical,
   );
 } catch (error) {
   report.error = { message: error?.message ?? String(error) };
-  log("aborted:", report.error.message);
+  log('aborted:', report.error.message);
 } finally {
-  log("teardown");
+  log('teardown');
   try {
     await context.close();
   } catch {
     /* Already closed. */
   }
   try {
-    await writeFile(
-      releaseFile,
-      `released ${new Date().toISOString()}\n`,
-      "utf8",
-    );
+    await writeFile(releaseFile, `released ${new Date().toISOString()}\n`, 'utf8');
   } catch {
     /* The control directory may be removed. */
   }
   // Wait for the launcher to observe the release before reading its evidence.
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      const text = await readFile(barrierLog, "utf8");
+      const text = await readFile(barrierLog, 'utf8');
       if (/"event": "(released|completed)"/.test(text)) break;
     } catch {
       /* Not written yet. */
@@ -1297,30 +1213,26 @@ try {
     await new Promise((done) => setTimeout(done, 100));
   }
   try {
-    const lines = (await readFile(barrierLog, "utf8")).trim();
-    report.observations.barrier = lines
-      ? lines.split("\n").map((line) => JSON.parse(line))
-      : [];
+    const lines = (await readFile(barrierLog, 'utf8')).trim();
+    report.observations.barrier = lines ? lines.split('\n').map((line) => JSON.parse(line)) : [];
   } catch {
     report.observations.barrier = [];
   }
   report.checks.push({
-    name: "the server-side execution barrier held and released admitted work",
+    name: 'the server-side execution barrier held and released admitted work',
     ok:
-      report.observations.barrier.some((entry) => entry.event === "held") &&
+      report.observations.barrier.some((entry) => entry.event === 'held') &&
       report.observations.barrier.some(
-        (entry) => entry.event === "released" || entry.event === "completed",
+        (entry) => entry.event === 'released' || entry.event === 'completed',
       ),
     detail: report.observations.barrier,
   });
   if (
     !report.observations.barrier.some(
-      (entry) => entry.event === "released" || entry.event === "completed",
+      (entry) => entry.event === 'released' || entry.event === 'completed',
     )
   )
-    failures.push(
-      "the server-side execution barrier held and released admitted work",
-    );
+    failures.push('the server-side execution barrier held and released admitted work');
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
   await rm(profile, { recursive: true, force: true });
   console.log(
