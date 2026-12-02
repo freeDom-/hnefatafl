@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | **Implemented, production core validated; residual resilience validation open** | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart and genuine receipt protection pass; focused resource/denial tests pass | Multi-tab/quota/eviction, controlled invalidation failure, two-build upgrade/rollback, live-expiry and sustained-memory production probes |
+| 6 | Offline readiness and resilience | In progress | Implemented; production core validated; residual resilience validation open | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart, the seeded receipt restart regression and the genuine server-receipt lifecycle probe pass; focused resource/denial tests pass | Multi-tab/quota/eviction, controlled invalidation failure, two-build upgrade/rollback, live-expiry and sustained-memory production probes |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -798,7 +798,9 @@ Phase 3 is not complete.
 - **Status:** Implementation and software validation complete for T01–T11, with
   production-browser cold-offline and complete-browser-restart evidence passing
   for Jarl on Brandubh, Tablut and Copenhagen and for neural MCTS with the exact
-  authorized structural smoke model at a different historical cursor. Remaining
+  authorized structural smoke model at a different historical cursor. The genuine
+  server-receipt lifecycle probe passes end to end on build `18ca1d9` (49/49
+  checks, separate from the seeded receipt restart regression). Remaining
   production probes (storage pressure, concurrent tabs, service-worker
   update/rollback, live expired/revoked denial, sustained memory) and external
   Phase 7/8 gates are still open.
@@ -871,17 +873,17 @@ Phase 3 is not complete.
   | T10 worker lifecycle | Explicit ownership, narrow allowlist, bounded readiness/control, shell confirmation, waiting updates, own-registration retirement | production registration/control/shell readiness and offline delivery passed; update/rollback with older tabs remains open |
   | S01 | Distinct post-admission timeout/interruption classification retained | existing Phase 5 regressions |
 
-- **W01–W06 review corrections:** local execution holds a per-position Web Lock for the whole operation; exact tokens release only their own claim, same-tab overlap is rejected busy, and fallback admission requires the same lock (without Web Locks server fallback fails safely). Startup 401/403 invalidates the cached account persistent authorization with session-generation guards; account-switch invalidation uses the persisted account cache. Registration requests the desired build even with an older owned registration and never replaces an unrelated root worker; pin publication to an older build worker is reported as online-only, not readiness, and pin inventories reject malformed/conflicting entries and confirm every requested entry. Recovery readiness uses the generated build-specific dependency inventory (analysis-recovery.json), the exact shell cache and build identity, rejects oversized/truncated inventories, protects mandatory URLs from shell eviction and rechecks their presence at recovery. Origin unreachable while navigator.onLine remains true redirects once to the matching account recovery route; explicit 401/403 is never offline eligibility. The arena top bar is deferred to recover bundle headroom. Production probes pass for cold Jarl all rulesets, neural MCTS, genuine outstanding receipt across restart, and startup denial followed by offline restart. Origin-unreachable entry selection failed in production and is not claimed. Still open: two-build worker update/rollback with older tabs, real quota/eviction, concurrent production pin inventory, sustained-memory transitions and screenshot refresh.
+- **W01–W06 review corrections:** local execution holds a per-position Web Lock for the whole operation; exact tokens release only their own claim, same-tab overlap is rejected busy, and fallback admission requires the same lock (without Web Locks server fallback fails safely). Startup 401/403 invalidates the cached account persistent authorization with session-generation guards; account-switch invalidation uses the persisted account cache. Registration requests the desired build even with an older owned registration and never replaces an unrelated root worker; pin publication to an older build worker is reported as online-only, not readiness, and pin inventories reject malformed/conflicting entries and confirm every requested entry. Recovery readiness uses the generated build-specific dependency inventory (analysis-recovery.json), the exact shell cache and build identity, rejects oversized/truncated inventories, protects mandatory URLs from shell eviction and rechecks their presence at recovery. Origin unreachable while navigator.onLine remains true redirects once to the matching account recovery route; explicit 401/403 is never offline eligibility. The arena top bar is deferred to recover bundle headroom. Production probes pass for cold Jarl all rulesets, neural MCTS, the seeded receipt restart regression, and startup denial followed by offline restart. Origin-unreachable entry selection failed in production and is not claimed. Still open: two-build worker update/rollback with older tabs, real quota/eviction, concurrent production pin inventory, sustained-memory transitions and screenshot refresh.
 - **W01–W06 resolution matrix:**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |
-  | W01 | Per-position Web Lock held for operation lifetime; exact-token release; same-tab busy; fallback shares lock | retirement/integration Vitest; genuine seeded production receipt blocks local search after restart |
+  | W01 | Per-position Web Lock held for operation lifetime; exact-token release; same-tab busy; fallback shares lock | retirement/integration Vitest; the seeded receipt restart regression blocks local search after restart (superseded for lifecycle evidence by the EE03 genuine probe) |
   | W02 | Startup denial invalidates cached account with generation guards; account-switch uses persisted cache; one dispatcher | Auth/session Vitest; production 401 removed grants/contexts and offline restart did not recover |
   | W03 | Desired-build registration/update; unrelated root worker preserved; old-build pin result online-only; activation verifies expected control | source/type tests; two-build production upgrade/rollback open |
   | W04 | Generated build-specific mandatory inventory; exact shell/build readiness; oversized rejection; eviction protection; pin completeness/conflicts | production readiness 55 URLs; quota/eviction open |
   | W05 | navigator.onLine is a hint; transport failure selects account recovery; explicit denial never eligible | Superseded by Y01: the failed production entry exposed the login form before the asynchronous recovery decision completed. |
-  | W06 | Cold Jarl all rulesets, neural, restart, receipt, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
+  | W06 | Cold Jarl all rulesets, neural, restart, seeded receipt regression, startup denial, origin unreachable, pins recorded | W03/W04 production and sustained-memory/screenshots remain open |
 
 - **EE01–EE06 final acceptance corrections (2026-12-01):**
 
@@ -889,12 +891,40 @@ Phase 3 is not complete.
   | --- | --- | --- |
   | EE01 denial lifecycle | Remote invalidation consumption no longer writes denial evidence; scoped/global evidence uses collision-safe IDs; recovery and warm continuation reject denied grants. | Scoped/remote denial tests; controlled invalidation-failure production probe open. |
   | EE02 runtime lease settlement | Lease release follows actual download settlement; captured lease identity prevents obsolete cleanup releasing a newer runtime. | Runtime disposal lease test; real two-tab production probe open. |
-  | EE03 genuine receipt | Seeded receipt regression remains; genuine server-issued receipt restart/retirement probe not yet implemented. | Open. |
+  | EE03 genuine receipt | Implemented and production-validated. The seeded receipt restart regression stays as a separate scenario. The new probe issues a genuine server receipt from a real eligible local failure, persists actual client ownership, observes one real admission, blocks equivalent local work in another tab and after a complete browser restart with the origin unreachable, settles only on authoritative completion, then succeeds locally, and refuses a competing fallback while local work is active. | [`browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json`](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json): 49/49 checks on build `18ca1d9`; `fallback_request` 0→1 and receipt sequence 0→1 on admission; zero local searches while outstanding; inverse race added no fallback admission. |
   | EE04 visible recovery | Visible content revalidates on restore/focus/visibility and before admission/result publication. | Component logic; dedicated suspension/bfcache production probe open. |
   | EE05 resilience matrix | Core 160 checks pass; multi-tab, quota, controlled invalidation failure, two-build upgrade/rollback and sustained memory remain open. | Do not claim unperformed scenarios. |
   | EE06 docs/UI | Active statuses corrected; UI screenshot matrix not regenerated in this round. | Remaining UI evidence open. |
 
-- **DD01–DD05 final phase-6 corrections (2026-12-01):**- **DD01–DD05 final phase-6 corrections (2026-12-01):**
+- **EE03 genuine server-receipt lifecycle (2026-12-02):**
+  `scripts/verify_browser_analysis_receipt.mjs` drives the real production build
+  and FastAPI backend through the isolated
+  `scripts/browser_analysis_receipt_probe_server.py` launcher, which keeps the
+  admitted advisor evaluation outstanding until the probe releases it. A genuine
+  eligible local technical failure falls back through the production workflow;
+  the server issues the receipt and admits real computation; the client-persisted
+  ownership record is checked against the receipt identity, account, context,
+  epoch and sequence; one fallback admission is observed; a second tab and a
+  complete browser-process restart with an unreachable origin both execute zero
+  local searches while the receipt is outstanding; the exact record is settled
+  only after authoritative completion; equivalent local analysis then succeeds;
+  and in an inverse race an active local execution refuses a competing fallback
+  admission without adding server computation. Local search invocations are
+  observed at the real worker boundary. Measured on the fresh fixture: the
+  admission snapshot starts at zero (`fallback_request` 0, receipt sequence 0)
+  and reaches `fallback_request` 1, one active receipt and sequence 1; the
+  second tab and the restarted offline page executed 0 local searches; the
+  inverse race kept `fallback_request` at 1 and admitted no task while creating
+  one prepared (never admitted) reservation. Aggregate `admitted` rose by two
+  because the disposable game also schedules its gameplay AI evaluation; the
+  fallback-specific counter is used for admission claims. The existing
+  `verify_browser_analysis_offline.mjs --retirement-pending` run remains the
+  synthetic seeded-record restart regression and is not lifecycle evidence.
+  Limitations: the local failure is produced by a deterministic test-only
+  WebAssembly-capability barrier in the preparing page, and the admitted
+  computation is held by the test launcher rather than by real search duration.
+
+- **DD01–DD05 final phase-6 corrections (2026-12-01):**
 
   | Finding | Correction | Evidence / limitation |
   | --- | --- | --- |

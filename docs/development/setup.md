@@ -57,6 +57,24 @@ HNEFATAFL_BROWSER_ANALYSIS_BROWSER=1 HNEFATAFL_BROWSER_ANALYSIS_DATA=/absolute/d
 `scripts/verify_browser_analysis.mjs --neural` additionally exercises published
 model download, verified-byte inference (one cold artifact transfer), provider
 evidence and effective settings; it requires an explicit publication. The
+genuine server-receipt lifecycle probe needs a disposable fixture and the
+barrier launcher that holds an admitted advisor evaluation until the probe
+releases it:
+
+```sh
+.venv/bin/python scripts/prepare_browser_analysis_fixture.py \
+  --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets
+.venv/bin/python scripts/browser_analysis_receipt_probe_server.py \
+  --data-dir /absolute/disposable --port 8823 \
+  --release-file /absolute/control/release --log /absolute/control/barrier.jsonl
+node scripts/verify_browser_analysis_receipt.mjs \
+  --base-url http://127.0.0.1:8823 --dist frontend/dist \
+  --password <fixture password> --control-dir /absolute/control \
+  --data-dir /absolute/disposable --output /absolute/receipt-report.json
+```
+
+The seeded receipt restart regression remains available through
+`scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The
 actual-browser suite also stages a second verified runtime and asserts immutable
 identity handling during activation. Source-checkout runtime staging requires
 `--development`. Never publish

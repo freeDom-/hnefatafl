@@ -82,6 +82,14 @@ Files retain their original names and revisions; superseded runs are not deleted
   denial identities, settled runtime lease release and visible recovery
   revalidation while preserving the 160-check core matrix:
   [`browser-analysis-phase6-ee01-ee06-2026-12-01.json`](evidence/browser-analysis-phase6-ee01-ee06-2026-12-01.json).
+  The EE03 genuine server-receipt lifecycle probe is separate from the seeded
+  receipt restart regression. On build `18ca1d9` it produces a real server-issued
+  receipt and real admission, verifies the persisted ownership record, blocks
+  equivalent local work in another tab and after a complete browser-process
+  restart with an unreachable origin, settles the exact record only on
+  authoritative completion, then executes equivalent local analysis, and shows
+  the inverse local/server exclusion (49/49 checks):
+  [`browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json`](evidence/browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json).
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);
