@@ -986,6 +986,18 @@ class Store:
             )
         return {**record, **changes}
 
+    def fail_running_tournament(
+        self, tournament_id: str, *, ended_at: str, error: str
+    ) -> dict | None:
+        """Reconcile a lost executor while honoring a pending remote stop."""
+        return self.settle_tournament(
+            tournament_id,
+            status="failed",
+            ended_at=ended_at,
+            error=error,
+            honor_cancel=True,
+        )
+
     def delete_tournament(self, tournament_id: str) -> bool:
         with self.connection() as connection:
             cursor = connection.execute("DELETE FROM tournaments WHERE id=?", (tournament_id,))

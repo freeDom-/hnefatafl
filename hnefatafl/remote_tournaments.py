@@ -304,9 +304,7 @@ class RemoteTournaments:
                     self.expire(record)
 
     def expire(self, record: dict) -> None:
-        self.store.settle_tournament(
-            record["id"], status="failed", ended_at=ended_at(), error=_LOST, honor_cancel=True
-        )
+        self.store.fail_running_tournament(record["id"], ended_at=ended_at(), error=_LOST)
 
     def revoke(self, worker_id: str) -> None:
         with self.manager.lock:

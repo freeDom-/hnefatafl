@@ -84,12 +84,8 @@ class TournamentManager:
             if tournament["status"] == "running" and not self.alive(tournament):
                 # The conditional transition keeps a terminal state that the
                 # worker published concurrently.
-                self.store.settle_tournament(
-                    identifier,
-                    status="failed",
-                    ended_at=timestamp(),
-                    error=STOPPED_WORKER_ERROR,
-                    honor_cancel=True,
+                self.store.fail_running_tournament(
+                    identifier, ended_at=timestamp(), error=STOPPED_WORKER_ERROR
                 )
                 tournament = self.store.get_tournament(identifier)
                 if tournament is None:
@@ -206,12 +202,8 @@ class TournamentManager:
                     continue
                 # Liveness uses only the loaded id and pid, so a running
                 # tournament is never decoded merely to poll its status.
-                updated = self.store.settle_tournament(
-                    identifier,
-                    status="failed",
-                    ended_at=timestamp(),
-                    error=STOPPED_WORKER_ERROR,
-                    honor_cancel=True,
+                updated = self.store.fail_running_tournament(
+                    identifier, ended_at=timestamp(), error=STOPPED_WORKER_ERROR
                 )
                 self.reap(identifier)
                 if updated is None:
