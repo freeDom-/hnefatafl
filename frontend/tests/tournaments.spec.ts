@@ -20,6 +20,7 @@ async function setUpTournament(
   games = 2,
   opponents = 2,
   randomize = false,
+  algorithm: 'baseline' | 'alpha_beta' = 'baseline',
 ) {
   await page.getByRole('button', { name: 'New tournament', exact: true }).click();
   const setup = page.getByRole('dialog', { name: 'Set up a tournament' });
@@ -36,7 +37,14 @@ async function setUpTournament(
     await setup.getByRole('button', { name: 'Add opponent', exact: true }).click();
   for (let index = 1; index <= opponents; index++) {
     await setup.getByLabel(`Opponent ${index} profile`, { exact: true }).selectOption('');
-    await setup.getByLabel(`Opponent ${index} algorithm`, { exact: true }).selectOption('baseline');
+    await setup.getByLabel(`Opponent ${index} algorithm`, { exact: true }).selectOption(algorithm);
+    if (algorithm === 'alpha_beta') {
+      await setup
+        .locator('.tournament-player')
+        .nth(index - 1)
+        .getByText('Search parameters', { exact: true })
+        .click();
+    }
     await setup
       .getByLabel(`Opponent ${index} time limit (seconds)`, { exact: true })
       .fill(String(seconds));
@@ -429,7 +437,7 @@ test('a running tournament can be stopped and its retained data deleted', async 
   test.skip(info.project.name === 'mobile', 'Worker cancellation is checked once on desktop.');
   const name = 'Stopped Raven games';
   await openTournaments(page);
-  await setUpTournament(page, name, 1000, 0.1, 100);
+  await setUpTournament(page, name, 1000, 0.1, 100, 2, false, 'alpha_beta');
   const detail = page.locator('.tournament-detail');
   await expect(detail.locator('.tournament-status')).toHaveText('In progress');
   const execution = detail.getByRole('region', { name: 'Tournament execution' });
