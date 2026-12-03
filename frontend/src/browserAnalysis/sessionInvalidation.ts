@@ -327,7 +327,7 @@ export async function reconcileAccountAuthorization(account: string): Promise<nu
   if (!account) return 0;
   const retained = accountDenialEntries(account).some((entry) => !entry.malformed && entry.global);
   if (!retained) return 0;
-  return invalidateAccountAuthorization(account);
+  return invalidateAuth(account);
 }
 
 /**
@@ -356,7 +356,7 @@ export async function awaitOfflineInvalidation(account: string): Promise<void> {
  * the same account authenticates again. A successful epoch advance makes every
  * surviving grant unusable, so only then is this exact captured marker cleared.
  */
-export async function invalidateAccountAuthorization(account: string): Promise<number> {
+export async function invalidateAuth(account: string): Promise<number> {
   if (!account) return 0;
   denyOfflineRecovery(account);
   // The marker is durable before the asynchronous transaction. Passing the
@@ -451,7 +451,7 @@ export async function handleAuthenticationFailure(error: unknown): Promise<void>
     // transaction later fails, recovery refuses this account until genuine login.
     // Complete the epoch advance and storage deletion before startup can show
     // the login form. Failures remain conservative: nothing is renewed here.
-    if (cached) await invalidateAccountAuthorization(cached);
+    if (cached) await invalidateAuth(cached);
   } catch {
     // Inaccessible storage cannot manufacture authorization; ordinary login
     // remains available and any surviving grant still needs online validation.

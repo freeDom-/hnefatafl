@@ -7,7 +7,7 @@ vi.mock('./OfflineRecovery', () => ({
   default: () => <h1>Offline analysis recovery</h1>,
 }));
 
-const invalidateAccountAuthorization = vi.fn(async () => 0);
+const invalidateAuth = vi.fn(async () => 0);
 const resolveStartupFailure = vi.fn(
   () =>
     new Promise((resolve) => {
@@ -17,13 +17,13 @@ const resolveStartupFailure = vi.fn(
 let resolveStartup!: (value: unknown) => void;
 vi.mock('./browserAnalysis/sessionInvalidation', () => ({
   invalidateOfflineSession: vi.fn(),
-  invalidateAccountAuthorization,
+  invalidateAuth,
   resolveStartupFailure,
 }));
 
 afterEach(() => {
   cleanup();
-  invalidateAccountAuthorization.mockClear();
+  invalidateAuth.mockClear();
   resolveStartupFailure.mockClear();
 });
 
@@ -99,7 +99,5 @@ it('commits the authentication lifecycle invalidation on logout', async () => {
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
   });
-  await vi.waitFor(() =>
-    expect(invalidateAccountAuthorization).toHaveBeenCalledWith('logout-account'),
-  );
+  await vi.waitFor(() => expect(invalidateAuth).toHaveBeenCalledWith('logout-account'));
 });

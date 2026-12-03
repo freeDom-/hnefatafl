@@ -37,7 +37,7 @@ import {
   clearOfflineDenial,
   reconcileAccountAuthorization,
   denyOfflineRecovery,
-  invalidateAccountAuthorization,
+  invalidateAuth,
   invalidateOfflineSession,
   offlineDenialVersion,
   offlineRecoveryDenied,
@@ -398,7 +398,7 @@ export function setAnalysisAccount(next: string | null): Promise<void> {
     // Leaving an account commits fail-closed denial evidence before the
     // asynchronous persisted invalidation, so a failed deletion cannot leave
     // obsolete grants eligible for the next session of the same account.
-    void invalidateAccountAuthorization(previousAccount).catch(() => undefined);
+    void invalidateAuth(previousAccount).catch(() => undefined);
   }
   binding = (async () => {
     await retirement;
@@ -438,7 +438,7 @@ export function disposeLocalAnalysis(): Promise<void> {
   runtimePromise = null;
   runtimeGeneration = -1;
   if (previousAccount) {
-    void invalidateAccountAuthorization(previousAccount).catch(() => undefined);
+    void invalidateAuth(previousAccount).catch(() => undefined);
   }
   const disposal = chainRetirement(async () => {
     if (!previous) return;

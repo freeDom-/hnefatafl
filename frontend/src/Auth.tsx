@@ -45,7 +45,7 @@ export const useAuth = () => useContext(Context);
 // invalidation is retried by the deferred analysis path before a fresh grant.
 const invalidateOfflineAccount = (account: string) =>
   import('./browserAnalysis/sessionInvalidation').then(
-    (m) => m.invalidateAccountAuthorization(account),
+    (m) => m.invalidateAuth(account),
     () => {},
   );
 

@@ -12,7 +12,7 @@ import {
   ANALYSIS_INVALIDATION_KEY,
   handleAuthenticationFailure,
   awaitOfflineInvalidation,
-  invalidateAccountAuthorization,
+  invalidateAuth,
   reconcileAccountAuthorization,
   invalidateOfflineSession,
   offlineRecoveryDenied,
@@ -41,7 +41,7 @@ describe('authentication lifecycle fail-closed invalidation', () => {
     invalidateAccount.mockImplementationOnce(
       () => new Promise<number>((resolve) => (finish = resolve)),
     );
-    const pending = invalidateAccountAuthorization('auth-lifecycle-a');
+    const pending = invalidateAuth('auth-lifecycle-a');
     // Proof of the marker is available before the asynchronous deletion settles.
     expect(offlineRecoveryDenied('auth-lifecycle-a')).toBe(true);
     finish(7);
@@ -51,14 +51,14 @@ describe('authentication lifecycle fail-closed invalidation', () => {
 
   it('keeps the marker when the persisted invalidation fails', async () => {
     invalidateAccount.mockResolvedValueOnce(-1);
-    await expect(invalidateAccountAuthorization('auth-lifecycle-failed')).resolves.toBe(-1);
+    await expect(invalidateAuth('auth-lifecycle-failed')).resolves.toBe(-1);
     expect(offlineRecoveryDenied('auth-lifecycle-failed')).toBe(true);
     clearOfflineDenial('auth-lifecycle-failed');
   });
 
   it('clears retained evidence only when a later authentication invalidation succeeds', async () => {
     invalidateAccount.mockResolvedValueOnce(-1);
-    await invalidateAccountAuthorization('auth-lifecycle-repair');
+    await invalidateAuth('auth-lifecycle-repair');
     expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(true);
     invalidateAccount.mockClear();
     invalidateAccount.mockResolvedValueOnce(9);
@@ -78,7 +78,7 @@ describe('authentication lifecycle fail-closed invalidation', () => {
     invalidateAccount.mockImplementationOnce(
       () => new Promise<number>((resolve) => (finish = resolve)),
     );
-    const pending = invalidateAccountAuthorization('auth-lifecycle-race');
+    const pending = invalidateAuth('auth-lifecycle-race');
     denyOfflineRecovery('auth-lifecycle-race');
     finish(3);
     await pending;
@@ -93,8 +93,8 @@ describe('concurrent authentication invalidation semantics', () => {
     invalidateAccount.mockImplementationOnce(
       () => new Promise<number>((resolve) => (finishFirst = resolve)),
     );
-    const first = invalidateAccountAuthorization('gg01-concurrent');
-    const second = invalidateAccountAuthorization('gg01-concurrent');
+    const first = invalidateAuth('gg01-concurrent');
+    const second = invalidateAuth('gg01-concurrent');
     expect(offlineRecoveryDenied('gg01-concurrent')).toBe(true);
     finishFirst(6);
     await Promise.all([first, second]);
@@ -105,7 +105,7 @@ describe('concurrent authentication invalidation semantics', () => {
 
   it('coalesces an integration cleanup path that observes the auth marker', async () => {
     invalidateAccount.mockClear();
-    const authentication = invalidateAccountAuthorization('gg01-shared-event');
+    const authentication = invalidateAuth('gg01-shared-event');
     const integration = invalidateOfflineSession('gg01-shared-event');
     await Promise.all([authentication, integration]);
     expect(invalidateAccount).toHaveBeenCalledTimes(1);
@@ -117,7 +117,7 @@ describe('concurrent authentication invalidation semantics', () => {
     invalidateAccount.mockImplementationOnce(
       () => new Promise<number>((resolve) => (finishFirst = resolve)),
     );
-    const older = invalidateAccountAuthorization('gg01-newer');
+    const older = invalidateAuth('gg01-newer');
     denyOfflineRecovery('gg01-newer', 'grant-scope');
     const newer = invalidateOfflineSession('gg01-newer');
     finishFirst(3);
@@ -127,10 +127,10 @@ describe('concurrent authentication invalidation semantics', () => {
 
   it('keeps a marker after a failed pass and clears it on a successful retry', async () => {
     invalidateAccount.mockResolvedValueOnce(-1);
-    await expect(invalidateAccountAuthorization('gg01-retry')).resolves.toBe(-1);
+    await expect(invalidateAuth('gg01-retry')).resolves.toBe(-1);
     expect(offlineRecoveryDenied('gg01-retry')).toBe(true);
     invalidateAccount.mockResolvedValueOnce(8);
-    await expect(invalidateAccountAuthorization('gg01-retry')).resolves.toBe(8);
+    await expect(invalidateAuth('gg01-retry')).resolves.toBe(8);
     expect(offlineRecoveryDenied('gg01-retry')).toBe(false);
   });
 
@@ -139,7 +139,7 @@ describe('concurrent authentication invalidation semantics', () => {
     invalidateAccount.mockImplementationOnce(
       () => new Promise<number>((resolve) => (finish = resolve)),
     );
-    const invalidation = invalidateAccountAuthorization('gg01-await');
+    const invalidation = invalidateAuth('gg01-await');
     let settled = false;
     const awaiting = awaitOfflineInvalidation('gg01-await').then(() => {
       settled = true;
@@ -154,12 +154,12 @@ describe('concurrent authentication invalidation semantics', () => {
 
   it('clears a retained marker across an A to B to A transition', async () => {
     invalidateAccount.mockResolvedValueOnce(-1);
-    await invalidateAccountAuthorization('gg01-transition-a');
+    await invalidateAuth('gg01-transition-a');
     expect(offlineRecoveryDenied('gg01-transition-a')).toBe(true);
-    await invalidateAccountAuthorization('gg01-transition-b');
+    await invalidateAuth('gg01-transition-b');
     expect(offlineRecoveryDenied('gg01-transition-a')).toBe(true);
     expect(offlineRecoveryDenied('gg01-transition-b')).toBe(false);
-    await invalidateAccountAuthorization('gg01-transition-a');
+    await invalidateAuth('gg01-transition-a');
     expect(offlineRecoveryDenied('gg01-transition-a')).toBe(false);
   });
 });

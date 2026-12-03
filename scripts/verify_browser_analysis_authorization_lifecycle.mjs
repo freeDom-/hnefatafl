@@ -249,7 +249,7 @@ async function injectAndInvalidate(page, account) {
       let error = null;
       try {
         const module = await import(invalidationPath);
-        epoch = await module.invalidateAccountAuthorization(accountId);
+        epoch = await module.invalidateAuth(accountId);
       } catch (failure) {
         error = String(failure);
       } finally {
