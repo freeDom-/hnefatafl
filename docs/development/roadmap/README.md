@@ -6,6 +6,8 @@ future), dependencies, decisions, acceptance criteria, validation evidence and
 outstanding findings. Completed phases stay documented until the **whole feature**
 is fully developed and accepted.
 
+- [Parallel AI Testing tournaments](batched-ai-tournaments.md) tracks implementation,
+  comparable benchmark evidence and accelerator acceptance.
 - [Browser-local analysis roadmap](browser-analysis.md): complete phase history,
   acceptance criteria, evidence and external gates for the opt-in local analysis
   runtime.

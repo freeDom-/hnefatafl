@@ -574,6 +574,15 @@ grant(
     "/api/worker/jobs/{job_id}/finish",
 )
 grant("worker", "GET", "/api/worker/jobs/{job_id}/resume")
+grant("tournaments", "GET", "/api/tournaments/executors")
+grant("worker", "GET", "/api/worker/tournaments/{job_id}/models/{model_id}")
+grant(
+    "worker",
+    "POST",
+    "/api/worker/tournaments/{job_id}/report",
+    "/api/worker/tournaments/{job_id}/renew",
+    "/api/worker/tournaments/{job_id}/finish",
+)
 
 
 class SecurityBoundary:
@@ -649,15 +658,23 @@ class SecurityBoundary:
         personal_mutation = method not in SAFE and (
             route_path.startswith("/api/personal/") or route_path == "/api/portraits/unlock"
         )
+        tournament_report = method == "POST" and route_path.startswith("/api/worker/tournaments/")
         if (
             (method == "POST" and route_path.startswith("/api/auth/"))
             or profile_mutation
             or personal_mutation
             or online_mutation
             or league_mutation
+            or tournament_report
         ):
+            if tournament_report:
+                from .remote_tournaments import REPORT_BYTES
+
+            limit = REPORT_BYTES if tournament_report else 8192
             size_error = (
-                "Online request too large"
+                "Tournament worker report too large"
+                if tournament_report
+                else "Online request too large"
                 if online_mutation
                 else "League request too large"
                 if league_mutation
@@ -670,8 +687,8 @@ class SecurityBoundary:
             try:
                 length = int(request.headers.get("content-length", "0"))
             except ValueError:
-                length = 8193
-            if not 0 <= length <= 8192:
+                length = limit + 1
+            if not 0 <= length <= limit:
                 return await JSONResponse({"detail": size_error}, 413)(scope, receive, send)
             original_receive, received = receive, 0
 
@@ -679,7 +696,7 @@ class SecurityBoundary:
                 nonlocal received
                 message = await original_receive()
                 received += len(message.get("body", b""))
-                if received > 8192:
+                if received > limit:
                     raise HTTPException(413, size_error)
                 return message
 
@@ -823,6 +840,10 @@ def attach_auth(app, store):
             return JSONResponse(
                 {"detail": "Invalid league request.", "code": "league_invalid_request"}, 422
             )
+        if request.url.path.startswith("/api/worker/tournaments/"):
+            # Validation errors may contain the raw lease credential or an
+            # input that cannot be serialized as JSON, such as infinity.
+            return JSONResponse({"detail": "Invalid AI Testing worker request."}, 422)
         if request.url.path.startswith(
             ("/api/auth/", "/api/online/", "/api/profile", "/api/player-tournaments")
         ):

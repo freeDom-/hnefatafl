@@ -13,20 +13,17 @@ from array import array
 from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import lru_cache
-from itertools import combinations
 from typing import Any, Callable, Generator, Iterator
 
 from .engine import RULESETS, Move, State, apply_move, legal_moves, new_game
-from .openings import OPENING_VERSION, Opening, generate_opening, opening_seed
+from .openings import OPENING_VERSION, Opening
 from .symmetry import (
-    BoardKey,
     Symmetry,
     canonical_state_key,
     inverse,
     state_stabilizer,
     transform_move,
 )
-from .tournament_statistics import standing as new_standing, record_standing
 
 
 # Catalog profiles the browser API treats as authoritative presets: selecting one
@@ -816,6 +813,15 @@ def _alpha_beta_legacy(
     model_path = config.get("model_path")
     model = config.get("_model")
     model_backed = bool(model_path) or model is not None
+    inference = config.get("_policy_value")
+
+    def neural_value(position: State) -> float:
+        return (
+            inference(position)
+            if inference is not None
+            else policy_value(position, model_path, model)
+        )[1]
+
     heuristic = _heuristic_name(config)
     evaluator = _heuristic_evaluator(heuristic)
     maiden = heuristic == "shield_maiden" and not model_backed
@@ -823,7 +829,7 @@ def _alpha_beta_legacy(
         diagnostics = {}
     if diagnostics is not None:
         diagnostics.update(
-            value=policy_value(state, model_path, model)[1] if model_backed else evaluator(state),
+            value=neural_value(state) if model_backed else evaluator(state),
             completed_depth=0,
             best_move=best_move.to_dict(),
         )
@@ -842,7 +848,7 @@ def _alpha_beta_legacy(
             return evaluate(position)
         if remaining == 0:
             if model_backed:
-                return policy_value(position, model_path, model)[1]
+                return neural_value(position)
             return incoming if incoming is not None else evaluator(position)
         # Include repetition context: identical boards can have different outcomes.
         key = (position.board, position.turn, position.history, remaining)
@@ -926,6 +932,15 @@ def _alpha_beta(
     model_path = config.get("model_path")
     model = config.get("_model")
     model_backed = bool(model_path) or model is not None
+    inference = config.get("_policy_value")
+
+    def neural_value(position: State) -> float:
+        return (
+            inference(position)
+            if inference is not None
+            else policy_value(position, model_path, model)
+        )[1]
+
     settings = _search_settings(config, model_backed)
     lazy_successors = config.get("_lazy_successors", True)
     if type(lazy_successors) is not bool:
@@ -985,7 +1000,7 @@ def _alpha_beta(
         diagnostics = {}
     if diagnostics is not None:
         diagnostics.update(
-            value=policy_value(state, model_path, model)[1] if model_backed else evaluator(state),
+            value=neural_value(state) if model_backed else evaluator(state),
             completed_depth=0,
             best_move=best_move.to_dict(),
         )
@@ -1014,7 +1029,7 @@ def _alpha_beta(
 
     def leaf(position: State) -> float:
         counters["evaluations"] += 1
-        return policy_value(position, model_path, model)[1] if model_backed else evaluator(position)
+        return neural_value(position) if model_backed else evaluator(position)
 
     def search(
         position: State,
@@ -1553,13 +1568,16 @@ def mcts_policy(
     configuration = config or {}
     model_path = configuration.get("model_path")
     model = configuration.get("_model")
+    inference = configuration.get("_policy_value")
     context = mcts_context(
         state, config, diagnostics=diagnostics, progress=progress, should_stop=should_stop
     )
     try:
         pending = next(context)
         while True:
-            if (
+            if inference is not None:
+                result = inference(pending)
+            elif (
                 configuration.get("_inference_backend") is not None
                 or configuration.get("_inference_cache") is not None
                 or configuration.get("_mixed_precision", False)
@@ -1611,6 +1629,19 @@ def _profile_configuration(config: dict | None) -> dict:
             "algorithm": profile["algorithm"],
         }
     return configuration
+
+
+def _select_policy_move(probabilities, config, rng, *, policy_only=False) -> Move:
+    temperature = float(config.get("temperature", 0.0))
+    if not math.isfinite(temperature) or not 0 <= temperature <= 10:
+        raise ValueError("Temperature must be between 0 and 10")
+    if temperature > 0:
+        options = list(probabilities)
+        # Preserve the historical sampling arithmetic for seeded MCTS games.
+        maximum = max(probabilities.values()) if policy_only else 1
+        weights = [(probabilities[move] / maximum) ** (1 / temperature) for move in options]
+        return rng.choices(options, weights=weights, k=1)[0]
+    return max(probabilities, key=lambda move: probabilities[move])
 
 
 def choose_move(
@@ -1709,8 +1740,11 @@ def choose_move(
         )
     if algorithm in ("mcts", "neural"):
         if algorithm == "neural" and wrapper == "none":
-            probabilities, value = policy_value(
-                state, config.get("model_path"), config.get("_model")
+            inference = config.get("_policy_value")
+            probabilities, value = (
+                inference(state)
+                if inference is not None
+                else policy_value(state, config.get("model_path"), config.get("_model"))
             )
             if diagnostics is not None:
                 diagnostics["value"] = value
@@ -1718,20 +1752,11 @@ def choose_move(
             probabilities = mcts_policy(
                 state, config, diagnostics=diagnostics, progress=observer, should_stop=should_stop
             )
-        temperature = float(config.get("temperature", 0.0))
-        if not math.isfinite(temperature) or not 0 <= temperature <= 10:
-            raise ValueError("Temperature must be between 0 and 10")
-        if temperature > 0:
-            options = list(probabilities)
-            # Scale before exponentiating so a low temperature cannot underflow
-            # every legal policy probability to zero. Preserve historical MCTS
-            # sampling arithmetic for existing seeded games.
-            maximum = (
-                max(probabilities.values()) if algorithm == "neural" and wrapper == "none" else 1
+        return finished(
+            _select_policy_move(
+                probabilities, config, rng, policy_only=algorithm == "neural" and wrapper == "none"
             )
-            weights = [(probabilities[move] / maximum) ** (1 / temperature) for move in options]
-            return finished(rng.choices(options, weights=weights, k=1)[0])
-        return finished(max(probabilities, key=lambda move: probabilities[move]))
+        )
     raise ValueError(f"Unknown AI algorithm: {algorithm}")
 
 
@@ -1992,12 +2017,36 @@ def play_game(
     max_plies: int = 300,
     should_stop: Callable[[], bool] | None = None,
     opening: Opening | None = None,
+    _choose_move: Callable | None = None,
+    _on_move: Callable[[], None] | None = None,
 ) -> dict:
-    """Play an experiment; the move cap and timings count agent decisions only.
+    """Play an experiment; the move cap and timings count agent decisions only."""
+    decide = _choose_move or choose_move
+    game = _experiment_game(
+        ruleset, attackers, defenders, seed, max_plies, should_stop, opening, _on_move
+    )
+    try:
+        state, config, details = next(game)
+        while True:
+            move = decide(state, config, diagnostics=details, should_stop=should_stop)
+            state, config, details = game.send(move)
+    except StopIteration as finished:
+        return finished.value
+    finally:
+        game.close()
 
-    The complete move list includes the generated prefix for engine replay.
-    Its length is recorded separately so opening plies never count as decisions.
-    """
+
+def _experiment_game(
+    ruleset: str,
+    attackers: dict | None,
+    defenders: dict | None,
+    seed: int,
+    max_plies: int,
+    should_stop: Callable[[], bool] | None,
+    opening: Opening | None,
+    on_move: Callable[[], None] | None = None,
+) -> Generator[tuple[State, dict, dict], Move, dict]:
+    """Own the same game rules and reporting for synchronous and suspended searches."""
     if not 1 <= max_plies <= 5000:
         raise ValueError("max_plies must be between 1 and 5000")
     state = opening.state if opening else new_game(ruleset)
@@ -2005,15 +2054,17 @@ def play_game(
     durations: list[float] = []
     records: dict[str, list[tuple[dict, float, int | None]]] = {"attackers": [], "defenders": []}
     for ply in range(max_plies):
-        if should_stop and should_stop():
-            raise InterruptedError("Tournament stopped during the current game")
         if state.winner:
             break
+        if should_stop and should_stop():
+            raise InterruptedError("Tournament stopped during the current game")
         config = dict((attackers if state.turn == "attackers" else defenders) or {})
         config["seed"] = seed + ply
         details: dict = {}
+        if on_move is not None:
+            on_move()
         started = time.monotonic()
-        move = choose_move(state, config, diagnostics=details, should_stop=should_stop)
+        move = yield state, config, details
         elapsed = time.monotonic() - started
         durations.append(elapsed)
         configured_depth = config.get("depth")
@@ -2080,146 +2131,10 @@ def tournament(
     config: dict,
     report: Callable[[dict], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    *,
+    report_interval: float = 0,
 ) -> dict:
-    mode = config.get("mode", "round_robin")
-    if mode not in ("round_robin", "fixed_roles"):
-        raise ValueError("Unknown tournament mode")
-    randomize = config.get("randomize_start_positions", False)
-    if type(randomize) is not bool:
-        raise ValueError("randomize_start_positions must be a boolean")
-    profiles = config.get(
-        "players", [{"algorithm": "baseline"}, {"algorithm": "mcts", "iterations": 20}]
-    )
-    if not isinstance(profiles, list) or not 2 <= len(profiles) <= 4:
-        raise ValueError("A tournament compares between two and four profiles")
-    games_per_ruleset = int(config.get("games", 2))
-    if mode == "fixed_roles":
-        # Seat 0 always attacks and seat 1 always defends, so the scheduled total
-        # is the plain game count and odd counts are valid.
-        validate_fixed_role_players(profiles)
-        validate_fixed_role_rulesets(config.get("rulesets"))
-        if not 1 <= games_per_ruleset <= 10000:
-            raise ValueError("Use between 1 and 10000 games for a fixed-role comparison")
-        pairings = [(0, 1)]
-    else:
-        if not 2 <= games_per_ruleset <= 10000 or games_per_ruleset % 2:
-            raise ValueError("Use an even number of games (2–10000) to alternate sides fairly")
-        pairings = list(combinations(range(len(profiles)), 2))
-    results: list[dict] = []
-    scores = [0.0] * len(profiles)
-    standings = [new_standing(index) for index in range(len(profiles))]
-    # Per-opponent running search diagnostics, merged from each game's per-side
-    # summary. Kept out of the public ``results`` payload until snapshot time.
-    diagnostics_accumulators: list[dict] = [{} for _ in profiles]
-    by_ruleset: dict = {}
-    total_plies = 0
-    total_agent_plies = 0
-    total_decision_time = 0.0
-    truncated = 0
+    """Run an AI Testing series with the same agents used for ordinary play."""
+    from .tournament_execution import run_tournament
 
-    def snapshot() -> dict:
-        for index, standing in enumerate(standings):
-            standing["score"] = scores[index]
-            summary = _finalise_diagnostics(diagnostics_accumulators[index])
-            # Only publish the panel when an opponent actually reported search
-            # decisions; a historical or mocked game without diagnostics keeps
-            # the original standings shape.
-            if summary.get("decisions"):
-                standing["diagnostics"] = summary
-            else:
-                standing.pop("diagnostics", None)
-        return {
-            "players": profiles,
-            "scores": scores,
-            "standings": standings,
-            "by_ruleset": by_ruleset,
-            "games": results,
-            "truncated": truncated,
-            "average_game_length": total_plies / max(1, len(results)),
-            "average_decision_time": total_decision_time / max(1, total_agent_plies),
-            "seed": config.get("seed", 0),
-            "randomize_start_positions": randomize,
-        }
-
-    for ruleset in config.get("rulesets", ["tablut", "brandubh", "copenhagen"]):
-        by_ruleset[ruleset] = {
-            "wins": [0] * len(profiles),
-            "draws": 0,
-            "truncated": 0,
-            "games": 0,
-            "standings": [new_standing(index) for index in range(len(profiles))],
-        }
-        seen_openings: set[BoardKey] = set()
-        for first, second in pairings:
-            opening = None
-            for game in range(games_per_ruleset):
-                if should_stop and should_stop():
-                    return snapshot()
-                if mode == "fixed_roles":
-                    # Fixed seats: the attacker never defends and vice versa.
-                    attacker, defender = 0, 1
-                    # Every scheduled game gets a distinct, deterministic seed.
-                    game_seed = len(results)
-                else:
-                    attacker, defender = (first, second) if game % 2 == 0 else (second, first)
-                    # Preserve existing two-opponent comparisons; larger round robins
-                    # use a distinct derived seed for every scheduled match.
-                    game_seed = game if len(profiles) == 2 else len(results)
-                try:
-                    if randomize and (mode == "fixed_roles" or game % 2 == 0):
-                        opening = generate_opening(
-                            ruleset,
-                            opening_seed(
-                                int(config.get("seed", 0)),
-                                ruleset,
-                                (first, second),
-                                game if mode == "fixed_roles" else game // 2,
-                            ),
-                            seen_openings,
-                            should_stop,
-                        )
-                    result = play_game(
-                        ruleset,
-                        profiles[attacker],
-                        profiles[defender],
-                        seed=int(config.get("seed", 0)) + game_seed,
-                        max_plies=int(config.get("max_plies", 300)),
-                        should_stop=should_stop,
-                        **({"opening": opening} if randomize else {}),
-                    )
-                except InterruptedError:
-                    return snapshot()
-                result["attacker_player"] = attacker
-                result["defender_player"] = defender
-                total_plies += result["plies"]
-                total_agent_plies += result.get("agent_plies", result["plies"])
-                total_decision_time += result["total_decision_time"]
-                game_diagnostics = result.get("diagnostics", {})
-                for player, side in ((attacker, "attackers"), (defender, "defenders")):
-                    _merge_diagnostics(
-                        diagnostics_accumulators[player], game_diagnostics.get(side, {})
-                    )
-                    record_standing(standings[player], result["winner"], side)
-                    record_standing(
-                        by_ruleset[ruleset]["standings"][player], result["winner"], side
-                    )
-                by_ruleset[ruleset]["games"] += 1
-                if result["winner"] == "draw":
-                    for player in (attacker, defender):
-                        scores[player] += 0.5
-                    by_ruleset[ruleset]["draws"] += 1
-                elif result["winner"] is not None:
-                    winner, loser = (
-                        (attacker, defender)
-                        if result["winner"] == "attackers"
-                        else (defender, attacker)
-                    )
-                    scores[winner] += 1
-                    by_ruleset[ruleset]["wins"][winner] += 1
-                else:
-                    truncated += 1
-                    by_ruleset[ruleset]["truncated"] += 1
-                results.append(result)
-                if report:
-                    report(snapshot())
-    return snapshot()
+    return run_tournament(config, report, should_stop, report_interval=report_interval)

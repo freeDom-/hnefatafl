@@ -481,9 +481,57 @@ test('workshop documentation screenshots use synthetic training records', async 
   const jobs = [completed, workshopFixture('running', 60), workshopFixture('failed', 15, 'failed')];
   await seedWorkshop(page, jobs);
   const tournament = workshopComparisonFixture();
+  tournament.config.rulesets = ['tablut'];
+  tournament.config.players[0] = {
+    name: 'Raven',
+    model_name: models[0].name,
+    config: { algorithm: 'neural', model_id: models[0].id, iterations: 24, time_limit: 5 },
+  };
+  if (tournament.result) {
+    tournament.result.by_ruleset = { tablut: tournament.result.by_ruleset.brandubh };
+    for (const game of tournament.result.games) game.ruleset = 'tablut';
+  }
+  tournament.performance = {
+    active_games: 0,
+    pending_games: 0,
+    unfinished_games: 0,
+    elapsed_seconds: 75,
+    games_per_hour: 96,
+    inference_batch_size_average: 1.84,
+    neural_evaluations_per_second: 412,
+    execution: {
+      mode: 'batched',
+      strategy: 'parallel_games',
+      concurrent_games: 2,
+      inference_batch_size: 2,
+      cpu_threads: 2,
+      search_workers: 1,
+      inference_backend: 'pytorch',
+      inference_device: 'cpu',
+      precision: 'float32',
+      inference_cache_mode: 'off',
+      shared_time_limits: true,
+    },
+  };
   await page.route('**/api/tournaments**', (route) => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api/, '');
     if (path === '/tournaments') return route.fulfill({ json: [tournament] });
+    if (path === '/tournaments/executors') {
+      return route.fulfill({
+        json: [
+          {
+            id: '',
+            name: 'Local server',
+            status: 'online',
+            capabilities: {
+              inference_backends: ['pytorch'],
+              cpu_available: true,
+              default_device: 'cpu',
+            },
+          },
+        ],
+      });
+    }
     return route.fulfill({ json: tournament });
   });
 
@@ -535,5 +583,16 @@ test('workshop documentation screenshots use synthetic training records', async 
   await expect(
     page.getByRole('dialog', { name: 'Fixed-role comparison', exact: true }),
   ).toBeVisible();
+  await page.getByRole('radio', { name: /Tablut/ }).check();
+  await page
+    .getByRole('combobox', { name: 'Attackers trained model', exact: true })
+    .selectOption(models[0].id);
+  await page
+    .getByRole('combobox', { name: 'Defenders trained model', exact: true })
+    .selectOption(models[1].id);
   await capture(page, 'training-ai-setup');
+  await page.getByRole('button', { name: 'Advanced execution settings' }).click();
+  await page.getByLabel('Execution mode', { exact: true }).selectOption('batched');
+  await page.getByLabel('Maximum inference batch size', { exact: true }).scrollIntoViewIfNeeded();
+  await capture(page, 'training-ai-execution');
 });

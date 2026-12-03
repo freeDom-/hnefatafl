@@ -39,6 +39,7 @@ from .account_policy import (
     resolve_accounts,
 )
 from .engine import Move, RULESETS, State, apply_move, legal_moves, new_game
+from .tournament_execution import TournamentExecution
 from .identities import agent_identity, effective_ai_config
 from .training_identity import OPERATIONAL_TRAINING_FIELDS
 from .storage import ConflictError, Store
@@ -384,6 +385,8 @@ class TournamentRequest(BaseModel):
     max_plies: StrictInt = Field(default=300, ge=1, le=1000)
     seed: StrictInt = Field(default=0, ge=0, le=2**32 - 1)
     randomize_start_positions: StrictBool = False
+    execution: TournamentExecution | None = None
+    worker_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 def create_app(
@@ -481,8 +484,13 @@ def create_app(
     from .remote_training import RemoteTraining
 
     remote_training = RemoteTraining(store, root, job_lock, catalog_lock, server_build=server_build)
+    from .remote_tournaments import RemoteTournaments
+
+    remote_tournaments = RemoteTournaments(tournaments, remote_training)
+    remote_training.tournaments = remote_tournaments
     auth.worker_auth = remote_training.authenticate
     remote_training.attach_routes(app)
+    remote_tournaments.attach(app)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -933,6 +941,8 @@ def create_app(
             snapshot["model"] = {
                 key: value for key, value in model.items() if key in MODEL_PROVENANCE_FIELDS
             }
+            if isinstance(provided, TournamentPlayerRequest) and model.get("checkpoint_sha256"):
+                snapshot["model"]["checkpoint_sha256"] = model["checkpoint_sha256"]
             if isinstance(model.get("training_config"), dict):
                 snapshot["model"]["training_config"] = {
                     key: value
@@ -2767,7 +2777,25 @@ def create_app(
                 fail("A fixed-role comparison uses exactly one battlefield.")
         elif request.games % 2:
             fail("Use an even number of games so both opponents play each side equally.")
-        with catalog_lock:
+        if (
+            request.worker_id is None
+            and request.execution is not None
+            and any(player.config.get("model_id") for player in request.players)
+        ):
+            from .tournament_execution import selected_device
+
+            try:
+                device = selected_device(request.execution)
+                if request.execution.inference_backend == "openvino":
+                    from .inference_backends import openvino_capabilities, supports_openvino
+
+                    if not supports_openvino(openvino_capabilities(), device):
+                        fail(
+                            "The selected OpenVINO device is unavailable on the local server.", 409
+                        )
+            except (ImportError, ValueError) as exc:
+                fail(str(exc), 409)
+        with job_lock, catalog_lock:
             players = []
             for provided in request.players:
                 snapshot = resolve_ai_participant(
@@ -2775,7 +2803,8 @@ def create_app(
                 )
                 snapshot["agent_rune"] = agent_rune({"kind": "ai", "config": snapshot["config"]})
                 if snapshot.get("model"):
-                    snapshot["model"]["rune"] = store.rune(f"model:{snapshot['model']['id']}")
+                    model_id = snapshot["model"]["id"]
+                    snapshot["model"]["rune"] = store.rune(f"model:{model_id}")
                 players.append(snapshot)
             if request.mode == "fixed_roles":
                 # Apply regular agent validation independently to both fixed seats.
@@ -2783,7 +2812,7 @@ def create_app(
                     validate_fixed_role_players([player["config"] for player in players])
                 except ValueError as exc:
                     fail(str(exc))
-            config = {
+            config: dict[str, Any] = {
                 "mode": request.mode,
                 "players": players,
                 "rulesets": sorted(request.rulesets, key=lambda item: RULESETS[item].size),
@@ -2792,8 +2821,15 @@ def create_app(
                 "seed": request.seed,
                 "randomize_start_positions": request.randomize_start_positions,
             }
+            if request.execution is not None or request.worker_id is not None:
+                config["execution"] = (
+                    request.execution or TournamentExecution(mode="sequential")
+                ).model_dump()
             try:
-                return tournaments.launch(request.name.strip(), config)
+                if request.worker_id is None:
+                    return tournaments.launch(request.name.strip(), config)
+                worker = remote_tournaments.select(request.worker_id, config)
+                return tournaments.launch(request.name.strip(), config, worker=worker)
             except ValueError as exc:
                 fail(str(exc), 409)
 
@@ -2847,9 +2883,16 @@ def create_app(
     def replay_tournament_game(tournament_id: str, game_index: int):
         tournament = tournament_or_404(tournament_id)
         games = (tournament.get("result") or {}).get("games", [])
-        if not 0 <= game_index < len(games):
+        game = next(
+            (
+                entry
+                for index, entry in enumerate(games)
+                if entry.get("game_index", index) == game_index
+            ),
+            None,
+        )
+        if game is None:
             fail("Tournament game not found.", 404)
-        game = games[game_index]
         state = new_game(game["ruleset"])
         states = [state.to_dict()]
         try:

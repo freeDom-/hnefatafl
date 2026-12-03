@@ -191,6 +191,7 @@ export interface DeviceInfo {
   device?: string;
   selected?: string;
   cuda_available?: boolean;
+  cpu_available?: boolean;
   mps_available?: boolean;
   cuda_devices?: string[];
   devices?: { id: string; name: string; available: boolean }[];

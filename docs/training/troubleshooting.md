@@ -56,6 +56,20 @@ parameter and preserve the entered values.
 
 ## Remote workers
 
+If an AI Testing series waits for a worker, check the worker heartbeat, application
+version, AI Testing capability and the requested inference device. A tournament-capable worker finishes
+its existing jobs before it starts the comparison. If the process stops, inspect
+the worker log and use the saved results to identify the games received by the
+server. For a temporary publication outage, keep the supervisor running through
+its bounded recovery window. If it reports pending publication after that window
+or after shutdown, restart the worker with the same work directory and credential
+while the lease is still valid. The worker retries the saved reports and terminal
+request from the original run. After lease expiry, the server retains the games
+it already received. See [remote publication and recovery](../development/worker-protocol.md#ai-testing).
+See [AI Testing throughput](performance.md#ai-testing-throughput) for memory and
+thread settings.
+
+
 | Symptom | Check |
 | --- | --- |
 | Job stays queued | Worker online/free slots, token, enrolled worker selection, requested device and capabilities |

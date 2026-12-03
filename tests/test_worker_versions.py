@@ -359,6 +359,8 @@ def test_worker_reports_installed_identity_in_heartbeat(tmp_path, monkeypatch, s
     assert reports == [
         {
             "protocol_version": 1,
+            "ai_tournaments": True,
+            "ai_tournament_protocol": 2,
             **BUILD,
             "schedule_free_adamw": schedule_free,
             "hyper_adaptation": True,

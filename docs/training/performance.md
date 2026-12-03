@@ -128,3 +128,49 @@ states are in [the interface](interface.md#monitoring-states).
 Do not infer strength or GPU speed from a successful smoke run. See
 [benchmark methodology](../evaluation/methodology.md) and
 [troubleshooting](troubleshooting.md).
+
+## AI Testing throughput
+
+Game concurrency controls how many independent searches can supply positions. The
+inference batch size controls how many compatible positions one forward pass can
+process. Starts, searches and finishes are staggered, so actual batches can be
+smaller than either setting. Opponents using the same checkpoint can share a batch
+and a loaded session. Each different checkpoint needs a separate session. A higher
+game limit uses more memory for search trees and replays. A higher batch limit can
+increase peak tensor memory.
+
+Start with **Automatic** and the [execution defaults](parameters.md#ai-testing-execution).
+Automatic keeps PyTorch CPU, OpenVINO CPU and MPS neural comparisons sequential and
+uses batching for CUDA and OpenVINO GPU. Classical comparisons can use the available
+CPU search processes. In short PyTorch CPU comparisons, process startup can absorb
+the time saved during search. For a larger comparison between different checkpoints,
+select **Batched** and start with 16 concurrent games, a maximum batch of 16 and two
+CPU search processes on an executor with two available CPUs. Try a game and batch
+limit of 32 when the series has enough scheduled games and memory allows it. Each
+actor uses one CPU thread and holds its own read-only checkpoint copies. An explicit
+Batched accelerator run can reserve a CPU for shared inference and assign the
+remaining budget to search actors. Compare that run with zero workers on the target
+hardware before relying on it. The short OpenVINO CPU comparison favored zero
+workers once startup was included. The 32-game OpenVINO CPU fixture also ran
+faster with zero workers.
+
+For a mixed series, the CPU budget is split between classical searches and
+inference. Neural alpha-beta stays on the synchronous search path. Use the saved
+effective limits and measured batch size when tuning. The executor's device menu
+shows the reported compatible hardware.
+
+On a repeated same-checkpoint CPU series, compare Sequential with **Batched** at
+8 games and an 8-position batch, then test higher limits if memory and completed
+search work are comparable. A small mixed series can spend more time on scheduling
+than it saves on inference. Keep the requested CPU allocation consistent across
+comparisons.
+
+The CPU budget applies per executor. Allow room for the API, active gameplay and
+other work when running a local comparison and training together. A remote series
+reserves its selected worker for the comparison. If allocation fails, reduce game
+concurrency or the inference batch size and rerun with the same search settings.
+
+Use **Sequential** for fixed-time comparisons under isolated conditions. On CPU,
+thread scheduling, game size and model size can determine whether batching helps.
+See [tournament measurements](../evaluation/benchmarks/ai-tournament-throughput.md)
+and the [hardware acceptance gates](../development/roadmap/batched-ai-tournaments.md).

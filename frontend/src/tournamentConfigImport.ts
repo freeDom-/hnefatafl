@@ -1,3 +1,4 @@
+import { parseTournamentExecution } from './tournamentExecution';
 import { profileConfiguration } from './profileConfiguration';
 import {
   DEFAULT_ALPHA_BETA_SEARCH,
@@ -419,6 +420,8 @@ export function parseTournamentConfig(
     typeof root.randomize_start_positions !== 'boolean'
   )
     fields.push('randomize_start_positions');
+  const execution =
+    root.execution === undefined ? undefined : parseTournamentExecution(root.execution, fields);
   if (fields.length) {
     throw new TournamentConfigImportError('Invalid tournament configuration values.', [
       ...new Set(fields),
@@ -434,6 +437,7 @@ export function parseTournamentConfig(
       max_plies: root.max_plies as number,
       seed: root.seed as number,
       randomize_start_positions: (root.randomize_start_positions as boolean | undefined) ?? false,
+      ...(execution ? { execution } : {}),
     },
   };
 }

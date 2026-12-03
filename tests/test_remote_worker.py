@@ -140,6 +140,31 @@ def test_resume_uses_a_header_and_does_not_leave_partial_oversized_downloads(tmp
     assert not target.with_suffix(".download").exists()
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+def test_tournament_checkpoint_transfer_cleans_interrupted_download(tmp_path, monkeypatch, cancel):
+    api = remote.WorkerAPI("https://example.invalid", TOKEN)
+    received = b"partial"
+    target = tmp_path / "tournament.pt"
+    checks = iter([False, cancel, cancel])
+    response = io.BytesIO(received)
+    response.headers = {
+        "X-Checkpoint-SHA256": hashlib.sha256(received + b" remaining").hexdigest(),
+        "Content-Length": str(len(received) + 10),
+    }
+    monkeypatch.setattr(api, "_request", lambda request: response)
+    error = InterruptedError if cancel else remote.WorkerAPIError
+    with pytest.raises(error):
+        api.download_checkpoint(
+            f"/api/worker/tournaments/{JOB_ID}/models/fixture",
+            LEASE_TOKEN,
+            target,
+            require_digest=True,
+            should_stop=lambda: next(checks),
+        )
+    assert not target.exists()
+    assert not target.with_suffix(".download").exists()
+
+
 def test_progress_strips_nested_paths_and_credentials_without_losing_history():
     original = {
         "iteration": 2,

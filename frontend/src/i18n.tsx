@@ -46,6 +46,11 @@ const subscribe = (listener: () => void) => {
 };
 const snapshot = () => current;
 
+/** Add translations for a feature loaded after the application shell. */
+export function addGermanTranslations(messages: Readonly<Record<string, string>>) {
+  for (const [source, translated] of Object.entries(messages)) dictionary[source] ??= translated;
+}
+
 export function readLanguage(): Language {
   try {
     const stored = localStorage.getItem(LANGUAGE_KEY);

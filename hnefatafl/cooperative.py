@@ -24,12 +24,12 @@ AdvanceHook = Callable[[int, float, float], None]
 CompleteHook = Callable[[int, Any], None]
 
 
-def single_identity(search: Generator[State, Evaluation, Any]) -> Search:
-    """Adapt a single-model search to the scheduler's ``(identity, state)`` protocol."""
+def single_identity(search: Generator[State, Evaluation, Any], *, identity: int = 0) -> Search:
+    """Route one dependent search through a scheduler model identity."""
     try:
         state = next(search)
         while True:
-            evaluation = yield (0, state)
+            evaluation = yield (identity, state)
             state = search.send(evaluation)
     except StopIteration as finished:
         return finished.value
@@ -96,6 +96,8 @@ class CooperativeSearch:
                 continue
             requests = [queue.popleft() for _ in range(min(self.batch_size, len(queue)))]
             values = self._evaluate(identity, [state for _, state in requests])
+            if len(values) != len(requests):
+                raise RuntimeError("Inference returned the wrong number of evaluations")
             for (index, _), value in zip(requests, values):
                 self._advance(index, value)
             if refill is not None:
