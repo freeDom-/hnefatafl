@@ -243,9 +243,14 @@ function persistAndBroadcast(account: string, epoch: number): void {
 
 /**
  * Invalidate one account's persisted grants/contexts and notify other tabs.
- * Resolves after the transactional epoch bump and deletes complete.
+ * Resolves after the transactional epoch bump and deletes complete. Denial
+ * evidence captured by the caller (for example a fail-closed authentication
+ * marker) is cleared only after the epoch advance demonstrably committed.
  */
-export async function invalidateOfflineSession(account: string): Promise<number> {
+export async function invalidateOfflineSession(
+  account: string,
+  options: { denialVersion?: string } = {},
+): Promise<number> {
   if (!account) return 0;
   const inFlight = pendingOrigins.get(account);
   if (inFlight) return inFlight;
@@ -253,7 +258,7 @@ export async function invalidateOfflineSession(account: string): Promise<number>
   // share this promise. A later revocation after this one settles advances the
   // epoch again instead of being coalesced by an arbitrary time window.
   const promise = (async () => {
-    const denialVersion = offlineDenialVersion(account);
+    const denialVersion = options.denialVersion ?? offlineDenialVersion(account);
     let epoch = -1;
     try {
       const persistence = new AnalysisPersistence();
@@ -271,6 +276,43 @@ export async function invalidateOfflineSession(account: string): Promise<number>
     if (pendingOrigins.get(account) === promise) pendingOrigins.delete(account);
   });
   return promise;
+}
+
+/**
+ * Authentication lifecycle invalidation (logout, account switch, session
+ * expiry, startup rejection).
+ *
+ * The fail-closed denial marker is written synchronously *before* the
+ * asynchronous persisted deletion. If IndexedDB is unavailable or the
+ * transaction fails, the marker survives and recovery stays denied even when
+ * the same account authenticates again. A successful epoch advance makes every
+ * surviving grant unusable, so only then is this exact captured marker cleared.
+ */
+export async function invalidateAccountAuthorization(account: string): Promise<number> {
+  if (!account) return 0;
+  const denialVersion = offlineDenialVersion(account);
+  denyOfflineRecovery(account);
+  const committed = offlineDenialVersion(account);
+  return invalidateOfflineSession(account, {
+    denialVersion: denialVersion && committed ? committed : denialVersion || committed,
+  });
+}
+
+/**
+ * Repair a previously failed authentication invalidation after a genuine
+ * interactive authentication success.
+ *
+ * Only retained global evidence triggers a retry: a successful logout leaves no
+ * global marker, while a failed one does. The retry advances the epoch and
+ * deletes surviving grants before clearing exactly the captured markers, so
+ * obsolete grants cannot become eligible again. Scoped analysis denials are not
+ * cleared here; they are cleared by an applicable fresh online grant.
+ */
+export async function reauthorizeOfflineAccount(account: string): Promise<number> {
+  if (!account) return 0;
+  const retained = accountDenialEntries(account).some((entry) => !entry.malformed && entry.global);
+  if (!retained) return 0;
+  return invalidateAccountAuthorization(account);
 }
 
 function acceptInvalidation(message: Partial<Invalidation> | null): void {
@@ -357,10 +399,9 @@ export async function handleAuthenticationFailure(error: unknown): Promise<void>
     const cached = globalThis.localStorage?.getItem('hnefatafl-account-cache');
     // Commit the fail-closed gate before touching IndexedDB. Even if the deletion
     // transaction later fails, recovery refuses this account until genuine login.
-    if (cached) denyOfflineRecovery(cached);
     // Complete the epoch advance and storage deletion before startup can show
     // the login form. Failures remain conservative: nothing is renewed here.
-    if (cached) await invalidateOfflineSession(cached);
+    if (cached) await invalidateAccountAuthorization(cached);
   } catch {
     // Inaccessible storage cannot manufacture authorization; ordinary login
     // remains available and any surviving grant still needs online validation.

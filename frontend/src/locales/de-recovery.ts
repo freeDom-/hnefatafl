@@ -1,6 +1,7 @@
 /** Deferred German copy for the narrowly scoped offline recovery surface. */
 export const recoveryGerman: Record<string, string> = {
   'Offline analysis recovery': 'Offline-Analyse wiederherstellen',
+  'Checking offline authorization…': 'Offline-Autorisierung wird geprüft…',
   'This device restored one previously prepared analysis position. It is not an online session and cannot change the game.':
     'Dieses Gerät hat eine zuvor vorbereitete Analyse-Stellung wiederhergestellt. Es ist keine Online-Sitzung und kann die Partie nicht verändern.',
   'A network connection is available again. Reload to resume online authentication.':

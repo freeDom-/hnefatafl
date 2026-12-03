@@ -42,7 +42,16 @@ export const useAuth = () => useContext(Context);
 
 const invalidateOfflineAccount = (account: string) =>
   import('./browserAnalysis/sessionInvalidation').then(
-    (m) => m.invalidateOfflineSession(account),
+    (m) => m.invalidateAccountAuthorization(account),
+    () => {},
+  );
+
+// A failed authentication invalidation leaves fail-closed evidence behind. A
+// genuine interactive re-authentication retries the persisted invalidation so
+// obsolete grants are provably invalidated before the marker is cleared.
+const repairOfflineInvalidation = (account: string) =>
+  import('./browserAnalysis/sessionInvalidation').then(
+    (m) => m.reauthorizeOfflineAccount(account),
     () => {},
   );
 
@@ -224,6 +233,7 @@ export default function Auth({ children }: { children: ReactNode }) {
       });
       if (expected !== generation.current) return;
       accept(session, revision);
+      void repairOfflineInvalidation(session.account.id);
       form.reset();
       if (location.pathname === '/login') {
         history.replaceState(

@@ -39,10 +39,13 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
-  ownedDirectory,
+  assertControlFile,
+  assertDistinctDirectories,
+  assertProbeTarget,
+  prepareProbeDirectory,
   probePassword,
   rejectUnknownArguments,
-  removeOwnedDirectory,
+  removeProbeDirectory,
 } from './browser_probe_safety.mjs';
 
 const PROBE = 'verify_browser_analysis_receipt';
@@ -67,14 +70,41 @@ const baseUrl = argument('base-url', 'http://127.0.0.1:8823').replace(/\/$/, '')
 const dist = resolve(argument('dist', 'frontend/dist'));
 const password = probePassword();
 const output = argument('output');
-const profile = await ownedDirectory(argument('profile'), PROBE, 'profile');
-const controlDir = await ownedDirectory(argument('control-dir'), PROBE, 'control');
-const releaseFile = resolve(argument('release-file', `${controlDir}/release`));
-const barrierLog = resolve(argument('barrier-log', `${controlDir}/barrier.jsonl`));
-const dataDir = argument('data-dir');
+const controlArgument = argument('control-dir');
+const dataArgument = argument('data-dir');
+if (!controlArgument || !dataArgument) {
+  throw new Error('--control-dir and --data-dir are required for a validated probe target');
+}
+const controlDir = resolve(controlArgument);
+const dataDir = resolve(dataArgument);
 const ruleset = argument('ruleset', 'brandubh');
 if (ruleset !== 'brandubh')
   throw new Error('The receipt lifecycle probe uses the brandubh fixture');
+const target = await assertProbeTarget({ baseUrl, dataDir, controlDir, probe: PROBE });
+const releaseFile = await assertControlFile({
+  controlDir,
+  filePath: resolve(argument('release-file', `${controlDir}/release`)),
+  role: 'release file',
+});
+const barrierLog = await assertControlFile({
+  controlDir,
+  filePath: resolve(argument('barrier-log', `${controlDir}/barrier.jsonl`)),
+  role: 'barrier log',
+  sibling: releaseFile,
+});
+const requestedProfile = argument('profile');
+if (requestedProfile) {
+  const profilePath = resolve(requestedProfile);
+  assertDistinctDirectories(profilePath, 'The probe profile', controlDir, 'the control directory');
+  assertDistinctDirectories(profilePath, 'The probe profile', dataDir, 'the disposable fixture');
+}
+const profileHandle = await prepareProbeDirectory({
+  requested: requestedProfile,
+  probe: PROBE,
+  role: 'profile',
+  label: 'the probe profile',
+});
+const profile = profileHandle.path;
 
 const { chromium } = await import(
   pathToFileURL(resolve('frontend/node_modules/playwright/index.mjs')).href
@@ -90,7 +120,12 @@ const report = {
   schema: 1,
   scenario: 'genuine server receipt lifecycle (EE03)',
   baseUrl,
-  dataDir: dataDir ?? null,
+  dataDir,
+  target: {
+    port: target.port,
+    fixtureDir: target.fixtureDir,
+    launcher: target.launcher,
+  },
   build: JSON.parse(await readFile(resolve(dist, 'arena-build.json'), 'utf8')),
   environment: {
     node: process.version,
@@ -1324,7 +1359,7 @@ try {
   if (!(barrierHeld && barrierSettled))
     failures.push('the server-side execution barrier held and released admitted work');
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
-  await removeOwnedDirectory(profile, PROBE);
+  await removeProbeDirectory(profileHandle, PROBE);
   console.log(
     JSON.stringify(
       {

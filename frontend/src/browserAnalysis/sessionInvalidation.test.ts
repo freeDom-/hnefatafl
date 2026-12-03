@@ -11,7 +11,9 @@ import { ApiError } from '../api';
 import {
   ANALYSIS_INVALIDATION_KEY,
   handleAuthenticationFailure,
+  invalidateAccountAuthorization,
   invalidateOfflineSession,
+  reauthorizeOfflineAccount,
   offlineRecoveryDenied,
   offlineDenialVersion,
   denyOfflineRecovery,
@@ -30,6 +32,61 @@ function event(message: Record<string, unknown>) {
 
 afterEach(() => {
   invalidateAccount.mockClear();
+});
+
+describe('authentication lifecycle fail-closed invalidation', () => {
+  it('commits denial evidence before the persisted deletion and clears it on success', async () => {
+    let finish!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+    const pending = invalidateAccountAuthorization('auth-lifecycle-a');
+    // Proof of the marker is available before the asynchronous deletion settles.
+    expect(offlineRecoveryDenied('auth-lifecycle-a')).toBe(true);
+    finish(7);
+    await expect(pending).resolves.toBe(7);
+    expect(offlineRecoveryDenied('auth-lifecycle-a')).toBe(false);
+  });
+
+  it('keeps the marker when the persisted invalidation fails', async () => {
+    invalidateAccount.mockResolvedValueOnce(-1);
+    await expect(invalidateAccountAuthorization('auth-lifecycle-failed')).resolves.toBe(-1);
+    expect(offlineRecoveryDenied('auth-lifecycle-failed')).toBe(true);
+    clearOfflineDenial('auth-lifecycle-failed');
+  });
+
+  it('repairs a retained global marker only after the retry invalidation succeeds', async () => {
+    invalidateAccount.mockResolvedValueOnce(-1);
+    await invalidateAccountAuthorization('auth-lifecycle-repair');
+    expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(true);
+    invalidateAccount.mockClear();
+    invalidateAccount.mockResolvedValueOnce(9);
+    await expect(reauthorizeOfflineAccount('auth-lifecycle-repair')).resolves.toBe(9);
+    expect(invalidateAccount).toHaveBeenCalledWith('auth-lifecycle-repair');
+    expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(false);
+  });
+
+  it('does not clear scoped analysis denials on interactive reauthorization', async () => {
+    denyOfflineRecovery('auth-lifecycle-scoped', 'grant-scope');
+    invalidateAccount.mockClear();
+    await expect(reauthorizeOfflineAccount('auth-lifecycle-scoped')).resolves.toBe(0);
+    expect(invalidateAccount).not.toHaveBeenCalled();
+    expect(offlineRecoveryDenied('auth-lifecycle-scoped', 'grant-scope')).toBe(true);
+    clearOfflineDenial('auth-lifecycle-scoped');
+  });
+
+  it('keeps a concurrent newer denial when an older authentication snapshot clears', async () => {
+    let finish!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+    const pending = invalidateAccountAuthorization('auth-lifecycle-race');
+    denyOfflineRecovery('auth-lifecycle-race');
+    finish(3);
+    await pending;
+    expect(offlineRecoveryDenied('auth-lifecycle-race')).toBe(true);
+    clearOfflineDenial('auth-lifecycle-race');
+  });
 });
 
 describe('cross-tab invalidation coordination', () => {

@@ -27,6 +27,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Sequence
 
@@ -41,6 +42,12 @@ ALLOWED_MODES = {"browser_preferred"}
 
 class LauncherConfigurationError(RuntimeError):
     """The requested isolated fixture configuration cannot be honoured safely."""
+
+
+def within(parent: Path, child: Path) -> bool:
+    parent = parent.resolve()
+    child = child.resolve()
+    return child == parent or parent in child.parents
 
 
 def _read_json(path: Path) -> dict | None:
@@ -161,14 +168,20 @@ def serve(
 ) -> None:
     fixture = validate_fixture(data_dir)
     settings = enforce_environment(data_dir)
+    if control_dir is None or probe is None:
+        raise LauncherConfigurationError(
+            "A probe launcher requires --control-dir and --probe ownership identity"
+        )
+    resolved_data = data_dir.resolve()
+    resolved_control = control_dir.resolve()
+    if within(resolved_data, resolved_control) or within(resolved_control, resolved_data):
+        raise LauncherConfigurationError("The control directory must not overlap the fixture")
+    control = ensure_control_dir(control_dir, probe)
+    release = None
+    log = None
     if hold_advisor:
-        if control_dir is None or release_file is None or log_path is None:
-            raise LauncherConfigurationError(
-                "--hold-advisor requires --control-dir, --release-file and --log"
-            )
-        if probe is None:
-            raise LauncherConfigurationError("--hold-advisor requires --probe ownership identity")
-        control = ensure_control_dir(control_dir, probe)
+        if release_file is None or log_path is None:
+            raise LauncherConfigurationError("--hold-advisor requires --release-file and --log")
         release = release_file.resolve()
         if release.parent != control:
             raise LauncherConfigurationError(
@@ -177,9 +190,32 @@ def serve(
         log = log_path.resolve()
         if log.parent != control:
             raise LauncherConfigurationError("Barrier log must live in the probe control directory")
-    else:
-        release = None
-        log = None
+        if release == log:
+            raise LauncherConfigurationError("Release file and barrier log must differ")
+        if release.name in {".hnefatafl-browser-probe.json", "launcher.json"} or log.name in {
+            ".hnefatafl-browser-probe.json",
+            "launcher.json",
+        }:
+            raise LauncherConfigurationError("Control file name is reserved for probe metadata")
+    (control / "launcher.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "kind": "hnefatafl-probe-launcher",
+                "probe": probe,
+                "host": host,
+                "port": port,
+                "dataDir": str(resolved_data),
+                "pid": os.getpid(),
+                "nonce": uuid.uuid4().hex,
+                "startedAt": time.time() * 1000,
+                "holdAdvisor": bool(hold_advisor),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     import uvicorn
 
@@ -236,12 +272,12 @@ def cli(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--port", type=int, default=8823)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--control-dir", type=Path)
+    parser.add_argument("--control-dir", required=True, type=Path)
     parser.add_argument("--release-file", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--hold-advisor", action="store_true")
     parser.add_argument("--hold-seconds", type=float, default=900.0)
-    parser.add_argument("--probe", help="Probe ownership identity for the control directory")
+    parser.add_argument("--probe", required=True, help="Probe ownership identity")
     args = parser.parse_args(argv)
     try:
         serve(

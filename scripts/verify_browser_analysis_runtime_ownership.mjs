@@ -34,10 +34,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  ownedDirectory,
+  assertDistinctDirectories,
+  assertProbeTarget,
+  prepareProbeDirectory,
   probePassword,
   rejectUnknownArguments,
-  removeOwnedDirectory,
+  removeProbeDirectory,
 } from './browser_probe_safety.mjs';
 
 const PROBE = 'verify_browser_analysis_runtime_ownership';
@@ -62,14 +64,32 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const baseUrl = argument('base-url', 'http://127.0.0.1:8823').replace(/\/$/, '');
 const dist = resolve(argument('dist', 'frontend/dist'));
 const output = argument('output');
-const dataDir = resolve(argument('data-dir', '/tmp/hnefatafl-runtime-ownership-fixture'));
+const controlArgument = argument('control-dir');
+const dataArgument = argument('data-dir');
+if (!controlArgument || !dataArgument) {
+  throw new Error('--control-dir and --data-dir are required for a validated probe target');
+}
+const dataDir = resolve(dataArgument);
+const controlDir = resolve(controlArgument);
 const assetCache = argument('asset-cache');
 const python = resolve(argument('python', join(root, '.venv/bin/python')));
 const ruleset = argument('ruleset', 'brandubh');
 const password = probePassword();
-const profile = await ownedDirectory(argument('profile'), PROBE, 'profile');
-const controlDir = await ownedDirectory(argument('control-dir'), PROBE, 'control');
 if (ruleset !== 'brandubh') throw new Error('The runtime ownership probe uses brandubh');
+const target = await assertProbeTarget({ baseUrl, dataDir, controlDir, probe: PROBE });
+const requestedProfile = argument('profile');
+if (requestedProfile) {
+  const profilePath = resolve(requestedProfile);
+  assertDistinctDirectories(profilePath, 'The probe profile', controlDir, 'the control directory');
+  assertDistinctDirectories(profilePath, 'The probe profile', dataDir, 'the disposable fixture');
+}
+const profileHandle = await prepareProbeDirectory({
+  requested: requestedProfile,
+  probe: PROBE,
+  role: 'profile',
+  label: 'the probe profile',
+});
+const profile = profileHandle.path;
 const RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 
 const { chromium } = await import(
@@ -88,6 +108,11 @@ const report = {
   scenario: 'runtime ownership, eviction and concurrent pin publication',
   baseUrl,
   dataDir,
+  target: {
+    port: target.port,
+    fixtureDir: target.fixtureDir,
+    launcher: target.launcher,
+  },
   build: JSON.parse(await readFile(resolve(dist, 'arena-build.json'), 'utf8')),
   environment: {
     node: process.version,
@@ -1390,8 +1415,7 @@ try {
     /* Already closed. */
   }
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
-  await removeOwnedDirectory(profile, PROBE);
-  await removeOwnedDirectory(controlDir, PROBE);
+  await removeProbeDirectory(profileHandle, PROBE);
   console.log(
     JSON.stringify(
       {

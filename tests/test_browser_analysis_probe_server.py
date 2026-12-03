@@ -97,18 +97,57 @@ def test_control_directory_is_owned_not_adopted(tmp_path):
         ensure_control_dir(other, probe)
 
 
-def test_hold_requires_control_and_probe_identity(tmp_path):
+def test_serve_requires_control_and_probe_identity(tmp_path):
     from scripts.browser_analysis_probe_server import serve
 
     data = fixture_directory(tmp_path / "fixture")
-    with pytest.raises(LauncherConfigurationError, match="--hold-advisor requires"):
+    with pytest.raises(LauncherConfigurationError, match="requires --control-dir and --probe"):
+        serve(data_dir=data, port=0)
+    with pytest.raises(LauncherConfigurationError, match="requires --control-dir and --probe"):
         serve(data_dir=data, port=0, hold_advisor=True)
-    with pytest.raises(LauncherConfigurationError, match="--hold-advisor requires --probe"):
+
+
+def test_control_directory_cannot_overlap_the_fixture(tmp_path):
+    from scripts.browser_analysis_probe_server import serve
+
+    data = fixture_directory(tmp_path / "fixture")
+    with pytest.raises(LauncherConfigurationError, match="must not overlap"):
+        serve(data_dir=data, port=0, control_dir=data / "control", probe="probe-a")
+
+
+def test_hold_requires_release_and_log(tmp_path):
+    from scripts.browser_analysis_probe_server import serve
+
+    data = fixture_directory(tmp_path / "fixture")
+    control = tmp_path / "control"
+    with pytest.raises(LauncherConfigurationError, match="--release-file and --log"):
+        serve(data_dir=data, port=0, control_dir=control, probe="probe-b", hold_advisor=True)
+
+
+def test_control_files_must_be_contained_and_distinct(tmp_path):
+    from scripts.browser_analysis_probe_server import serve
+
+    data = fixture_directory(tmp_path / "fixture")
+    control = tmp_path / "control"
+    outside = tmp_path / "outside" / "release"
+    with pytest.raises(LauncherConfigurationError, match="must live in the probe control"):
         serve(
             data_dir=data,
             port=0,
+            control_dir=control,
+            probe="probe-c",
             hold_advisor=True,
-            control_dir=tmp_path / "control",
-            release_file=tmp_path / "control" / "release",
-            log_path=tmp_path / "control" / "barrier.jsonl",
+            release_file=outside,
+            log_path=control / "barrier.jsonl",
+        )
+    control.mkdir(exist_ok=True)
+    with pytest.raises(LauncherConfigurationError, match="must differ"):
+        serve(
+            data_dir=data,
+            port=0,
+            control_dir=control,
+            probe="probe-c",
+            hold_advisor=True,
+            release_file=control / "same",
+            log_path=control / "same",
         )

@@ -35,6 +35,7 @@ import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirem
 import {
   clearOfflineDenial,
   denyOfflineRecovery,
+  invalidateAccountAuthorization,
   invalidateOfflineSession,
   offlineDenialVersion,
   offlineRecoveryDenied,
@@ -392,10 +393,10 @@ export function setAnalysisAccount(next: string | null): Promise<void> {
   account = next;
   clearAccountState();
   if (previousAccount && previousAccount !== next) {
-    // Leaving an account invalidates its persisted authorization before any
-    // delayed write from the old session can commit. The next session for the
-    // same account must obtain a fresh online grant.
-    void persistence.invalidateAccount(previousAccount).catch(() => undefined);
+    // Leaving an account commits fail-closed denial evidence before the
+    // asynchronous persisted invalidation, so a failed deletion cannot leave
+    // obsolete grants eligible for the next session of the same account.
+    void invalidateAccountAuthorization(previousAccount).catch(() => undefined);
   }
   binding = (async () => {
     await retirement;
@@ -435,7 +436,7 @@ export function disposeLocalAnalysis(): Promise<void> {
   runtimePromise = null;
   runtimeGeneration = -1;
   if (previousAccount) {
-    void persistence.invalidateAccount(previousAccount).catch(() => undefined);
+    void invalidateAccountAuthorization(previousAccount).catch(() => undefined);
   }
   const disposal = chainRetirement(async () => {
     if (!previous) return;

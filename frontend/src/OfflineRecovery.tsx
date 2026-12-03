@@ -80,69 +80,150 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   const [terminated, setTerminated] = useState<'expired' | 'revoked' | null>(() =>
     Date.now() >= session.expiresAt * 1000 ? 'expired' : null,
   );
-  const controller = useRef<AbortController | null>(null);
-  const generation = useRef(0);
+  // Protected content is only presented after the persisted authorization has
+  // been revalidated. This also covers a restored back-forward cache snapshot
+  // that would otherwise paint stale protected content before revalidation.
+  const [authorized, setAuthorized] = useState(false);
+  const operation = useRef<{
+    id: number;
+    controller: AbortController;
+    cursor: number;
+    session: RecoverySession;
+  } | null>(null);
+  const operationSequence = useRef(0);
+  const validation = useRef(0);
+  const latestWall = useRef(Date.now());
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
+  const terminatedRef = useRef(terminated);
+  terminatedRef.current = terminated;
   const game = useMemo(() => syntheticGame(session, cursor), [session, cursor]);
   const settings = useMemo(() => syntheticSettings(session), [session]);
-  const ensureCurrent = useCallback(async () => {
-    try {
-      const module = await import('./browserAnalysis/recovery');
-      const current = await module.recoveryAuthorizationCurrent(session);
-      if (current) return true;
-    } catch {
-      // Inaccessible authorization evidence is conservative.
-    }
-    setTerminated('revoked');
+
+  /** Conservative wall time: a backward clock jump cannot extend the expiry. */
+  const wallNow = useCallback(() => {
+    const now = Date.now();
+    if (now > latestWall.current) latestWall.current = now;
+    return latestWall.current;
+  }, []);
+
+  const end = useCallback((reason: 'expired' | 'revoked') => {
+    terminatedRef.current = reason;
+    setTerminated(reason);
     setReport(null);
-    setPending(false);
     setStage(undefined);
-    controller.current?.abort();
-    generation.current += 1;
-    return false;
-  }, [session]);
+    setError(null);
+    setErrorCategory(null);
+    setAuthorized(false);
+    operation.current?.controller.abort();
+    validation.current += 1;
+  }, []);
+
+  /**
+   * Revalidate the persisted grant, signed expiry and authorization epoch.
+   * Only the newest validation may publish its outcome; a delayed success can
+   * never resurrect revoked, expired or superseded content.
+   */
+  const authorize = useCallback(
+    async ({ hide = false }: { hide?: boolean } = {}) => {
+      if (terminatedRef.current) return false;
+      const request = ++validation.current;
+      const ownedSession = session;
+      if (hide) {
+        setAuthorized(false);
+      }
+      const wall = wallNow();
+      if (wall >= ownedSession.expiresAt * 1000) {
+        end('expired');
+        return false;
+      }
+      try {
+        const module = await import('./browserAnalysis/recovery');
+        const current = await module.recoveryAuthorizationCurrent(ownedSession, wall);
+        if (
+          request !== validation.current ||
+          terminatedRef.current ||
+          sessionRef.current !== ownedSession
+        ) {
+          return false;
+        }
+        if (!current) {
+          end('revoked');
+          return false;
+        }
+        setAuthorized(true);
+        return true;
+      } catch {
+        if (request === validation.current && !terminatedRef.current) end('revoked');
+        return false;
+      }
+    },
+    [end, session, wallNow],
+  );
 
   useEffect(() => {
     const online = () => setReconnected(true);
     window.addEventListener('online', online);
     return () => {
       window.removeEventListener('online', online);
-      controller.current?.abort();
     };
   }, []);
 
   useEffect(() => {
-    // Authorization is rechecked while the surface is visible. Expiry hides the
-    // replay and results; a cross-tab invalidation closes the surface instead of
-    // leaving stale protected content on screen.
-    const remaining = session.expiresAt * 1000 - Date.now();
+    // A new or replaced recovery session starts from a hidden, unvalidated
+    // state so no result prepared for the previous session can remain visible.
+    terminatedRef.current = Date.now() >= session.expiresAt * 1000 ? 'expired' : null;
+    setTerminated(terminatedRef.current);
+    setAuthorized(false);
+    setReport(null);
+    setStage(undefined);
+    setError(null);
+    setErrorCategory(null);
+    setPending(false);
+    setCursor(session.preparedCursor);
+    operation.current?.controller.abort();
+    operation.current = null;
+    void authorize({ hide: true });
+    return () => {
+      validation.current += 1;
+      operation.current?.controller.abort();
+    };
+  }, [authorize, session]);
+
+  useEffect(() => {
+    // Authorization is rechecked on foreground restoration. Content is hidden
+    // while hidden and on back-forward restore, then presented only after the
+    // asynchronous check succeeds. Expiry hides the replay and results; a
+    // cross-tab invalidation closes the surface instead of leaving stale
+    // protected content on screen.
+    const remaining = session.expiresAt * 1000 - latestWall.current;
     const timer =
       remaining > 0
-        ? setTimeout(
-            () => {
-              setTerminated('expired');
-              setReport(null);
-              controller.current?.abort();
-            },
-            Math.min(remaining, 2 ** 31 - 1),
-          )
+        ? setTimeout(() => end('expired'), Math.min(remaining, 2 ** 31 - 1))
         : undefined;
+    if (remaining <= 0) end('expired');
     let alive = true;
     let unsubscribe: () => void = () => undefined;
     void import('./browserAnalysis/sessionInvalidation').then((module) => {
       if (!alive) return;
       unsubscribe = module.onOfflineInvalidation((accountId) => {
         if (accountId !== session.accountId) return;
-        setTerminated('revoked');
-        setReport(null);
-        controller.current?.abort();
+        end('revoked');
       });
     });
-    // An invalidation can land between grant verification and subscription.
-    void ensureCurrent();
-    const revalidate = () => {
-      if (document.visibilityState === 'visible') void ensureCurrent();
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') setAuthorized(false);
     };
-    const restored = () => void ensureCurrent();
+    const revalidate = () => {
+      if (document.visibilityState === 'visible') void authorize();
+    };
+    const restored = () => {
+      setAuthorized(false);
+      void authorize({ hide: true });
+    };
+    document.addEventListener('visibilitychange', hidden);
     document.addEventListener('visibilitychange', revalidate);
     window.addEventListener('focus', revalidate);
     window.addEventListener('pageshow', restored);
@@ -150,30 +231,43 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
       alive = false;
       if (timer !== undefined) clearTimeout(timer);
       unsubscribe();
+      document.removeEventListener('visibilitychange', hidden);
       document.removeEventListener('visibilitychange', revalidate);
       window.removeEventListener('focus', revalidate);
       window.removeEventListener('pageshow', restored);
     };
-  }, [ensureCurrent, session]);
+  }, [authorize, end, session]);
 
   const run = useCallback(
     async (target: number) => {
-      if (terminated) return;
-      controller.current?.abort();
-      const operation = new AbortController();
-      controller.current = operation;
-      const sequence = ++generation.current;
+      if (terminatedRef.current || !authorized) return;
+      operation.current?.controller.abort();
+      const currentOperation = {
+        id: ++operationSequence.current,
+        controller: new AbortController(),
+        cursor: target,
+        session,
+      };
+      operation.current = currentOperation;
+      const owned = () => operation.current === currentOperation;
+      const publishable = () =>
+        owned() &&
+        !currentOperation.controller.signal.aborted &&
+        sessionRef.current === currentOperation.session &&
+        cursorRef.current === currentOperation.cursor &&
+        !terminatedRef.current;
       setPending(true);
       setError(null);
       setErrorCategory(null);
       setStage('preparing');
       setReport(null);
       try {
-        if (!(await ensureCurrent())) return;
+        if (!(await authorize())) return;
+        if (!publishable()) return;
         const integration = await loadAnalysisIntegration();
         await integration.setAnalysisAccount(session.accountId);
         integration.setAnalysisPolicy(session.policy, session.accountId);
-        if (operation.signal.aborted) return;
+        if (!publishable()) return;
         const outcome = await integration.runLocalAnalysis({
           accountId: session.accountId,
           game: syntheticGame(session, target),
@@ -181,19 +275,20 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
           cursor: target,
           settings,
           policy: session.policy,
-          signal: operation.signal,
+          signal: currentOperation.controller.signal,
           offline: true,
           onStage: (next) => {
-            if (generation.current === sequence) setStage(next);
+            if (publishable()) setStage(next);
           },
         });
-        if (generation.current !== sequence) return;
-        // Do not publish a result after expiry or a missed invalidation.
-        if (!(await ensureCurrent())) return;
-        if (generation.current !== sequence) return;
+        // The authorization check is asynchronous: cancellation, navigation, a
+        // replaced session or a revocation can happen while it is pending.
+        if (!(await authorize())) return;
+        if (!publishable()) return;
         setReport(outcome.report);
       } catch (failure) {
-        if (generation.current !== sequence) return;
+        if (!owned()) return;
+        if (currentOperation.controller.signal.aborted) return;
         const category = (failure as { category?: string })?.category;
         if (category === 'cancelled') {
           setError(null);
@@ -206,19 +301,21 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
           setError(message);
         }
       } finally {
-        if (generation.current === sequence) {
+        if (owned()) {
+          operation.current = null;
           setPending(false);
           setStage(undefined);
         }
       }
     },
-    [session, settings, terminated],
+    [authorize, authorized, session, settings],
   );
 
   const cancel = () => {
-    // Keep the operation's generation and pending gate until its own cleanup
-    // settles. An immediate second click must not overlap the cancelled run.
-    controller.current?.abort();
+    // Abort the operation but keep it active (and its pending gate) until its
+    // own cleanup settles. Cancellation can never publish a delayed result and
+    // a second search cannot overlap the settling operation.
+    operation.current?.controller.abort();
   };
 
   const move = (delta: number) => {
@@ -228,11 +325,21 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
     );
     if (next === cursor) return;
     cancel();
+    cursorRef.current = next;
     setCursor(next);
     setReport(null);
     setError(null);
     setErrorCategory(null);
   };
+
+  if (!authorized && !terminated) {
+    return (
+      <main className="auth-screen analysis-recovery" role="status">
+        <h1>{t('Offline analysis recovery')}</h1>
+        <p>{t('Checking offline authorization…')}</p>
+      </main>
+    );
+  }
 
   return (
     <main className="auth-screen analysis-recovery" role="main">
@@ -258,7 +365,7 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
           </button>
         </p>
       )}
-      {!terminated && (
+      {!terminated && authorized && (
         <>
           <p>
             {t('Position {cursor} of {total}', {

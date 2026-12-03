@@ -25,7 +25,7 @@ import {
   setAnalysisPolicy,
   type LocalAnalysisInput,
 } from './integration';
-import { offlineRecoveryDenied } from './sessionInvalidation';
+import { clearOfflineDenial, offlineRecoveryDenied } from './sessionInvalidation';
 import { __resetRetirements, addRetirement, retirementKey } from '../analysisRetirements';
 import { AnalysisPersistence } from './persistence';
 
@@ -1906,5 +1906,31 @@ describe('transparent local analysis integration', () => {
     const failure = await pending.catch((error) => error);
     expect(failure.category).toBe('cancelled');
     expect(__testing.leaseStats().model).toHaveLength(0);
+  });
+});
+
+describe('browser analysis integration — account transition fail-closed evidence', () => {
+  it('commits fail-closed evidence for the previous account on replacement', async () => {
+    await setAnalysisAccount('transition-account-a');
+    await setAnalysisAccount('transition-account-b');
+    expect(offlineRecoveryDenied('transition-account-a')).toBe(true);
+    expect(offlineRecoveryDenied('transition-account-b')).toBe(false);
+    clearOfflineDenial('transition-account-a');
+    await setAnalysisAccount(null);
+  });
+
+  it('commits fail-closed evidence when the runtime is disposed through logout', async () => {
+    await setAnalysisAccount('transition-account-dispose');
+    await disposeLocalAnalysis();
+    expect(offlineRecoveryDenied('transition-account-dispose')).toBe(true);
+    clearOfflineDenial('transition-account-dispose');
+  });
+
+  it('does not recreate denial evidence for a committed remote invalidation', async () => {
+    await setAnalysisAccount('transition-account-remote');
+    invalidateAnalysisAuthorization('transition-account-remote', 'remote', 9);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offlineRecoveryDenied('transition-account-remote')).toBe(false);
+    await setAnalysisAccount(null);
   });
 });
