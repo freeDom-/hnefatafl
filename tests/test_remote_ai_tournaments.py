@@ -5,6 +5,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,6 +17,7 @@ from hnefatafl.remote_worker import (
     WorkerAPIError,
     _read_json,
     _write_private,
+    run_worker,
 )
 from hnefatafl.server import create_app
 from test_remote_api import claim, queue, worker
@@ -115,6 +117,23 @@ def append_spool(directory, games):
         for game in games:
             stream.write(json.dumps(game).encode() + b"\n")
         return stream.tell()
+
+
+def stopped_spool(directory, result, games, status):
+    offset = append_spool(directory, games)
+    _write_private(
+        directory / "progress.json",
+        {"spool_offset": offset, "execution": result["execution"], "elapsed_seconds": 9},
+    )
+    _write_private(directory / "result.json", {"status": status})
+    return offset
+
+
+@pytest.fixture
+def exhaust_normal_retry(monkeypatch):
+    # Treat a failed first request as exhaustion of the ordinary retry window.
+    # The additional recovery loop and lease-renewal thread run normally.
+    monkeypatch.setattr(TournamentRunner, "_exchange", lambda self, operation: operation())
 
 
 def test_slot_exclusivity_idempotent_out_of_order_publication_and_replay(client):
@@ -611,6 +630,312 @@ def test_legacy_finishing_phase_recovers_without_reopening_a_completed_lease(
     assert recovered.run()["status"] == "completed"
     saved = client.get(f"/api/tournaments/{lease.job['id']}").json()
     assert [game["game_index"] for game in saved["result"]["games"]] == list(range(4))
+
+
+@pytest.mark.parametrize("requested", ["completed", "cancelled", "failed"])
+@pytest.mark.parametrize("accepted", [False, True])
+def test_exhausted_finish_retries_preserve_requested_status_across_restart(
+    client, tmp_path, monkeypatch, exhaust_normal_retry, requested, accepted
+):
+    enrolled, headers = capable(client)
+    assert client.post("/api/tournaments", json=request(enrolled["id"])).status_code == 201
+    lease = Lease(claim(client, headers), 0.05, 120)
+    result = tournament(lease.job["config"])
+    games = spool_entries(result)
+    if requested != "completed":
+        games = games[:1]
+    offset = stopped_spool(tmp_path, result, games, requested)
+    sent = []
+
+    class Transport(LocalTransport):
+        def request(self, route, payload):
+            if route.endswith("/finish"):
+                manifest = _read_json(tmp_path / "lease.json")
+                assert manifest["phase"] == "finishing"
+                assert manifest["status"] == payload["status"]
+                sent.append(payload)
+                if len(sent) == 1:
+                    if accepted:
+                        super().request(route, payload)
+                    raise WorkerAPIError(
+                        f"Lost finish acknowledgement {tmp_path} {payload['lease_token']}"
+                    )
+            return super().request(route, payload)
+
+    monkeypatch.setattr(
+        "hnefatafl.remote_worker.TOURNAMENT_PUBLICATION_RECOVERY_SECONDS", 0, raising=False
+    )
+    transport = Transport(client, headers)
+    first = TournamentRunner(transport, lease, tmp_path, threading.Event(), recover=True)
+    first._save(phase="reporting")
+    failure = first.run()
+    assert failure["status"] == "failed"
+    saved = _read_json(tmp_path / "lease.json")
+    assert saved["phase"] == "finishing"
+    assert saved["status"] == requested
+    assert saved["tournament_offset"] == offset
+    assert "Lost finish acknowledgement" in saved["publication_error"]
+    assert str(tmp_path) not in failure["error"]
+    assert lease.job["lease_token"] not in failure["error"]
+    before = client.get(f"/api/tournaments/{lease.job['id']}").json()
+    assert before["status"] == (requested if accepted else "running")
+
+    recovered = TournamentRunner(transport, lease, tmp_path, threading.Event(), recover=True)
+    assert recovered.run()["status"] == requested
+    assert sent[0] == sent[1]
+    after = client.get(f"/api/tournaments/{lease.job['id']}").json()
+    assert after["result"]["games"] == before["result"]["games"]
+    assert after["status"] == requested
+    assert _read_json(tmp_path / "lease.json")["phase"] == "finished"
+
+
+def test_lost_finish_ack_retries_the_original_request_through_cancellation_race(client, tmp_path):
+    enrolled, headers = capable(client)
+    assert client.post("/api/tournaments", json=request(enrolled["id"])).status_code == 201
+    lease = Lease(claim(client, headers), 0.05, 120)
+    result = tournament(lease.job["config"])
+    stopped_spool(tmp_path, result, spool_entries(result), "completed")
+    sent = []
+
+    class Transport(LocalTransport):
+        def request(self, route, payload):
+            if route.endswith("/finish"):
+                sent.append(payload)
+                if len(sent) == 1:
+                    assert (
+                        client.post(f"/api/tournaments/{lease.job['id']}/cancel").status_code == 200
+                    )
+                    reply = super().request(route, payload)
+                    assert reply["status"] == "cancelled"
+                    raise WorkerAPIError("Lost finish acknowledgement")
+            return super().request(route, payload)
+
+    runner = TournamentRunner(
+        Transport(client, headers), lease, tmp_path, threading.Event(), recover=True
+    )
+    runner._save(phase="reporting")
+    assert runner.run()["status"] == "cancelled"
+    assert len(sent) == 2 and sent[0] == sent[1]
+    assert sent[0]["status"] == "completed"
+    saved = _read_json(tmp_path / "lease.json")
+    assert saved["phase"] == "finished" and saved["status"] == "cancelled"
+    assert (
+        client.get(f"/api/tournaments/{lease.job['id']}").json()["progress"]["completed_games"] == 4
+    )
+
+
+@pytest.mark.parametrize("reason", ["expired", "revoked"])
+def test_finish_recovery_stops_when_its_lease_is_lost(client, tmp_path, reason):
+    enrolled, headers = capable(client)
+    created = client.post("/api/tournaments", json=request(enrolled["id"])).json()
+    lease = Lease(claim(client, headers), 0.05, 120)
+    result = tournament(lease.job["config"])
+    assert (
+        report(
+            client,
+            headers,
+            lease.job,
+            0,
+            games=spool_entries(result),
+            execution=result["execution"],
+        ).status_code
+        == 200
+    )
+    identifier = created["id"]
+    before = client.get(f"/api/tournaments/{identifier}").json()["result"]["games"]
+    runner = TournamentRunner(
+        LocalTransport(client, headers), lease, tmp_path, threading.Event(), recover=True
+    )
+    runner._save(phase="finishing", status="completed", tournament_final_reported=True)
+    if reason == "revoked":
+        assert client.delete(f"/api/training/workers/{enrolled['id']}").status_code == 200
+    else:
+        store = client.app.state.store
+        record = store.get_tournament(identifier)
+        store.update_tournament(identifier, {"remote": {**record["remote"], "expires": 0}})
+
+    outcome = runner.run()
+    assert outcome["status"] == "failed" and not outcome["publication_pending"]
+    saved = _read_json(tmp_path / "lease.json")
+    assert saved["phase"] == "abandoned" and saved["status"] == "completed"
+    detail = client.get(f"/api/tournaments/{identifier}").json()
+    assert detail["status"] == "failed"
+    assert detail["result"]["games"] == before
+
+
+@pytest.mark.parametrize("action", ["restore", "cancel", "shutdown"])
+def test_worker_recovers_a_final_report_outage_without_restarting_executor(
+    client, tmp_path, monkeypatch, exhaust_normal_retry, action
+):
+    enrolled, headers = capable(client)
+    response = client.post("/api/tournaments", json=request(enrolled["id"], games=12))
+    assert response.status_code == 201, response.text
+    identifier = response.json()["id"]
+    stop = threading.Event()
+    available = threading.Event()
+    recovering = threading.Event()
+    renewed = threading.Event()
+    launches = []
+    reports = []
+    claims = []
+
+    class Transport(LocalTransport):
+        def request(self, route, payload):
+            if route.endswith("/claim"):
+                claims.append(payload)
+            if route.endswith("/report") and payload["games"]:
+                reports.append(payload)
+                if len(reports) > 1:
+                    recovering.set()
+                if not available.is_set():
+                    raise WorkerAPIError("Publication temporarily unavailable", 503)
+            reply = super().request(route, payload)
+            if route.endswith("/claim"):
+                reply["heartbeat_interval"] = 0.05
+            if route.endswith("/renew") and recovering.is_set() and not reply["terminal"]:
+                renewed.set()
+            return reply
+
+    transport = Transport(client, headers)
+    monkeypatch.setattr("hnefatafl.remote_worker.WorkerAPI", lambda *_: transport)
+
+    def launch(runner, _checkpoints):
+        launches.append(runner.job_id)
+        result = tournament(runner.job["config"])
+        stopped_spool(runner.directory, result, spool_entries(result)[::-1], "completed")
+        runner.process = SimpleNamespace(poll=lambda: 0, wait=lambda **_: 0)
+        return True
+
+    monkeypatch.setattr(TournamentRunner, "_start_tournament", launch)
+
+    def supervisor(stopping):
+        return run_worker(
+            "http://testserver",
+            transport.token,
+            tmp_path,
+            concurrency=2,
+            once=True,
+            should_stop=stopping,
+            emit=lambda event: None,
+        )["jobs"][0]
+
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(supervisor, stop)
+        try:
+            assert recovering.wait(5)
+            assert renewed.wait(5)
+            assert not future.done()
+            assert len(claims) == 1
+            assert client.get(f"/api/tournaments/{identifier}").json()["status"] == "running"
+            if action == "cancel":
+                assert client.post(f"/api/tournaments/{identifier}/cancel").status_code == 200
+            if action == "shutdown":
+                stop.set()
+            else:
+                available.set()
+            outcome = future.result(timeout=10)
+        finally:
+            available.set()
+            stop.set()
+
+    manifest_path = tmp_path / "jobs" / identifier / "lease.json"
+    expected = "cancelled" if action == "cancel" else "completed"
+    if action == "shutdown":
+        assert outcome["status"] == "failed" and outcome["publication_pending"]
+        saved = _read_json(manifest_path)
+        assert saved["phase"] == "reporting"
+        assert saved["pending_tournament_report"]["payload"] == reports[0]
+        assert saved["tournament_offset"] == 0
+        assert supervisor(threading.Event())["status"] == "completed"
+    else:
+        assert outcome["status"] == expected
+        assert len(claims) == 2  # The worker may claim again after the finish is acknowledged.
+    assert launches == [identifier]
+    assert all(payload == reports[0] for payload in reports if payload["sequence"] == 1)
+    detail = client.get(f"/api/tournaments/{identifier}").json()
+    assert detail["status"] == expected
+    assert detail["performance"]["elapsed_seconds"] == 9
+    assert [game["game_index"] for game in detail["result"]["games"]] == list(range(12))
+    assert _read_json(manifest_path)["pending_tournament_report"] is None
+
+
+@pytest.mark.parametrize("failure", ["deadline", "revoked", "invalid"])
+def test_final_report_recovery_stops_and_keeps_acknowledged_games(
+    client, tmp_path, monkeypatch, exhaust_normal_retry, failure
+):
+    enrolled, headers = capable(client)
+    created = client.post("/api/tournaments", json=request(enrolled["id"])).json()
+    identifier = created["id"]
+    lease = Lease(claim(client, headers), 0.05, 120)
+    result = tournament(lease.job["config"])
+    games = spool_entries(result)
+    offset = stopped_spool(tmp_path, result, games[:1], "completed")
+    stop = threading.Event()
+    recovering = threading.Event()
+    attempts = []
+    sent_finishes = []
+
+    class Transport(LocalTransport):
+        def request(self, route, payload):
+            if route.endswith("/report") and payload["sequence"] > 0:
+                attempts.append(payload)
+                if len(attempts) > 1:
+                    recovering.set()
+                if failure != "invalid":
+                    raise WorkerAPIError("Publication temporarily unavailable", 503)
+            if route.endswith("/finish"):
+                manifest = _read_json(tmp_path / "lease.json")
+                assert manifest["phase"] == "finishing"
+                assert manifest["status"] == "failed"
+                sent_finishes.append(payload)
+            return super().request(route, payload)
+
+    transport = Transport(client, headers)
+    first = TournamentRunner(transport, lease, tmp_path, stop)
+    assert first._publish_tournament() == (False, 1)
+    before = client.get(f"/api/tournaments/{identifier}").json()["result"]["games"]
+    if failure == "invalid":
+        games[1]["diagnostics"]["attackers"]["decisions"] = 99999
+    stopped_spool(tmp_path, result, games[1:], "completed")
+    if failure == "deadline":
+        monkeypatch.setattr("hnefatafl.remote_worker.TOURNAMENT_PUBLICATION_RECOVERY_SECONDS", 0.05)
+
+    runner = TournamentRunner(transport, lease, tmp_path, stop, recover=True)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(runner.run)
+        try:
+            if failure == "revoked":
+                assert recovering.wait(5)
+                assert client.delete(f"/api/training/workers/{enrolled['id']}").status_code == 200
+            outcome = future.result(timeout=5)
+        finally:
+            stop.set()
+
+    assert outcome["status"] == "failed"
+    saved = _read_json(tmp_path / "lease.json")
+    assert saved["tournament_offset"] == offset
+    assert all(payload == attempts[0] for payload in attempts)
+    if failure == "deadline":
+        assert outcome["publication_pending"]
+        assert saved["phase"] == "reporting" and runner.report_stop.is_set()
+        assert not sent_finishes
+        assert 1 <= len(attempts) <= 2
+        waiting = queue(client, worker_id=enrolled["id"])
+        assert claim(client, headers, "while-tournament-leased") is None
+        # Renewal has stopped. Once the remaining lease expires, the worker can claim again.
+        store = client.app.state.store
+        record = store.get_tournament(identifier)
+        store.update_tournament(identifier, {"remote": {**record["remote"], "expires": 0}})
+        assert claim(client, headers, "after-tournament-expiry")["id"] == waiting["id"]
+    elif failure == "revoked":
+        assert saved["phase"] == "abandoned" and not outcome["publication_pending"]
+        assert not sent_finishes
+    else:
+        assert saved["phase"] == "finished"
+        assert len(attempts) == len(sent_finishes) == 1
+    detail = client.get(f"/api/tournaments/{identifier}").json()
+    assert detail["status"] == "failed"
+    assert detail["result"]["games"] == before
 
 
 @pytest.mark.parametrize("stop", [None, "cancel", "revoke"])

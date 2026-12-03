@@ -40,6 +40,7 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 # visible benefit. A report that carries nothing new stays bounded: it forwards
 # the child's liveness and freshness instead of its retained history.
 PROGRESS_REPORT_SECONDS = 2.0
+TOURNAMENT_PUBLICATION_RECOVERY_SECONDS = 60.0
 _IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 _TOKEN = re.compile(r"[A-Za-z0-9._~-]{16,512}\Z")
 _BEST = re.compile(r"iteration-([0-9]{1,6})\.pt\Z")
@@ -542,6 +543,7 @@ class JobRunner:
         *,
         timeout: float | None = None,
         should_stop: Callable[[], bool] | None = None,
+        wake_on: threading.Event | None = None,
     ) -> Any:
         delay = 0.5
         deadline = time.monotonic() + timeout if timeout is not None else None
@@ -553,13 +555,17 @@ class JobRunner:
             except WorkerAPIError as error:
                 if not error.retryable:
                     raise
-                if deadline is not None and time.monotonic() >= deadline:
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
                     raise
-                if time.monotonic() - self.last_ack >= self.lease_seconds:
+                if now - self.last_ack >= self.lease_seconds:
                     raise WorkerAPIError("The training lease could not be renewed") from None
-                if self.report_stop.wait(delay):
+                pause = delay if deadline is None else min(delay, deadline - now)
+                if wake_on is not None:
+                    wake_on.wait(pause)
+                elif self.report_stop.wait(pause):
                     # Completion retries remain valid after heartbeat reporting stops.
-                    time.sleep(delay)
+                    time.sleep(pause)
                 delay = min(delay * 2, 5)
         raise WorkerAPIError(self.error or "The training lease was lost", 409)
 
@@ -824,6 +830,8 @@ class JobRunner:
 class TournamentRunner(JobRunner):
     """Supervise the tournament child within one exclusive worker lease."""
 
+    _publication_deadline: float | None = None
+
     def _publish_tournament(self, snapshot: tuple[dict, int] | None = None) -> tuple[bool, int]:
         from .remote_tournaments import REPORT_GAMES, TournamentReport
 
@@ -906,13 +914,13 @@ class TournamentRunner(JobRunner):
 
     def _drain_tournament(self) -> None:
         if self.manifest.get("pending_tournament_report") is not None:
-            self._exchange(self._publish_tournament)
+            self._exchange_final(self._publish_tournament)
         snapshot = self._tournament_snapshot(stopped=True)
         # Send the final metadata even if a pending report acknowledged every
         # game. Every fresh report advances toward the fixed byte boundary or
         # acknowledges that we have reached it.
         while True:
-            self._exchange(lambda: self._publish_tournament(snapshot))
+            self._exchange_final(lambda: self._publish_tournament(snapshot))
             if self.manifest["tournament_offset"] == snapshot[1]:
                 return
 
@@ -924,7 +932,7 @@ class TournamentRunner(JobRunner):
                 reply = self._renew_request()
             except WorkerAPIError as error:
                 if not error.retryable or time.monotonic() - self.last_ack >= self.lease_seconds:
-                    self.error = self.api.redact(str(error), self.token)
+                    self.error = self._tournament_diagnostic(error)
                     self.lost.set()
                     self.cancel.set()
                     return
@@ -949,6 +957,73 @@ class TournamentRunner(JobRunner):
             timeout=self.lease_seconds,
             should_stop=self._transfer_stopped if cancellable else None,
         )
+
+    def _exchange_final(self, operation: Callable[[], Any]) -> Any:
+        deadline = self._publication_deadline
+        if deadline is None:
+            try:
+                return self._exchange(operation)
+            except WorkerAPIError as error:
+                if not error.retryable or self.stop.is_set() or self.lost.is_set():
+                    raise
+                # The runner keeps its slot and lease renewal during one extra
+                # window shared by every remaining report and finish request.
+                deadline = time.monotonic() + min(
+                    self.lease_seconds, TOURNAMENT_PUBLICATION_RECOVERY_SECONDS
+                )
+                self._publication_deadline = deadline
+                self._save(publication_error=self._tournament_diagnostic(error))
+
+        def attempt():
+            if self.stop.is_set():
+                raise InterruptedError("Worker stopped during final tournament publication")
+            if time.monotonic() >= deadline:
+                raise InterruptedError("The final tournament publication recovery deadline expired")
+            return operation()
+
+        return self._retry(attempt, timeout=deadline - time.monotonic(), wake_on=self.stop)
+
+    def _tournament_diagnostic(self, error: Exception) -> str:
+        message = str(error).replace(str(self.directory), "[worker directory]")
+        if isinstance(error, InterruptedError) and (
+            earlier := self.manifest.get("publication_error")
+        ):
+            message = f"{message}. Last publication error: {earlier}"
+        return self.api.redact(message, self.token)
+
+    def _publication_failed(self, error: Exception) -> dict:
+        message = self._tournament_diagnostic(error)
+        retryable = not isinstance(error, WorkerAPIError) or error.retryable
+        phase = self.manifest.get("phase")
+        if not retryable:
+            phase = "abandoned"
+        elif phase != "finishing":
+            phase = "reporting"
+        # A finishing manifest already holds the outcome sent over the wire.
+        # Keep it even when the lease is lost or the server rejects the request.
+        self._save(phase=phase, publication_error=message)
+        return {
+            "id": self.job_id,
+            "status": "failed",
+            "error": message,
+            "publication_pending": retryable,
+        }
+
+    def _finish_tournament(self) -> str:
+        payload = {"lease_token": self.token, "status": self.manifest["status"]}
+
+        def submit() -> str:
+            reply = self.api.request(f"/api/worker/tournaments/{self.job_id}/finish", payload)
+            try:
+                return self._finished_status(reply, "")
+            except ValueError:
+                raise WorkerAPIError(
+                    "The tournament completion acknowledgement was invalid"
+                ) from None
+
+        status = self._exchange_final(submit)
+        self._save(phase="finished", status=status, publication_error=None)
+        return status
 
     def _transfer_stopped(self) -> bool:
         return self.stop.is_set() or self.cancel.is_set() or self.lost.is_set()
@@ -1021,10 +1096,10 @@ class TournamentRunner(JobRunner):
             if self.recover:
                 self._recover_process()
             if self.manifest.get("phase") == "finishing":
-                status = self.manifest["status"]
-                if not self.manifest.get("tournament_final_reported") and not self._exchange(
+                if "tournament_final_reported" not in self.manifest and not self._exchange_final(
                     self._renew_request
                 ).get("terminal"):
+                    # Older manifests can predate the final spool boundary.
                     self._drain_tournament()
                     self._save(tournament_final_reported=True)
             else:
@@ -1070,40 +1145,34 @@ class TournamentRunner(JobRunner):
                 elif result.get("status") in {"completed", "cancelled"}:
                     status = result["status"]
                 self._save(phase="finishing", status=status, tournament_final_reported=True)
-            reply = self._exchange(
-                lambda: self.api.request(
-                    f"/api/worker/tournaments/{self.job_id}/finish",
-                    {"lease_token": self.token, "status": status},
-                )
-            )
-            status = self._finished_status(reply, status)
-            self._save(phase="finished", status=status)
+            status = self._finish_tournament()
         except Exception as error:
             self._signal_child()
             self._reap()
-            message = self.api.redact(str(error), self.token)
-            permanent = isinstance(error, WorkerAPIError) and error.status in (401, 403, 404, 409)
-            if self.manifest.get("pending_tournament_report") is not None and not permanent:
-                if not isinstance(error, WorkerAPIError) or error.retryable:
-                    self._save(phase="reporting", error=message)
-                    return {"id": self.job_id, "status": "failed", "error": message}
-            if self.manifest.get("phase") != "finishing" and not permanent:
-                try:
-                    reply = self._exchange(
-                        lambda: self.api.request(
-                            f"/api/worker/tournaments/{self.job_id}/finish",
-                            {"lease_token": self.token, "status": "failed"},
-                        )
-                    )
-                    status = self._finished_status(reply, "failed")
-                    self._save(phase="finished", status=status, error=message)
-                    return {"id": self.job_id, "status": status, "error": message}
-                except WorkerAPIError:
-                    pass
-            self._save(
-                phase="abandoned" if permanent else "finishing", status="failed", error=message
+            authority_denied = isinstance(error, WorkerAPIError) and error.status in (
+                401,
+                403,
+                404,
+                409,
             )
-            return {"id": self.job_id, "status": "failed", "error": message}
+            if self.manifest.get("phase") == "finishing" or authority_denied:
+                return self._publication_failed(error)
+            if (
+                self.manifest.get("pending_tournament_report") is not None
+                or self._publication_deadline is not None
+            ) and (not isinstance(error, WorkerAPIError) or error.retryable):
+                return self._publication_failed(error)
+            message = self._tournament_diagnostic(error)
+            # A local execution or permanent report failure can settle as
+            # failed. Journal that request before sending it, too.
+            self._save(
+                phase="finishing", status="failed", tournament_final_reported=False, error=message
+            )
+            try:
+                status = self._finish_tournament()
+            except Exception as publication_error:
+                return self._publication_failed(publication_error)
+            return {"id": self.job_id, "status": status, "error": message}
         finally:
             self.report_stop.set()
             renewal.join(timeout=self.api.timeout + 1)
