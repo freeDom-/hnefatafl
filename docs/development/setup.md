@@ -64,10 +64,12 @@ releases it:
 ```sh
 .venv/bin/python scripts/prepare_browser_analysis_fixture.py \
   --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets
-# The launcher creates and validates its control directory and rejects any
-# pre-existing directory that is not owned by this probe.
+# The launcher creates and validates its control directory, writes a live
+# launcher handshake and rejects any pre-existing directory that is not owned by
+# this probe.
 .venv/bin/python scripts/browser_analysis_receipt_probe_server.py \
   --data-dir /absolute/disposable --port 8823 --control-dir /absolute/control \
+  --probe verify_browser_analysis_receipt \
   --release-file /absolute/control/release --log /absolute/control/barrier.jsonl
 BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
   node scripts/verify_browser_analysis_receipt.mjs \
@@ -83,18 +85,22 @@ execution barrier:
 
 ```sh
 .venv/bin/python scripts/browser_analysis_probe_server.py \
-  --data-dir /absolute/disposable --port 8824
+  --data-dir /absolute/disposable --port 8824 --control-dir /absolute/control-runtime \
+  --probe verify_browser_analysis_runtime_ownership
 BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
   node scripts/verify_browser_analysis_runtime_ownership.mjs \
   --base-url http://127.0.0.1:8824 --dist frontend/dist \
   --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets \
+  --control-dir /absolute/control-runtime \
   --output /absolute/runtime-ownership-report.json
 ```
 
-Both probes create uniquely named profile/control directories unless an explicit
-pool path is given, and they refuse to delete any directory that does not carry
-their own ownership marker. Passwords come from `BROWSER_ANALYSIS_PASSWORD`, not
-from recorded command lines.
+Both probes validate the loopback target, the marked disposable fixture and the
+launcher handshake before authentication, require release/barrier files to be
+direct non-symlink children of the probe control directory, and create a uniquely
+named locked profile unless an explicit path is given. They refuse to delete any
+directory that does not carry their own ownership marker. Passwords come from
+`BROWSER_ANALYSIS_PASSWORD`, not from recorded command lines.
 
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The

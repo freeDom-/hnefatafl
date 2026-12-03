@@ -103,6 +103,19 @@ Files retain their original names and revisions; superseded runs are not deleted
   [`browser-analysis-phase6-ee02-runtime-ownership-267863a-2026-12-03.json`](evidence/browser-analysis-phase6-ee02-runtime-ownership-267863a-2026-12-03.json).
   Earlier measured-build files are preserved unchanged.
 
+  The FF corrections commit fail-closed authentication invalidation before
+  persisted deletion, retry it on genuine re-login, and present protected
+  recovery content only after revalidation. The seven-scenario core matrix,
+  genuine receipt and runtime ownership probes were re-measured on clean
+  revision `37c17f6` (fingerprint `789854b8…`):
+  [`browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json`](evidence/browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json),
+  [`browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json`](evidence/browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json)
+  and
+  [`browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json`](evidence/browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json).
+  Actual browser quota exhaustion, the controlled IndexedDB-failure production
+  lifecycle, two-build service-worker upgrade/rollback, live expiry/revocation/
+  suspension, sustained-memory lifecycle and the screenshot matrix remain open.
+
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);
   their production rerun was blocked by a host filesystem failure, so no new

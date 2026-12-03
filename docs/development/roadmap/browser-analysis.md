@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | In progress | Implemented; production core validated; residual resilience validation open | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart, the seeded receipt restart regression, the genuine server-receipt lifecycle probe and the two-tab runtime ownership/eviction and concurrent pin-publication probe pass; focused resource/denial tests pass | General quota-pressure, controlled invalidation failure, two-build upgrade/rollback, live-expiry and sustained-memory production probes |
+| 6 | Offline readiness and resilience | In progress | Implemented; production core and FF corrections validated; residual resilience validation open | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart, the seeded receipt restart regression, the genuine server-receipt and runtime ownership/eviction probes, and the seven-scenario core matrix pass on `37c17f6`; fail-closed authentication invalidation and recovery presentation corrections are covered by focused tests | Actual browser quota exhaustion, controlled IndexedDB-failure production probe, two-build service-worker upgrade/rollback, live expiry/revocation/suspension, sustained-memory lifecycle and UI screenshot acceptance |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -795,17 +795,18 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** Implementation and software validation complete for T01–T11, with
-  production-browser cold-offline and complete-browser-restart evidence passing
-  for Jarl on Brandubh, Tablut and Copenhagen and for neural MCTS with the exact
-  authorized structural smoke model at a different historical cursor. The genuine
-  server-receipt lifecycle probe passes end to end (49/49 checks on `18ca1d9`,
-  re-measured 53/53 on `267863a`, separate from the seeded receipt restart
-  regression). The two-tab runtime ownership, eviction and concurrent
-  pin-publication probe passes 53/53 checks on `267863a`. Remaining production
-  probes (general quota pressure, controlled invalidation failure, two-build
-  service-worker update/rollback, live expired/revoked denial, sustained memory)
-  and external Phase 7/8 gates are still open.
+- **Status:** Implementation and software validation complete for T01–T11. On
+  clean revision `37c17f6` the seven-scenario core production matrix (Brandubh,
+  Tablut and Copenhagen cold Jarl, cold neural MCTS, origin unreachable, startup
+  denial plus offline restart, seeded receipt restart) passes, the genuine
+  server-receipt lifecycle probe passes 53/53 and the runtime ownership,
+  eviction and concurrent pin-publication probe passes 53/53. The FF corrections
+  add fail-closed authentication invalidation, recovery authorization-pending
+  presentation and stale-result suppression, and validated probe safety. Remaining
+  production probes (actual browser quota exhaustion, controlled IndexedDB-failure
+  lifecycle, two-build service-worker upgrade/rollback, live expiry/revocation/
+  suspension, sustained-memory lifecycle, UI screenshots) and external Phase 7/8
+  gates are still open.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
@@ -958,96 +959,57 @@ Phase 3 is not complete.
   exhaustion, interrupted-preparation acceptance, two-build upgrades and
   physical devices remain open.
 
-- **DD01–DD05 final phase-6 corrections (2026-12-01):**
+- **FF01–FF06 remaining acceptance corrections (2026-12-03):**
 
-  | Finding | Correction | Evidence / limitation |
+  | Item | Correction | Validation | Status |
+  | --- | --- | --- | --- |
+  | FF01 authentication invalidation | Logout, session expiry, startup rejection, account switching and integration account replacement commit a global fail-closed marker before the persisted epoch advance; a genuine interactive login repeats the invalidation and clears only the captured markers after the epoch advance commits. Failed IndexedDB writes therefore cannot leave obsolete grants eligible after A→B→A, while a successful invalidation/deletion or fresh applicable authorization restores eligibility. Remote committed invalidations never recreate evidence. | `sessionInvalidation`, `Auth`, `AuthRecovery` and integration regressions; deterministic failed-logout, delayed-clearance and account-replacement coverage. | Implemented and unit-tested; controlled production IndexedDB-failure lifecycle probe not completed. |
+  | FF02 probe safety | Shared helper validates loopback targets, a marked disposable fixture and a live launcher handshake before authentication; control files must be direct non-symlink children of the probe-owned control directory with distinct roles; profiles are probe-created/locked and cleanup re-checks ownership. Invalid arguments fail before side effects. | Executable safety self-test (20 checks) run by Vitest; launcher isolation pytest (11 cases); both production probes re-executed under the handshake. | Implemented and tested. |
+  | FF03 stale recovery results | Publication is bound to the exact operation, analyzed cursor, abort signal and recovery session; only the newest validation applies; cancellation/navigation/session replacement cannot publish a delayed result; obsolete stage/error updates are suppressed; the pending gate persists until cleanup. | 11 deterministic `OfflineRecovery` component tests holding the post-search authorization check across cancel, navigate, revoke, replace and unmount. | Implemented and unit-tested. |
+  | FF04 visible recovery authorization | Protected content renders only after asynchronous persisted authorization revalidation; content is hidden while hidden and revalidated on focus/pageshow restore; conservative wall time prevents backward-clock extension; immutable expiry, epoch/scope checks and cross-tab revocation hide content and cannot be resurrected by a delayed success. | Same component suite plus expiry and backward-clock tests. | Implemented and unit-tested. |
+  | FF05 remaining production acceptance | Core matrix, genuine receipt and runtime ownership re-run on the final revision. | See the production acceptance matrix below. | Partially complete; quota, two-build upgrade/rollback, live lifecycle and sustained-memory probes remain. |
+  | FF06 documentation | Active statuses corrected, repetitive review-round matrices consolidated, FF evidence linked. | `make docs`. | Implemented. |
+
+- **FF production acceptance matrix (2026-12-03, clean revision `37c17f6`, fingerprint `789854b8…`):**
+
+  | Scenario | Result | Evidence |
   | --- | --- | --- |
-  | DD01 | Retention now deletes each victim identity only under an exclusive victim-runtime lock. Runtime leases remain until download/cleanup settlement, and no persistent readiness is claimed without a held lease. | Victim-lock and runtime tests; real two-tab production probe remains blocked because the cache module is bundled into an application chunk. |
-  | DD02 | Denial evidence uses per-account/per-scope keys, recovery rejects denied grants before constructing sessions, warm continuation is blocked, and scoped clearance is version-guarded. | Scoped-gate and recovery/integration tests; controlled invalidation-failure production probe remains open. |
-  | DD03 | Shell accounting reconciles live cache entries, preserves exact prior reservations for rollback, includes metadata writes, and fails closed without shared coordination. | Dedicated executable service-worker accounting tests (6/6). CC04's previous source-only claim is superseded by this evidence. |
-  | DD04 | Bounded online repair reconciles mandatory shell chunks, deferred recovery chunks and readiness without issuing a grant or extending authorization. | Integration/core probes; controller-replacement and shell-eviction production probes remain open. |
-  | DD05 | Core matrix rerun. | 160/160 checks; listed Priority A/B resilience scenarios remain unperformed. |
+  | Brandubh cold offline Jarl | 27/27 | core matrix |
+  | Tablut cold offline Jarl | 27/27 | core matrix |
+  | Copenhagen cold offline Jarl | 27/27 (one transient browser/Node crash retried) | core matrix |
+  | Cold offline neural MCTS (structural smoke model) | 28/28 | core matrix |
+  | Origin unreachable while `navigator.onLine` is true | 27/27 | core matrix |
+  | Startup denial followed by offline restart | 12/12 | core matrix |
+  | Seeded outstanding receipt restart (synthetic regression) | 12/12 | core matrix |
+  | Genuine server-issued receipt lifecycle | 53/53 | `browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json` |
+  | Runtime ownership, eviction and concurrent pin publication | 53/53 | `browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json` |
+  | Controlled IndexedDB-failure authorization lifecycle | Unperformed | Requires an in-browser IndexedDB-failure barrier driving logout, re-login, offline denial and fresh authorization; FF01 unit coverage only. |
+  | Actual browser quota exhaustion and interrupted preparation/repair | Unperformed | The two-tab probe demonstrates aggregate application-budget pressure, not storage-quota exhaustion. |
+  | Two-build service-worker upgrade and Phase 5 rollback | Unperformed | Requires serving two distinct application builds with their matching workers; existing registration/controller logic is covered by unit tests. |
+  | Server-only/disabled retirement, live expiry/revocation/suspension | Unperformed in production | Component/unit coverage exists; production probe remains. |
+  | Sustained-memory lifecycle measurements | Unperformed | Requires extending the 10/30-minute workload harness with Phase 6 transitions. |
+  | UI screenshot matrix (themes, locales, breakpoints, scaling) | Unperformed | Documentation screenshot workflow not regenerated in this round. |
 
-- **CC01–CC06 final phase-6 corrections (2026-12-01):**- **CC01–CC06 final phase-6 corrections (2026-12-01):**
+  Combined evidence: [`browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json`](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json).
 
-  | Finding | Correction | Evidence / limitation |
+- **Phase 6 review-round index (2026-11-30 – 2026-12-01):** earlier correction
+  rounds are consolidated here; their raw reports remain in the evidence index.
+  Durable behavior is covered by the canonical sections above, the T/W/EE/FF
+  matrices and the current tests.
+
+  | Round | Durable outcome | Evidence |
   | --- | --- | --- |
-  | CC01 | Runtime init awaits a shared lease. Eviction takes a nonblocking exclusive victim-runtime lock and holds it through deletion; retention uses the shared boundary. | Two-cache-instance victim-lock Vitest; real two-tab production eviction remains open. |
-  | CC02 | Denial evidence is account-global for session denial and grant-scoped for analysis denial; new grants clear only their scope, successful epoch invalidation clears all. | Invalidation/scoped-gate Vitest; controlled failure production probe remains open. |
-  | CC03 | Every local/fallback/browser_only admission checks known in-memory receipts; missing durable storage never removes them. | Retirement 45/45 including missing-durable browser_only regression. |
-  | CC04 | Shell admission normalizes URLs, decrements entry count, reconciles stale metadata, rolls back failed writes and serializes mandatory publication. | Source/format checks; dedicated SW mutation tests remain open. |
-  | CC05 | Readiness checks actual Cache entries by size metadata; missing entries invalidate and repair via promotion. | Core production matrix; eviction/controller-replacement production probes remain open. |
-  | CC06 | Core matrix rerun. | 160/160 checks on build `2001b5df…`; listed resilience scenarios remain unperformed. |
+  | V01–V07 | Durable local claim under the shared retirement lock, one invalidation ingestion path, build-specific worker registration, serialized immutable pin inventories and readiness URL rechecks. | `browser-analysis-phase6-v01-v07-2026-11-30.json` (production rerun blocked by a host filesystem failure; software tests only) |
+  | Y01–Y07 | Recovery-entry selection, loss-of-fixture corrections and scoped continuity. | `browser-analysis-phase6-y01-y07-2026-12-01.json` |
+  | Z01–Z06 | Aggregate runtime admission, verified-only readiness, awaited startup denial, durable enumeration and online-only unrelated controllers. | `browser-analysis-phase6-z01-z06-2026-12-01.json`, per-scenario `z-*.json` |
+  | AA01–AA07 | Shared runtime admission lock, denial-before-invalidation, shell admission, promotion readiness and fixture guarding. | `browser-analysis-phase6-aa01-aa07-2026-12-01.json` |
+  | BB01–BB06 | Active-identity locks, denial survival across auth/me, in-memory receipt ownership, shell accounting and readiness invalidation. | `browser-analysis-phase6-bb01-bb06-2026-12-01.json` |
+  | CC01–CC06 | Shared lease initialization, nonblocking victim locks, scoped denial evidence, unresolved-receipt admission, shell rollback accounting and resource-presence readiness. | `browser-analysis-phase6-cc01-cc06-2026-12-01.json` |
+  | DD01–DD05 | Victim-runtime locking, scoped/versioned denial evidence, executable shell accounting, warm-continuation denial and bounded shell repair. | `browser-analysis-phase6-dd01-dd05-2026-12-01.json` |
+  | EE01–EE06 | Remote-denial lifecycle separation, collision-safe denial identities, settled runtime lease release, visible recovery revalidation and the genuine receipt lifecycle. | `browser-analysis-phase6-ee01-ee06-2026-12-01.json`, `browser-analysis-phase6-ee03-genuine-receipt-*.json` |
 
-- **BB01–BB06 final phase-6 corrections (2026-12-01):**- **BB01–BB06 final phase-6 corrections (2026-12-01):**
-
-  | Finding | Correction | Evidence / limitation |
-  | --- | --- | --- |
-  | BB01 | Active runtime identities hold shared Web Locks. Admission/retention query those identities, never evict them, and retain under the same shared boundary. | Source/Vitest; two-tab production admission and quota probes remain open. |
-  | BB02 | Denial markers survive ordinary auth/me, are applied on analysis denial and checked before grant restoration; only a newly validated grant clears them. | Startup denial + offline restart 12/12. Controlled invalidation-failure production probe remains open. |
-  | BB03 | Missing durable storage no longer removes known in-memory receipt ownership; only authoritative reconciliation/settlement removes it. | Retirement Vitest including missing-durable blocked test; receipt restart 12/12. |
-  | BB04 | Shell entry count decrements on eviction, URLs normalize, accounting rolls back on failed put, and mandatory verification/publication shares one lock. | Source checks; dedicated service-worker mutation tests remain open. |
-  | BB05 | Controller/build or missing persisted readiness invalidates positive state; healthy promotion retries at bounded online points. | Core production matrix; upgrade/controller replacement probes remain open. |
-  | BB06 | Merged main schema-27 and reran core matrix. | 160/160 core checks on build `346c75bd…`; listed resilience scenarios remain unperformed. |
-
-- **AA01–AA07 final phase-6 corrections (2026-12-01):**- **AA01–AA07 final phase-6 corrections (2026-12-01):**
-
-  | Finding | Correction | Evidence / limitation |
-  | --- | --- | --- |
-  | AA01 | Runtime-cache preparation now holds one shared admission lock through verification, eviction and insertion; only missing bytes are reserved; deletion accounting subtracts actual removed bytes. | Admission/reuse/oversize Vitest; production classical/neural caches stayed within 64 MiB. Concurrent real-tab preparation and quota probes remain open. |
-  | AA02 | Known 401/403 commits an account-bound denial marker before invalidation; recovery refuses the account until genuine online login clears it. Failed deletion cannot make a surviving grant recoverable. | Production startup 401 + offline restart 12/12. Controlled IndexedDB-abort production probe remains open. |
-  | AA03 | Shell insertions are admitted before `cache.put` under a shared shell lock; mandatory metadata publication verifies every resource and the aggregate budget. Install fails on missing shell/CSP/mandatory asset. | Core production matrix passes. Quota/eviction and concurrent shell probe remain open. |
-  | AA04 | A healthy runtime exposes bounded readiness promotion; missing resources use the shared admission path; readiness advances only after complete verification, pins and successful persistence. | Production neural/base readiness passed; two-build controller-change probe remains open. |
-  | AA05 | Installation and shell prerequisites fail closed. | Source/tests; two-build upgrade, older-tab activation and Phase 5 rollback production probes remain open. |
-  | AA06 | Preparation retains verification status, not full resource buffers. | Runtime-cache/runtime tests; sustained-memory Phase 6 transitions remain open. |
-  | AA07 | Fixture script rejects unrecognized existing data and supports marked reuse/`--validate-only`. | Two focused pytest cases pass. |
-
-- **Z01–Z06 final corrections (2026-12-01):**- **Z01–Z06 final corrections (2026-12-01):**
-
-  | Finding | Correction | Evidence / limitation |
-  | --- | --- | --- |
-  | Z01 | Runtime groups reserve aggregate capacity before writes; only missing bytes count; non-active identities are evicted under a shared Web Lock; active identity is protected. Cache size metadata comes from verified admission headers and bounded legacy reconciliation. The shell worker retains per-entry size metadata instead of rereading every body after each insert. | Runtime-cache admission Vitest; production classical cache 14.1 MB and neural cache 48.1 MB stayed within 64 MiB. Quota/eviction production probes remain open. |
-  | Z02 | Promotion and normal readiness require every file to be present and digest/size verified, acknowledged pins, and a successful readiness write. `offlineReadyGroups` advances only after persistence succeeds. Missing promotion resources are redownloaded through verified delivery; missing readiness is retried. | Production neural cold restart passed 28/28 with base, neural and 55-URL recovery readiness records. Controller-change and failed-write production probes remain open. |
-  | Z03 | Startup denial now awaits the real persistent invalidation/epoch advance before leaving pending; failures remain conservative and never become offline eligibility. | Production startup 401 plus offline restart passed 12/12. 403 uses the same path; delayed/failed invalidation unit coverage remains limited. |
-  | Z04 | Durable enumeration has explicit available/complete/invalid classifications; any invalid or inaccessible entry blocks capacity admission. Deletion rechecks durable state, stale memory is not authoritative, exact receipt and settlement semantics are retained, and cancellation reaches admission. | Retirement Vitest 43/43; production receipt-after-restart passed 12/12. Genuine concurrent multi-tab production race not rerun. |
-  | Z05 | Unrelated controllers retain verified online-only execution; installation fails rather than publishing an incomplete shell; mandatory shell/readiness still require the exact worker and inventory. | Existing lifecycle tests and CI; two-build upgrade, older-tab and Phase 5 rollback production probes remain open. |
-  | Z06 | Reproducible fixture command added; final production matrix rerun from an isolated fixture on the final build. | Brandubh, Tablut and Copenhagen each 27/27; neural 28/28; origin-unreachable 27/27; denial 12/12; receipt 12/12. Bundle 599,961 raw / 191,083 gzip; no added server computation. |
-
-- **Y01–Y07 integration corrections (2026-12-01):**- **V01–V07 review corrections:**- **V01–V07 review corrections:** local execution now takes a durable
-  per-position claim under the same cross-tab lock used by fallback receipt
-  reservation, so a second tab or restarted browser cannot observe "no receipt"
-  and start overlapping local/server work; conflicting fallback admission fails
-  safely and claims expire without ever being treated as retirement. Invalidation
-  has one ingestion/deduplication path and delivers each accepted event to every
-  subscriber exactly once (visible recovery and execution integration together);
-  consuming does not rebroadcast, later distinct revocations are not coalesced by
-  a time window, persisted context reads enforce the account epoch and startup
-  explicit denial clears the cached offline identity. Service-worker registration
-  requests the desired build-specific worker even when an older owned registration
-  exists, update activation reports actual control, and pin inventories are
-  serialized with immutable-conflict rejection, bounded validation and post-write
-  acknowledgment. Recovery readiness stores the warmed mandatory URL set and
-  rechecks it at recovery; shell storage has an aggregate byte budget; the
-  recovery surface rechecks persisted ownership after subscription. Limitations:
-  the seeded outstanding-receipt production probe still does not reproduce after
-  restart; origin unreachable while navigator.onLine is true still falls back to
-  login; two-build worker update/rollback, real quota/eviction, live expiry/
-  revocation restart, concurrent production pin/retirement races and sustained-
-  memory transitions remain open. The shared validation host's filesystem stopped
-  completing Python interpreter startup during the final pass, so the V
-  corrections were not rerun in a production browser; prior Phase 6 production
-  probes remain the latest browser evidence and CI covers software regressions.
-- **V01–V07 resolution matrix:**
-
-  | Finding | Correction | Evidence / limitation |
-  | --- | --- | --- |
-  | V01 | Durable local claim under the shared retirement lock; fallback admission conflicts fail; record identity validated against storage key | retirement integration/Vitest; seeded production restart probe still not reproduced |
-  | V02 | Single ingestion delivers to all subscribers; no re-broadcast/time coalescing; epoch checks on context reads; startup denial clears cached identity | sessionInvalidation/Auth Vitest; production two-consumer not rerun |
-  | V03 | Desired build-specific registration/update; waiting workers not forced; update success means expected control | source/unit; two-build production upgrade/rollback not rerun |
-  | V04 | Readiness includes warmed mandatory URLs and rechecks them; shell byte/entry budgets | runtime/cache Vitest; quota/eviction production probe open |
-  | V05 | Serialized pin mutation; immutable conflicts rejected; validated bounds; post-write ack | service-worker source; deterministic concurrent production pin test open |
-  | V06 | Superseded by W05/Y01/DD: origin-unreachable transport failure now enters recovery while navigator.onLine remains true | production probes pass |
-  | V07 | Prior cold Jarl/neural/restart probes preserved; no new production rerun | final host filesystem failure; new evidence explicitly not claimed |
+  Historical limitations recorded in those reports remain open unless the FF
+  production acceptance matrix records them as validated.
 
 - **U01–U10 resilience corrections:** retirement ownership is enforced at the
   shared local-execution boundary (offline recovery cannot start overlapping work
@@ -1078,10 +1040,10 @@ Phase 3 is not complete.
   | U02 invalidation/denial | Coalesced originating invalidation, apply-without-rebroadcast, ordered epochs; typed grant denial revokes account/game/model and is not fallback-eligible; authorization generation guards async boundaries | sessionInvalidation/integration Vitest; production cross-tab revocation passed |
   | U03 manifest integrity | SW requires a trusted pin for cached **and** network runtime delivery, rejects missing/wrong pins, merges classical/neural inventories, acknowledged publication barrier, pins published before downloads | runtime/serviceWorker code; production self-consistent substitution and wrong-pin probes fail closed |
   | U04 recovery scope | Recovery only for non-public account routes and matching game/base path; account cache required; expiry timer and cross-tab invalidation clear visible replay/results | recovery Vitest; production different replay/public route/other account rejected and visible revocation closed the surface. An origin that is unreachable while `navigator.onLine` still reports online continues to show normal login; it is not treated as offline eligibility. |
-  | U05 atomic retirement | Web Locks serialization with durable read-back, shared capacity, exact-receipt settlement and tombstone matching; stale deletion ignored | 41 retirement Vitest including concurrent reservation and stale deletion; production multi-tab retirement not run |
-  | U06 readiness/budgets | Persisted runtime/recovery readiness records; transactional context/grant admission; bounded runtime identities, shell entries and model catalogue; optional storage failure never claims readiness | runtime/cache Vitest; production measured 14.1 MB classical / 48.1 MB neural cache; quota/eviction probe open |
+  | U05 atomic retirement | Web Locks serialization with durable read-back, shared capacity, exact-receipt settlement and tombstone matching; stale deletion ignored | 41 retirement Vitest including concurrent reservation and stale deletion; the genuine-receipt probe exercises cross-tab exclusion, restart recovery and authoritative settlement; a production multi-tab retirement-race probe is still open |
+  | U06 readiness/budgets | Persisted runtime/recovery readiness records; transactional context/grant admission; bounded runtime identities, shell entries and model catalogue; optional storage failure never claims readiness | runtime/cache Vitest; the two-tab ownership probe validates active-victim protection, aggregate-budget degradation and settlement-ordered eviction on `37c17f6`; actual browser quota exhaustion remains open |
   | U07 worker lifecycle | Build-hashed registration/caches, owned-controller+build check, waiting updates, bounded shell retention, prepared-recovery requirement, own-registration retirement | source/unit and production registration/control/offline delivery; update/rollback with older tabs remains open |
-  | U08 deadlines/metadata | Absolute authorization deadline retained through grant/warming, monotonic enforcement, strict backward-clock rejection, queued/publication rechecks, ordered availability and epoch-guarded catalogue/key writes | integration/authorization Vitest; suspend/resume and live expiry probe not run |
+  | U08 deadlines/metadata | Absolute authorization deadline retained through grant/warming, monotonic enforcement, strict backward-clock rejection, queued/publication rechecks, ordered availability and epoch-guarded catalogue/key writes | integration/authorization Vitest; FF04 adds conservative revalidation and publication binding component tests; a production suspend/resume and live-expiry probe is still open |
   | U09 evidence | Four final production runs on build `5f82e4dd…` (26 checks Jarl per ruleset, 27 neural; clean rebuild `9709cb7` has the identical fingerprint) plus route/account/pin/revocation checks | evidence index; U01 seeded probe and update/rollback not claimed |
   | U10 UI/i18n | Deferred German resource through existing translator, existing controls/tokens, expired/revoked/retirement/missing-resource states, keyboard board/buttons | component/UI regressions; screenshot refresh dependent on documentation workflow |
 
@@ -1100,14 +1062,17 @@ Phase 3 is not complete.
   and a deleted `pyodide.asm.wasm` (explicit missing-resource failure) passed. An
   earlier attempt failed under unrelated host load; both raw records are in the
   [evidence index](../../evaluation/browser-analysis/README.md).
-- **Still open in Phase 6:** storage-pressure/quota/eviction, concurrent tabs and
-  delayed write races, service-worker update/rollback with older tabs, a live
-  expired/revoked grant, and sustained-memory profiling of the new transitions.
-- **Open:** production-browser cold-offline Jarl on all three rulesets, cold neural
-  MCTS, complete restart/different-cursor evidence, cancellation/missing-resource/
-  expired/revoked/concurrent-tab/storage-pressure probes, service-worker update and
-  rollback, sustained-memory profiling of the new transitions, and the performance/
-  storage measurements. These remain acceptance gates, not merged-code claims.
+- **Still open in Phase 6:** actual browser quota exhaustion and interrupted
+  preparation/repair, a controlled IndexedDB-failure production lifecycle probe,
+  two-build service-worker upgrade/rollback with older tabs, live expiry/revocation
+  and suspension probes, sustained-memory profiling of the new transitions, and the
+  documentation screenshot matrix. The seven-scenario core matrix, genuine receipt
+  and runtime ownership/eviction probes pass on `37c17f6`; aggregate application
+  budget pressure is validated, browser quota exhaustion is not.
+- **Open:** actual quota/interrupted-preparation repair, controlled invalidation
+  failure in production, two-build upgrade and Phase 5 rollback, live expiry/
+  revocation/suspension, sustained-memory lifecycle, and UI screenshots. These
+  remain acceptance gates, not merged-code claims.
 - **Boundary:** Phase 5 implements warm offline execution after online
   initialization. Phase 6 adds cold runtime initialization and recovery after a
   complete browser restart when resources were previously downloaded, verified,
