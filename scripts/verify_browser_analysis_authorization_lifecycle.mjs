@@ -1,5 +1,5 @@
 /**
- * Production authorization-lifecycle probe (GG01/GG02 group A).
+ * Production authorization-lifecycle probe (group A and residual scope checks).
  *
  * Runs against the real production build, real service worker and a disposable
  * fixture served by the validated launcher. It drives the actual authentication
@@ -13,7 +13,8 @@
  *      marker only after the epoch advance/deletion commits. An offline restart
  *      before fresh authorization shows no recovery surface; a fresh online
  *      preparation creates a new grant and a later offline restart restores it.
- *      An unrelated scoped denial survives the fresh applicable authorization.
+ *      An unrelated scoped denial survives the fresh applicable authorization;
+ *      the denied replay is then genuinely reauthorized and restored offline.
  *
  * Usage (password from BROWSER_ANALYSIS_PASSWORD):
  *   node scripts/verify_browser_analysis_authorization_lifecycle.mjs \
@@ -21,17 +22,19 @@
  *     --control-dir <dir> --output <report.json>
  */
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  assertControlFile,
   assertProbeTarget,
   prepareProbeDirectory,
   probePassword,
   rejectUnknownArguments,
   removeProbeDirectory,
 } from './browser_probe_safety.mjs';
+import { observeBrowserAnalysis } from './browser_analysis_probe_observation.mjs';
 
 const PROBE = 'verify_browser_analysis_authorization_lifecycle';
 rejectUnknownArguments([
@@ -42,6 +45,8 @@ rejectUnknownArguments([
   'control-dir',
   'data-dir',
   'ruleset',
+  'account-mail',
+  'residual-only',
 ]);
 
 function argument(name, fallback = null) {
@@ -63,6 +68,16 @@ const controlDir = resolve(controlArgument);
 const dataDir = resolve(dataArgument);
 if (ruleset !== 'brandubh') throw new Error('The lifecycle probe uses the brandubh fixture');
 const target = await assertProbeTarget({ baseUrl, dataDir, controlDir, probe: PROBE });
+const faultFile = await assertControlFile({
+  controlDir,
+  filePath: resolve(controlDir, 'asset-fault.json'),
+  role: 'asset fault',
+});
+const accountMail = argument('account-mail');
+const residualOnly = process.argv.includes('--residual-only');
+if (accountMail) {
+  await assertControlFile({ controlDir, filePath: resolve(accountMail), role: 'account mail' });
+}
 const requestedProfile = argument('profile');
 const profileHandle = await prepareProbeDirectory({
   requested: requestedProfile,
@@ -75,14 +90,23 @@ const profile = profileHandle.path;
 const { chromium } = await import(
   pathToFileURL(resolve('frontend/node_modules/playwright/index.mjs')).href
 );
+const launchBrowser = () =>
+  chromium.launchPersistentContext(profile, {
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    args: ['--disable-dev-shm-usage', '--renderer-process-limit=3'],
+    ignoreDefaultArgs: ['--disable-back-forward-cache'],
+  });
 const manifest = JSON.parse(await readFile(resolve(dist, '.vite', 'manifest.json'), 'utf8'));
 const invalidationChunk = manifest['src/browserAnalysis/sessionInvalidation.ts']?.file;
 if (!invalidationChunk) throw new Error('The sessionInvalidation chunk is not in the build');
 const invalidationPath = `/${invalidationChunk}`;
+const formsPath = `/${manifest['src/AccountForms.tsx'].file}`;
 
 const report = {
   schema: 1,
-  scenario: 'authorization lifecycle: failed invalidation, reauthorization and recovery (A1)',
+  scenario: 'Production authorization lifecycle and deferred authentication',
+  residualOnly,
   baseUrl,
   dataDir,
   target: {
@@ -105,6 +129,9 @@ const probeFile = fileURLToPath(import.meta.url);
 report.probe = {
   file: probeFile.split('/').pop(),
   sha256: createHash('sha256').update(await readFile(probeFile)).digest('hex'),
+  observationSha256: createHash('sha256')
+    .update(await readFile(new URL('./browser_analysis_probe_observation.mjs', import.meta.url)))
+    .digest('hex'),
 };
 const failures = [];
 
@@ -115,7 +142,7 @@ function check(name, ok, detail = null) {
 }
 function require_(name, ok, detail = null) {
   check(name, ok, detail);
-  if (!ok) throw new Error(`${name}: ${JSON.stringify(detail).slice(0, 700)}`);
+  if (!ok) throw new Error(name);
 }
 const log = (...values) => console.error('[authorization-lifecycle]', ...values);
 
@@ -203,7 +230,20 @@ async function openAnalytics(page) {
       break;
     }
   }
-  await page.waitForSelector('.agent-estimate', { timeout: 180_000 });
+  const result = page.locator('.agent-estimate').first();
+  const retry = page.getByRole('button', { name: 'Retry evaluation' });
+  try {
+    await result.or(retry).first().waitFor({ timeout: 45000 });
+    if (await retry.isVisible()) {
+      const state = await page.locator('.agent-analysis').innerText();
+      (report.retries ??= []).push({ route: new URL(page.url()).pathname, state });
+      await retry.click();
+    }
+    await result.waitFor({ timeout: 45000 });
+  } catch (error) {
+    error.message += '\n' + (await page.locator('.agent-analysis').innerText()).slice(0, 1000);
+    throw error;
+  }
 }
 
 const readState = (page, account) =>
@@ -239,7 +279,10 @@ const readState = (page, account) =>
         account: grant.account ?? null,
         epoch: grant.epoch ?? null,
         key: String(grant.key ?? ''),
-        gameId: grant.grant?.game_id ?? grant.grant?.gameId ?? null,
+        gameId: grant.gameId ?? null,
+        issuedAt: grant.issuedAt ?? null,
+        expiresAt: grant.expiresAt ?? null,
+        signature: grant.grant?.sig ?? null,
       })),
       contexts: contexts.map((context) => ({
         key: String(context.key ?? ''),
@@ -342,12 +385,543 @@ async function waitForState(page, account, predicate, timeoutMs) {
   return state;
 }
 
-try {
-  context = await chromium.launchPersistentContext(profile, { headless: true });
-  context.setDefaultTimeout(120_000);
-  report.environment.chromium = context.browser()?.version() ?? 'unknown';
+async function prepareGame(id) {
+  const page = await context.newPage();
+  await page.addInitScript(observeBrowserAnalysis);
+  await page.goto(`${baseUrl}/games/${id}`);
+  await authenticated(page);
+  await page.locator('.agent-analysis').waitFor({ state: 'attached' });
+  const moves = page.getByRole('tab', { name: /^Moves \d+$/ }).filter({ visible: true });
+  if (await moves.count()) await moves.first().click();
+  const opening = page.getByRole('button', { name: /Starting position/ }).filter({ visible: true });
+  await opening.first().waitFor();
+  if (await opening.first().isEnabled()) await opening.first().click();
+  await openAnalytics(page);
+  await page.waitForFunction(() => window.__analysisProbeEvents.some(
+    ({ type, action, ok }) => type === 'received' && action === 'analysis' && ok),
+    undefined, { timeout: 45000 });
+  return page;
+}
+
+async function verifyExactScope(accountId) {
+  const unrelated = (await createGame()).id;
+  const unrelatedPage = await prepareGame(unrelated);
+  const gameId = (await createGame()).id;
+  const page = await prepareGame(gameId);
+  const prepared = await readState(page, accountId);
+  const original = prepared.grants.find((grant) => grant.gameId === gameId);
+  const other = prepared.grants.find((grant) => grant.gameId === unrelated);
+  require_('two exact replay scopes have genuine signed grants', original?.signature && other?.signature, prepared);
+  await addScopedDenial(page, accountId, original.key);
+  await unrelatedPage.close();
+  await context.close();
+  context = await launchBrowser();
+  context.setDefaultTimeout(30000);
+  await context.setOffline(true);
+  const negative = await context.newPage();
+  const negativeResponse = await negative.goto(`${baseUrl}/games/${gameId}`);
+  await negative.getByLabel('Username or email').waitFor();
+  const denied = await readState(negative, accountId);
+  check('the denied genuine replay reaches a definitive negative recovery decision after restart',
+    negativeResponse.headers()['x-hnefatafl-offline-recovery'] === '1' &&
+      await recoveryBoard(negative).count() === 0 && denied.markers.length > 0, denied);
+  await context.setOffline(false);
   await loginApi();
-  const accountId = session.account.id;
+  const owner = await context.newPage();
+  await owner.goto(baseUrl + '/dashboard');
+  await authenticated(owner);
+  await addScopedDenial(owner, accountId, other.key);
+  const before = await readState(owner, accountId);
+  const beforeMetrics = (await getJson('/api/analysis/metrics')).counters;
+  const freshPage = await prepareGame(gameId);
+  const after = await readState(freshPage, accountId);
+  const fresh = after.grants.find((grant) => grant.key === original.key);
+  report.phases.exactScope = { prepared, denied, before, after };
+  require_('the previously denied exact scope receives a fresh signed grant and clears its marker',
+    fresh?.epoch === after.epoch && fresh?.signature && fresh.signature !== original.signature &&
+      fresh.issuedAt >= original.issuedAt && fresh.expiresAt > fresh.issuedAt &&
+      !(await scopedDenied(freshPage, accountId, original.key)), { fresh, original });
+  check('the newer unrelated marker survives exact-scope reauthorization',
+    await scopedDenied(freshPage, accountId, other.key) &&
+      after.markers.length === 1 && before.markers.includes(after.markers[0]), after.markers);
+
+  await context.close();
+  context = await launchBrowser();
+  context.setDefaultTimeout(30000);
+  await context.setOffline(true);
+  const restarted = await context.newPage();
+  await restarted.addInitScript(observeBrowserAnalysis);
+  const requests = [];
+  restarted.on('request', (request) => {
+    if (/\/api\/.+\/analysis$/.test(new URL(request.url()).pathname)) requests.push(request.url());
+  });
+  await restarted.goto(`${baseUrl}/games/${gameId}`);
+  await recoveryBoard(restarted).waitFor();
+  await analyzeButton(restarted).click();
+  await restarted.locator('.agent-estimate').first().waitFor();
+  const afterRestart = await readState(restarted, accountId);
+  const workerTrace = await events(restarted);
+  await context.setOffline(false);
+  const afterMetrics = (await getJson('/api/analysis/metrics')).counters;
+  report.phases.exactScope.restart = { afterRestart, workerTrace, requests, beforeMetrics, afterMetrics };
+  check('the formerly denied scope restores immediately and computes locally with its unchanged signed expiry',
+    workerTrace.some(({ type, action, ok }) => type === 'received' && action === 'analysis' && ok) &&
+      requests.length === 0 && afterRestart.grants.some((grant) => grant.key === fresh.key &&
+        grant.signature === fresh.signature && grant.expiresAt === fresh.expiresAt));
+  check('exact-scope reauthorization and offline analysis preserve optional server counters',
+    (beforeMetrics.admitted ?? null) === (afterMetrics.admitted ?? null) &&
+      (beforeMetrics.fallback_request ?? null) === (afterMetrics.fallback_request ?? null));
+  // Subsequent tests need a new replay, with no younger competing tab work.
+  await restarted.close();
+}
+
+const recoveryBoard = (page) => page.locator('.analysis-recovery-board');
+const analyzeButton = (page) => page.getByRole('button', { name: 'Analyze this position' });
+const authorizationEnded = (page) =>
+  page.getByRole('alert').filter({ hasText: 'Offline analysis authorization has ended' });
+const activeOwnership = (page) => page.evaluate(async () =>
+  (await navigator.locks.query()).held
+    .map(({ name }) => name).filter((name) => name.startsWith('hnefatafl-analysis-')),
+);
+const executionOwned = (locks) =>
+  locks.some((name) => name.startsWith('hnefatafl-analysis-local-owner:'));
+const events = (page) => page.evaluate(() => window.__analysisProbeEvents);
+
+async function recoveryPage(gameId, configure) {
+  const page = await context.newPage();
+  await page.addInitScript(observeBrowserAnalysis);
+  if (configure) await configure(page);
+  // Only this reader loses API reachability. Other tabs can perform actual
+  // authenticated transitions against the same origin and persistent state.
+  await page.route('**/api/**', (route) => route.abort('connectionfailed'));
+  await page.goto(`${baseUrl}/games/${gameId}`);
+  await recoveryBoard(page).waitFor();
+  return page;
+}
+
+async function warmAndAdvance(page) {
+  await analyzeButton(page).click();
+  await page.locator('.agent-estimate').first().waitFor();
+  const previous = page.getByRole('button', { name: 'Previous position' });
+  if (await previous.isEnabled()) await previous.click();
+  else await page.getByRole('button', { name: 'Next position' }).click();
+}
+
+async function holdInsideComputation(page) {
+  const worker = page.workers().find((candidate) => new URL(candidate.url()).pathname.endsWith('/worker.js'));
+  if (!worker) throw new Error('The initialized production classical worker was not found');
+  await worker.evaluate(() => {
+    // The marker is emitted from the Python analyze_position call frame, after
+    // native Worker delivery and Pyodide dispatch. Hold that frame briefly so
+    // a separate tab or the test clock can cross the authorization boundary.
+    const gate = new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer);
+    runtime.globals.set('_probe_computing', () => {
+      self.postMessage({ probeComputing: true });
+      Atomics.wait(gate, 0, 0, 5000);
+    });
+    const run = runtime.runPython.bind(runtime);
+    run([
+      'def _probe_profile(frame, event, _arg):',
+      '    if event == "call" and frame.f_code.co_name == "analyze_position":',
+      '        sys.setprofile(None)',
+      '        _probe_computing()',
+    ].join('\n'));
+    runtime.runPython = (code, ...rest) => {
+      if (code !== 'dispatch(spike_request)') return run(code, ...rest);
+      run('sys.setprofile(_probe_profile)');
+      try {
+        return run(code, ...rest);
+      } finally {
+        run('sys.setprofile(None)');
+      }
+    };
+  });
+}
+
+async function waitForExecutionSettlement(page) {
+  await page.waitForFunction(async () => !(await navigator.locks.query()).held.some(
+    ({ name }) => name.startsWith('hnefatafl-analysis-local-owner:'),
+  ), { timeout: 30000 });
+  return activeOwnership(page);
+}
+
+async function verifyWorkerExpiry(accountId, gameId, boundaryType) {
+  const phases = {
+    insideComputation: 'expiryInsideActualComputation',
+    heldResult: 'expiryWithActualResultHeld',
+    heldInitialization: 'expiryWhileAwaitingActualInitialization',
+  };
+  const phase = phases[boundaryType];
+  const beforeMetrics = (await getJson('/api/analysis/metrics')).counters;
+  const page = await recoveryPage(gameId);
+  const optionalRequests = [];
+  page.on('request', (request) => {
+    if (/\/api\/.+\/analysis$/.test(new URL(request.url()).pathname)) optionalRequests.push(request.url());
+  });
+  if (boundaryType !== 'heldInitialization') await warmAndAdvance(page);
+  const before = await readState(page, accountId);
+  if (boundaryType === 'insideComputation') await holdInsideComputation(page);
+  else {
+    await page.evaluate((type) => {
+      if (type === 'heldResult') window.__analysisProbeHoldResult = true;
+      else window.__analysisProbeHoldInitialization = true;
+    }, boundaryType);
+  }
+  await analyzeButton(page).click();
+  await page.waitForFunction(
+    (type) => window.__analysisProbeEvents.some((event) => event.type === type),
+    boundaryType,
+    { timeout: 30000 },
+  );
+  const outstanding = await activeOwnership(page);
+  const beforeExpiry = await events(page);
+  const boundary = beforeExpiry.findLastIndex(({ type }) => type === boundaryType);
+  const signedExpiry = before.grants.find((grant) => grant.gameId === gameId)?.expiresAt;
+  require_(phase + ' reaches the immutable signed deadline with genuine work owned',
+    Boolean(signedExpiry) && executionOwned(outstanding), { signedExpiry, outstanding, beforeExpiry });
+  await page.evaluate((expiresAt) => {
+    const real = Date.now.bind(Date);
+    const advance = Math.max(1, expiresAt * 1000 - real() + 10);
+    Date.now = () => real() + advance;
+    window.dispatchEvent(new Event('focus'));
+  }, signedExpiry);
+  await authorizationEnded(page).waitFor();
+  const settled = await waitForExecutionSettlement(page);
+  if (boundaryType !== 'insideComputation') {
+    await page.evaluate(() => window.__analysisProbeReleaseResults());
+  }
+  const after = await readState(page, accountId);
+  const afterMetrics = (await getJson('/api/analysis/metrics')).counters;
+  const trace = await events(page);
+  report.phases[phase] = { outstanding, settled, trace, before, after, beforeMetrics, afterMetrics, optionalRequests };
+  check(phase + ' retires the actual worker and releases the execution lock',
+    trace.slice(boundary + 1).some(({ type }) => type === 'terminated') && !executionOwned(settled));
+  check(phase + ' suppresses stale publication and never renews authorization or falls back',
+    (await recoveryBoard(page).count()) === 0 && (await page.locator('.agent-estimate').count()) === 0 &&
+      optionalRequests.length === 0 && JSON.stringify(before.grants) === JSON.stringify(after.grants) &&
+      (beforeMetrics.admitted ?? null) === (afterMetrics.admitted ?? null) &&
+      (beforeMetrics.fallback_request ?? null) === (afterMetrics.fallback_request ?? null));
+  await page.close();
+}
+
+async function verifyOriginatingLogout(accountId, gameId) {
+  const missed = await recoveryPage(gameId, (page) => page.addInitScript(() => {
+    const channelName = 'hnefatafl-analysis-invalidation-v1';
+    window.__missedInvalidations = [];
+    window.BroadcastChannel = class extends window.BroadcastChannel {
+      constructor(name) {
+        super(name);
+        if (name !== channelName) return;
+        this.addEventListener('message', (event) => {
+          window.__missedInvalidations.push('broadcast');
+          event.stopImmediatePropagation();
+        });
+      }
+    };
+    window.addEventListener('storage', (event) => {
+      if (event.key === channelName) {
+        window.__missedInvalidations.push('storage');
+        event.stopImmediatePropagation();
+      }
+    });
+  }));
+  const revoker = await context.newPage();
+  await revoker.goto(baseUrl + '/dashboard');
+  await authenticated(revoker);
+  await revoker.getByRole('button', { name: /Account menu for/ }).click();
+  const running = await recoveryPage(gameId);
+  await warmAndAdvance(running);
+  await holdInsideComputation(running);
+  const before = await readState(running, accountId);
+  const beforeMetrics = (await getJson('/api/analysis/metrics')).counters;
+  const requests = [];
+  running.on('request', (request) => {
+    if (/\/api\/.+\/analysis$/.test(new URL(request.url()).pathname)) requests.push(request.url());
+  });
+  await analyzeButton(running).click();
+  await running.waitForFunction(() => window.__analysisProbeEvents.some(
+    ({ type }) => type === 'insideComputation'), undefined, { timeout: 30000 });
+  const occupied = await activeOwnership(running);
+  const loginResponse = revoker.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/auth/logout' &&
+      response.request().method() === 'POST',
+  );
+  await revoker.getByRole('menuitem', { name: 'Log out' }).click();
+  const logoutStatus = (await loginResponse).status();
+  await revoker.getByLabel('Username or email').waitFor();
+  const committed = await waitForState(revoker, accountId, (state) =>
+    state.epoch > before.epoch && state.grants.every((grant) => grant.account !== accountId), 30000);
+  await missed.waitForFunction(() => window.__missedInvalidations.length > 0);
+  await authorizationEnded(running).waitFor();
+  const settled = await waitForExecutionSettlement(running);
+  const runningTrace = await events(running);
+  const missedMessages = await missed.evaluate(() => window.__missedInvalidations);
+  report.phases.originatingLogout = { before, committed, logoutStatus, occupied, settled,
+    runningTrace, missedMessages, requests, beforeMetrics };
+  check('a second tab commits genuine logout and advances the stored account epoch',
+    logoutStatus === 200 && committed.epoch > before.epoch && committed.grants.length === 0 &&
+      committed.contexts.length === 0);
+  check('genuine revocation during computation removes the recovery UI and settles its work',
+    executionOwned(occupied) && !executionOwned(settled) &&
+      runningTrace.some(({ type }) => type === 'terminated') &&
+      await recoveryBoard(running).count() === 0 && requests.length === 0);
+
+  await context.close();
+  context = await launchBrowser();
+  context.setDefaultTimeout(30000);
+  const restarted = await context.newPage();
+  await context.setOffline(true);
+  const offlineShell = await restarted.goto(`${baseUrl}/games/${gameId}`);
+  await restarted.getByLabel('Username or email').waitFor();
+  const restartedState = await readState(restarted, accountId);
+  report.phases.originatingLogout.afterRestart = restartedState;
+  check('a reader that missed coordination cannot restore the committed obsolete grant after restart',
+    missedMessages.length > 0 && restartedState.grants.length === 0 &&
+      restartedState.epoch === committed.epoch && await recoveryBoard(restarted).count() === 0 &&
+      offlineShell.headers()['x-hnefatafl-offline-recovery'] === '1');
+  await context.setOffline(false);
+  await loginApi();
+  const afterMetrics = (await getJson('/api/analysis/metrics')).counters;
+  report.phases.originatingLogout.afterMetrics = afterMetrics;
+  check('genuine revocation preserves optional server counters',
+    (afterMetrics.admitted ?? null) === (beforeMetrics.admitted ?? null) &&
+      (afterMetrics.fallback_request ?? null) === (beforeMetrics.fallback_request ?? null));
+  const authorized = await prepareGame(gameId);
+  const fresh = await readState(authorized, accountId);
+  const recovered = await recoveryPage(gameId);
+  await analyzeButton(recovered).click();
+  await recovered.locator('.agent-estimate').first().waitFor();
+  report.phases.originatingLogout.restored = { fresh, local: await events(recovered) };
+  check('subsequent genuine applicable authorization restores real local analysis',
+    fresh.grants.some((grant) => grant.gameId === gameId && grant.epoch === committed.epoch) &&
+      (await events(recovered)).some(({ type, action, ok }) => type === 'received' && action === 'analysis' && ok));
+  await recovered.close();
+  await authorized.close();
+}
+
+async function verifyBrowserLifecycle(gameId) {
+  const page = await recoveryPage(gameId);
+  const cdp = await context.newCDPSession(page);
+  const denied = [];
+  cdp.on('Page.backForwardCacheNotUsed', ({ notRestoredExplanations }) => {
+    denied.push(...notRestoredExplanations.map(({ reason }) => reason));
+  });
+  try {
+    await cdp.send('Page.enable');
+    await page.evaluate(() => {
+      document.addEventListener('freeze', () => sessionStorage.setItem('probe-freeze', 'true'));
+      document.addEventListener('resume', () => sessionStorage.setItem('probe-resume', 'true'));
+      window.addEventListener('pageshow', (event) => {
+        sessionStorage.setItem('probe-pageshow-persisted', String(event.persisted));
+      });
+    });
+    await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+    await recoveryBoard(page).waitFor();
+    const lifecycle = await page.evaluate(() => ({
+      freeze: sessionStorage.getItem('probe-freeze') === 'true',
+      resume: sessionStorage.getItem('probe-resume') === 'true',
+    }));
+    await page.goto(baseUrl + '/favicon.svg');
+    const navigationFailure = await page.goBack({ waitUntil: 'commit', timeout: 8000 })
+      .then(() => null, (error) => error.message);
+    await page.waitForURL(`${baseUrl}/games/${gameId}`, { waitUntil: 'commit' });
+    await recoveryBoard(page).waitFor();
+    const restored = await page.evaluate(() => sessionStorage.getItem('probe-pageshow-persisted') === 'true');
+    report.phases.chromiumLifecycle = {
+      ...lifecycle, backForwardCacheRestored: restored, reasons: denied, navigationFailure,
+    };
+    check('Chromium restores and revalidates the recovery document from the back-forward cache',
+      restored && await recoveryBoard(page).isVisible());
+  } finally {
+    await cdp.detach();
+    await page.close();
+  }
+}
+
+async function verifyRegistrationAndReset() {
+  const username = 'Lifecycle' + Date.now().toString(36);
+  const email = username.toLowerCase() + '@example.test';
+  const replacementPassword = password + '-reset';
+  const browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    args: ['--disable-dev-shm-usage', '--renderer-process-limit=3'],
+  });
+  const isolated = await browser.newContext();
+  const page = await isolated.newPage();
+  const registration = [];
+  page.on('response', (response) => {
+    const route = new URL(response.url()).pathname;
+    if (route === formsPath || route.startsWith('/api/auth/')) {
+      registration.push({ route, status: response.status() });
+    }
+  });
+  const getMail = async (purpose) => {
+    const until = Date.now() + 20000;
+    do {
+      const entries = (await readFile(accountMail, 'utf8')).split('\n').filter(Boolean).map(JSON.parse);
+      const message = entries.find((entry) => entry.recipient === email && entry.purpose === purpose);
+      if (message) {
+        if (new URL(message.link).origin !== new URL(baseUrl).origin) {
+          throw new Error('Captured fixture mail does not target the validated origin');
+        }
+        return message.link;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } while (Date.now() < until);
+    throw new Error('The fixture did not deliver account mail for ' + purpose);
+  };
+  try {
+    await page.goto(baseUrl + '/register');
+    await page.getByLabel('Username', { exact: true }).fill(username);
+    await page.getByLabel('Email address').fill(email);
+    await page.getByLabel('Password', { exact: true }).fill(password);
+    await page.getByLabel('Confirm password').fill(password);
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await page.getByRole('heading', { name: 'Verify your email' }).waitFor();
+    await page.goto(await getMail('verify'));
+    await page.getByRole('button', { name: 'Verify email', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Email verified' }).waitFor();
+    const olderSession = await isolated.request.post(baseUrl + '/api/auth/login', {
+      headers: { Origin: baseUrl },
+      data: { identity: username, password },
+    });
+    await page.goto(baseUrl + '/forgot-password');
+    await page.getByLabel('Email address').fill(email);
+    await page.getByRole('button', { name: 'Send email' }).click();
+    await page.getByRole('status').filter({ hasText: 'If the address is eligible' }).waitFor();
+    await page.goto(await getMail('reset'));
+    await page.getByLabel('Password', { exact: true }).fill(replacementPassword);
+    await page.getByLabel('Confirm password').fill(replacementPassword);
+    await page.getByRole('button', { name: 'Set new password' }).click();
+    await page.getByRole('status').filter({ hasText: 'Password reset.' }).waitFor();
+    const oldSessionStatus = (await isolated.request.get(baseUrl + '/api/auth/me')).status();
+    report.phases.deferredRegistrationAndReset = { requests: registration, oldSessionStatus };
+    check('the production AccountForms chunk handles registration, confirmation and password reset',
+      olderSession.ok() && registration.some(({ route, status }) => route === formsPath && status === 200) &&
+      oldSessionStatus === 401, report.phases.deferredRegistrationAndReset);
+    return { identity: username, password: replacementPassword };
+  } finally {
+    await browser.close();
+  }
+}
+
+async function verifyDeferredAuthentication(accountId, gameId, otherAccount) {
+  for (const page of context.pages()) if (page.url() !== 'about:blank') await page.close();
+  const current = await context.newPage();
+  await current.goto(baseUrl + '/favicon.svg');
+  const prepared = await readState(current, accountId);
+  await current.close();
+  const loggedOut = await context.request.post(baseUrl + '/api/auth/logout', { headers: headers(), data: {} });
+  await writeFile(faultFile, JSON.stringify({ paths: [invalidationPath] }));
+  const startup = await context.newPage();
+  const cdp = await context.newCDPSession(startup);
+  await cdp.send('Network.setBypassServiceWorker', { bypass: true });
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+  const failures = [];
+  const unexpected = [];
+  startup.on('pageerror', (error) => unexpected.push(error.message));
+  startup.on('response', (response) => {
+    if (new URL(response.url()).pathname === invalidationPath && response.status() === 503) {
+      failures.push(invalidationPath);
+    }
+  });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await startup.route('**/api/auth/me', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const rejection = startup.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/auth/me');
+  try {
+    await startup.goto(baseUrl + '/login', { waitUntil: 'commit' });
+    await startup.getByRole('status').filter({ hasText: 'Loading your session' }).waitFor();
+  } finally {
+    release();
+  }
+  const startupStatus = (await rejection).status();
+  await startup.getByLabel('Username or email').waitFor();
+  const known = await readState(startup, accountId);
+  report.phases.deferredStartupRejection = { startupStatus, known, prepared, failures: [...failures], unexpected };
+  require_('known startup rejection persists eager denial when the deferred module fails',
+    loggedOut.status() === 200 && startupStatus === 401 && failures.includes(invalidationPath) &&
+    known.markers.length > prepared.markers.length &&
+    known.grants.some((grant) => grant.gameId === gameId) && known.epoch === prepared.epoch,
+    report.phases.deferredStartupRejection);
+  check('a missing startup invalidation module completes loading without an uncaught error',
+    unexpected.length === 0, unexpected);
+
+  const missing = await context.newPage();
+  const missingSession = await context.newCDPSession(missing);
+  await missingSession.send('Network.setBypassServiceWorker', { bypass: true });
+  await missingSession.send('Network.setCacheDisabled', { cacheDisabled: true });
+  await writeFile(faultFile, JSON.stringify({ paths: [invalidationPath, formsPath] }));
+  let formsFailures = 0;
+  missing.on('response', (response) => {
+    if (new URL(response.url()).pathname === formsPath && response.status() === 503) {
+      formsFailures += 1;
+    }
+  });
+  await missing.goto(baseUrl + '/login');
+  const loadFailure = missing.getByRole('alert').filter({ hasText: 'This page could not be loaded.' });
+  await loadFailure.waitFor();
+  report.phases.missingAccountForms = { chunk: formsPath, alert: await loadFailure.innerText(), formsFailures };
+  await writeFile(faultFile, JSON.stringify({ paths: [invalidationPath] }));
+  await loadFailure.getByRole('button', { name: 'Retry' }).click();
+  await missing.getByLabel('Username or email').waitFor();
+  check('missing AccountForms announces failure and reload restores the deferred form', formsFailures > 0);
+  await missing.close();
+
+  if (otherAccount) {
+    const beforeSwap = await readState(startup, accountId);
+    const switched = await context.request.post(baseUrl + '/api/auth/login', {
+      data: otherAccount,
+      headers: { Origin: baseUrl },
+    });
+    require_('the registered account signs in with its reset password', switched.status() === 200);
+    const incoming = await switched.json();
+    await startup.goto(baseUrl + '/dashboard');
+    await authenticated(startup);
+    const afterSwap = await readState(startup, accountId);
+    const owner = await startup.evaluate(() => localStorage.getItem('hnefatafl-account-cache'));
+    report.phases.deferredAccountReplacement = { owner, beforeSwap, afterSwap, failures: [...failures] };
+    check('account replacement eagerly denies the departing account while the invalidation chunk is missing',
+      owner === incoming.account.id && owner !== accountId &&
+      afterSwap.markers.length > beforeSwap.markers.length && afterSwap.epoch === beforeSwap.epoch);
+    session = incoming;
+    await context.request.post(baseUrl + '/api/auth/logout', { headers: headers(), data: {} });
+  }
+  await startup.close();
+  await rm(faultFile, { force: true });
+
+  await context.close();
+  context = await launchBrowser();
+  context.setDefaultTimeout(30000);
+  const denied = await context.newPage();
+  await context.setOffline(true);
+  const response = await denied.goto(`${baseUrl}/games/${gameId}`);
+  await denied.getByLabel('Username or email').waitFor();
+  check('the eager denial survives an offline browser restart without restoring protected content',
+    response.headers()['x-hnefatafl-offline-recovery'] === '1' && await recoveryBoard(denied).count() === 0);
+  await context.setOffline(false);
+  await denied.goto(baseUrl + '/login');
+  await denied.getByLabel('Username or email').fill('Odin');
+  await denied.getByLabel('Password', { exact: true }).fill(password);
+  await denied.getByRole('button', { name: 'Log in', exact: true }).click();
+  await authenticated(denied);
+  session = await getJson('/api/auth/me');
+  const next = await prepareGame(gameId);
+  const fresh = await readState(next, accountId);
+  report.phases.deferredAuthenticationRepaired = { fresh };
+  check('fresh authenticated preparation settles eager denial and commits a new signed grant',
+    fresh.epoch > known.epoch && fresh.markers.length === 0 &&
+      fresh.grants.some((grant) => grant.gameId === gameId && grant.signature &&
+        !known.grants.some((old) => old.signature === grant.signature)));
+}
+
+async function verifyPriorRegression(accountId) {
   const game = await createGame();
   const gameId = game.id;
 
@@ -418,12 +992,12 @@ try {
 
   log('A1: offline restart before fresh authorization must not restore recovery');
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   let offline = await context.newPage();
   await offline.goto(`${baseUrl}/games/${gameId}`, { waitUntil: 'load' });
-  await offline.waitForSelector('h1', { timeout: 120_000 });
+  await offline.getByLabel('Username or email').waitFor({ timeout: 120_000 });
   const deniedHeading = (await offline.locator('h1').first().textContent()) ?? '';
   report.phases.offlineBeforeFresh = { heading: deniedHeading };
   check(
@@ -434,7 +1008,7 @@ try {
   await context.close();
 
   log('A1: fresh applicable authorization with an immediate offline restart');
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await loginApi();
   page = await context.newPage();
@@ -479,7 +1053,7 @@ try {
   // No reload, analysis request or preparation between this preparation and the
   // restart: the first fresh preparation itself must survive.
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   offline = await context.newPage();
@@ -516,7 +1090,7 @@ try {
   await context.close();
 
   log('A1: second prepared replay and unrelated denied scope');
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await loginApi();
   const secondGame = await createGame();
@@ -605,12 +1179,12 @@ try {
 
   log('A1c: unrelated denied replay across a complete browser restart');
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   const deniedPage = await context.newPage();
   await deniedPage.goto(`${baseUrl}/games/${secondGameId}`, { waitUntil: 'load' });
-  await deniedPage.waitForSelector('h1', { timeout: 120_000 });
+  await deniedPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
   const deniedReplayHeading = (await deniedPage.locator('h1').first().textContent()) ?? '';
   report.phases.deniedReplayRestart = {
     heading: deniedReplayHeading,
@@ -635,7 +1209,7 @@ try {
   await context.close();
 
   log('A1a: deferred reconciliation after a failed login invalidation');
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await loginApi();
   const thirdGame = await createGame();
@@ -714,12 +1288,12 @@ try {
     },
   );
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   const deferredOffline = await context.newPage();
   await deferredOffline.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
-  await deferredOffline.waitForSelector('h1', { timeout: 120_000 });
+  await deferredOffline.getByLabel('Username or email').waitFor({ timeout: 120_000 });
   const deferredHeading = (await deferredOffline.locator('h1').first().textContent()) ?? '';
   report.phases.deferredOfflineRestart = { heading: deferredHeading };
   check(
@@ -742,7 +1316,7 @@ try {
 
   log('A1b: neural failed-invalidation restart');
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await loginApi();
   const neuralModels = await getJson('/api/browser-analysis/models');
@@ -840,7 +1414,7 @@ try {
   );
   const neuralMetricsBefore = (await getJson('/api/analysis/metrics')).counters;
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   const neuralOffline = await context.newPage();
@@ -885,7 +1459,7 @@ try {
     );
   }
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await loginApi();
   const neuralMetricsAfter = (await getJson('/api/analysis/metrics')).counters;
@@ -906,9 +1480,9 @@ try {
   await authenticated(lifecyclePrepare);
   await openAnalytics(lifecyclePrepare);
   await lifecyclePrepare.close();
-  // A2: expiry during active search and delayed publication.
+  // A2 regression: the outgoing request is held before native worker dispatch.
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   let lifecyclePage = await context.newPage();
@@ -936,21 +1510,21 @@ try {
   const expiredLocal = await lifecyclePage.evaluate(() => window.__iiLocal);
   await lifecyclePage.evaluate(() => window.__iiRelease?.());
   await lifecyclePage.waitForTimeout(500);
-  report.phases.expiryDuringSearch = { text: expiredText.slice(0, 400), local: expiredLocal };
+  report.phases.expiryWithDispatchPending = { text: expiredText.slice(0, 400), local: expiredLocal };
   check(
-    'expiry during active search hides protected content',
+    'expiry while local dispatch is pending hides protected content',
     /authorization has ended|expired/i.test(expiredText) &&
       (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0,
     expiredText.slice(0, 300),
   );
   check(
-    'a delayed result after expiry is not published',
+    'releasing the held outbound request after expiry publishes no result',
     (await lifecyclePage.locator('.agent-estimate').count()) === 0,
     null,
   );
-  // A2: known revocation while protected content is visible.
+  // A2 controlled notification response. The invented message is not durable revocation.
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   lifecyclePage = await context.newPage();
@@ -985,17 +1559,17 @@ try {
     { timeout: 60_000 },
   );
   const revokedText = await lifecyclePage.locator('main').innerText();
-  report.phases.revocationWhileVisible = { text: revokedText.slice(0, 400) };
+  report.phases.controlledInvalidationNotification = { text: revokedText.slice(0, 400) };
   check(
-    'a known revocation removes visible protected recovery content',
+    'a controlled invalidation notification removes visible protected recovery content',
     /authorization has ended/i.test(revokedText) &&
       (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0,
     revokedText.slice(0, 300),
   );
 
-  // A3: hidden/foreground transitions and backward-clock expiry.
+  // A3: controlled visibility events and clock injection.
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   lifecyclePage = await context.newPage();
@@ -1041,6 +1615,37 @@ try {
       (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0,
     clockText.slice(0, 300),
   );
+}
+
+try {
+  context = await launchBrowser();
+  context.setDefaultTimeout(30000);
+  report.environment.chromium = await context.pages()[0].evaluate(() => navigator.userAgent);
+  await loginApi();
+  const accountId = session.account.id;
+  if (!residualOnly) {
+    context.setDefaultTimeout(120_000);
+    await verifyPriorRegression(accountId);
+    await context.close();
+    context = await launchBrowser();
+    context.setDefaultTimeout(30000);
+    await loginApi();
+  }
+  log('KK03: genuine reauthorization of the previously denied exact scope');
+  await verifyExactScope(accountId);
+  log('KK02: expiry inside real Python computation and with a completed result held');
+  const lifecycleGame = (await createGame()).id;
+  await (await prepareGame(lifecycleGame)).close();
+  await verifyWorkerExpiry(accountId, lifecycleGame, 'insideComputation');
+  await verifyWorkerExpiry(accountId, lifecycleGame, 'heldResult');
+  await verifyWorkerExpiry(accountId, lifecycleGame, 'heldInitialization');
+  log('KK01: originating cross-tab logout, settlement and browser restart');
+  await verifyOriginatingLogout(accountId, lifecycleGame);
+  log('Chromium freeze, resume and history restoration');
+  await verifyBrowserLifecycle(lifecycleGame);
+  log('B6: deferred forms, known startup rejection and account replacement');
+  const otherAccount = accountMail ? await verifyRegistrationAndReset() : null;
+  await verifyDeferredAuthentication(accountId, lifecycleGame, otherAccount);
 } catch (error) {
   report.error = { message: error?.message ?? String(error) };
   check('the authorization lifecycle probe completed every phase', false, report.error);
@@ -1052,7 +1657,15 @@ try {
   } catch {
     /* Already closed. */
   }
-  if (output) await writeFile(output, JSON.stringify(report, null, 2));
+  await rm(faultFile, { force: true });
+  if (output) {
+    // Record exact signature equality without publishing a usable grant artifact.
+    const redactSignature = (key, value) =>
+      key === 'signature' && typeof value === 'string'
+        ? createHash('sha256').update(value).digest('hex')
+        : value;
+    await writeFile(output, JSON.stringify(report, redactSignature, 2) + '\n');
+  }
   await removeProbeDirectory(profileHandle, PROBE);
   console.log(
     JSON.stringify(

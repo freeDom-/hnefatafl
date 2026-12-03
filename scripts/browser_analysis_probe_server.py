@@ -23,6 +23,7 @@ barrier enabled and the same validation.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import hashlib
 import hmac
 import json
@@ -40,7 +41,9 @@ FIXTURE_KIND = "hnefatafl-browser-analysis-fixture"
 PROBE_KIND = "hnefatafl-browser-probe"
 TRUE_VALUES = {"1", "true", "yes", "on"}
 ALLOWED_ENVS = {"development", "test"}
-ALLOWED_MODES = {"browser_preferred"}
+PROBE_MODES = ("browser_preferred", "server_only", "disabled")
+LIFECYCLE_PROBE = "verify_browser_analysis_service_worker"
+AUTHORIZATION_PROBE = "verify_browser_analysis_authorization_lifecycle"
 
 
 class LauncherConfigurationError(RuntimeError):
@@ -114,8 +117,10 @@ def ensure_control_dir(control_dir: Path, probe: str) -> Path:
     return resolved
 
 
-def enforce_environment(data_dir: Path) -> dict:
+def enforce_environment(data_dir: Path, analysis_mode: str = "browser_preferred") -> dict:
     """Reject conflicting inherited settings, then pin the isolated values."""
+    if analysis_mode not in PROBE_MODES:
+        raise LauncherConfigurationError(f"Unsupported fixture analysis mode: {analysis_mode!r}")
     resolved = str(data_dir.resolve())
     conflict = []
 
@@ -131,8 +136,8 @@ def enforce_environment(data_dir: Path) -> dict:
         conflict.append(f"HNEFATAFL_ENV={inherited_env!r} is not a test environment")
 
     inherited_mode = os.environ.get("HNEFATAFL_ANALYSIS_MODE")
-    if inherited_mode and inherited_mode not in ALLOWED_MODES:
-        conflict.append(f"HNEFATAFL_ANALYSIS_MODE={inherited_mode!r} is not browser_preferred")
+    if inherited_mode and inherited_mode != analysis_mode:
+        conflict.append(f"HNEFATAFL_ANALYSIS_MODE={inherited_mode!r} is not {analysis_mode}")
 
     inherited_enabled = os.environ.get("HNEFATAFL_BROWSER_ANALYSIS_ENABLED")
     if inherited_enabled and inherited_enabled.strip().lower() not in TRUE_VALUES:
@@ -148,7 +153,7 @@ def enforce_environment(data_dir: Path) -> dict:
     os.environ["HNEFATAFL_DATA_DIR"] = resolved
     os.environ["HNEFATAFL_ENV"] = "development"
     os.environ["HNEFATAFL_BROWSER_ANALYSIS_ENABLED"] = "1"
-    os.environ["HNEFATAFL_ANALYSIS_MODE"] = "browser_preferred"
+    os.environ["HNEFATAFL_ANALYSIS_MODE"] = analysis_mode
     return {
         "data_dir": resolved,
         "env": os.environ["HNEFATAFL_ENV"],
@@ -168,9 +173,17 @@ def serve(
     hold_advisor: bool = False,
     hold_seconds: float = 900.0,
     probe: str | None = None,
+    analysis_mode: str = "browser_preferred",
+    capture_account_mail: bool = False,
 ) -> None:
     fixture = validate_fixture(data_dir)
-    settings = enforce_environment(data_dir)
+    if analysis_mode != "browser_preferred" and probe != LIFECYCLE_PROBE:
+        raise LauncherConfigurationError("Lifecycle controls require the loopback lifecycle probe")
+    if probe in {LIFECYCLE_PROBE, AUTHORIZATION_PROBE} and host != "127.0.0.1":
+        raise LauncherConfigurationError("Browser lifecycle probes require a loopback listener")
+    if capture_account_mail and (probe != AUTHORIZATION_PROBE or host != "127.0.0.1"):
+        raise LauncherConfigurationError("Mail capture requires the loopback authorization probe")
+    settings = enforce_environment(data_dir, analysis_mode)
     if control_dir is None or probe is None:
         raise LauncherConfigurationError(
             "A probe launcher requires --control-dir and --probe ownership identity"
@@ -227,8 +240,36 @@ def serve(
     )
 
     import uvicorn
+    from fastapi.responses import PlainTextResponse, Response
 
-    from hnefatafl.server import app
+    from hnefatafl.server import app, create_app
+
+    if capture_account_mail:
+        from hnefatafl.account_mail import AccountSettings
+
+        mailbox = control / "account-mail.jsonl"
+        # Exclusive creation keeps test mail and its single-use tokens within
+        # this launcher's owned directory.
+        with mailbox.open("x", encoding="utf-8"):
+            pass
+
+        class FixtureMail:
+            def send(self, recipient: str, purpose: str, link: str) -> None:
+                with mailbox.open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps({"recipient": recipient, "purpose": purpose, "link": link})
+                        + "\n"
+                    )
+
+        settings_ = replace(
+            AccountSettings(),
+            enabled=True,
+            public_origin=f"http://127.0.0.1:{port}",
+            sender="fixture@example.test",
+            smtp_host="fixture.invalid",
+            poll_seconds=1,
+        )
+        app = create_app(resolved_data, account_settings=settings_, mail_transport=FixtureMail())
 
     @app.middleware("http")
     async def probe_listener_handshake(request, call_next):
@@ -239,7 +280,25 @@ def serve(
         the launcher's protected handshake file.
         """
         challenge = request.headers.get("x-hnefatafl-probe-challenge")
-        response = await call_next(request)
+        path = request.url.path
+        fault = (
+            _read_json(control / "asset-fault.json")
+            if probe in {LIFECYCLE_PROBE, AUTHORIZATION_PROBE}
+            else None
+        )
+        broken_assets = fault.get("paths") if fault else None
+        if (
+            isinstance(broken_assets, list)
+            and path in broken_assets
+            and (path == "/index.html" or path.startswith("/assets/"))
+        ):
+            response = PlainTextResponse("Fixture asset unavailable", status_code=503)
+        elif probe == LIFECYCLE_PROBE and path == "/probe-unrelated/worker.js":
+            response = Response(
+                "/* independent fixture registration */", media_type="text/javascript"
+            )
+        else:
+            response = await call_next(request)
         if challenge and 8 <= len(challenge) <= 128:
             response.headers["x-hnefatafl-probe-proof"] = hmac.new(
                 launcher_secret.encode("utf-8"), challenge.encode("utf-8"), hashlib.sha256
@@ -304,6 +363,8 @@ def cli(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--hold-advisor", action="store_true")
     parser.add_argument("--hold-seconds", type=float, default=900.0)
     parser.add_argument("--probe", required=True, help="Probe ownership identity")
+    parser.add_argument("--analysis-mode", choices=PROBE_MODES, default=PROBE_MODES[0])
+    parser.add_argument("--capture-account-mail", action="store_true")
     args = parser.parse_args(argv)
     try:
         serve(
@@ -316,6 +377,8 @@ def cli(argv: Sequence[str] | None = None) -> int:
             hold_advisor=args.hold_advisor,
             hold_seconds=args.hold_seconds,
             probe=args.probe,
+            analysis_mode=args.analysis_mode,
+            capture_account_mail=args.capture_account_mail,
         )
     except LauncherConfigurationError as error:
         parser.error(str(error))
