@@ -8,7 +8,6 @@ vi.mock('./OfflineRecovery', () => ({
 }));
 
 const invalidateAccountAuthorization = vi.fn(async () => 0);
-const reauthorizeOfflineAccount = vi.fn(async () => 0);
 const resolveStartupFailure = vi.fn(
   () =>
     new Promise((resolve) => {
@@ -19,14 +18,12 @@ let resolveStartup!: (value: unknown) => void;
 vi.mock('./browserAnalysis/sessionInvalidation', () => ({
   invalidateOfflineSession: vi.fn(),
   invalidateAccountAuthorization,
-  reauthorizeOfflineAccount,
   resolveStartupFailure,
 }));
 
 afterEach(() => {
   cleanup();
   invalidateAccountAuthorization.mockClear();
-  reauthorizeOfflineAccount.mockClear();
   resolveStartupFailure.mockClear();
 });
 
@@ -107,7 +104,7 @@ it('commits the authentication lifecycle invalidation on logout', async () => {
   );
 });
 
-it('retries a retained authentication invalidation after interactive login', async () => {
+it('commits the authentication lifecycle invalidation after interactive login', async () => {
   resolveStartupFailure.mockResolvedValueOnce(null);
   vi.stubGlobal(
     'fetch',
@@ -143,5 +140,7 @@ it('retries a retained authentication invalidation after interactive login', asy
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
   });
-  await vi.waitFor(() => expect(reauthorizeOfflineAccount).toHaveBeenCalledWith('login-account'));
+  await vi.waitFor(() =>
+    expect(invalidateAccountAuthorization).toHaveBeenCalledWith('login-account'),
+  );
 });

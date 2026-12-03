@@ -298,23 +298,6 @@ export async function invalidateAccountAuthorization(account: string): Promise<n
   });
 }
 
-/**
- * Repair a previously failed authentication invalidation after a genuine
- * interactive authentication success.
- *
- * Only retained global evidence triggers a retry: a successful logout leaves no
- * global marker, while a failed one does. The retry advances the epoch and
- * deletes surviving grants before clearing exactly the captured markers, so
- * obsolete grants cannot become eligible again. Scoped analysis denials are not
- * cleared here; they are cleared by an applicable fresh online grant.
- */
-export async function reauthorizeOfflineAccount(account: string): Promise<number> {
-  if (!account) return 0;
-  const retained = accountDenialEntries(account).some((entry) => !entry.malformed && entry.global);
-  if (!retained) return 0;
-  return invalidateAccountAuthorization(account);
-}
-
 function acceptInvalidation(message: Partial<Invalidation> | null): void {
   if (
     !message ||

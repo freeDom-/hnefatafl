@@ -13,7 +13,6 @@ import {
   handleAuthenticationFailure,
   invalidateAccountAuthorization,
   invalidateOfflineSession,
-  reauthorizeOfflineAccount,
   offlineRecoveryDenied,
   offlineDenialVersion,
   denyOfflineRecovery,
@@ -55,24 +54,15 @@ describe('authentication lifecycle fail-closed invalidation', () => {
     clearOfflineDenial('auth-lifecycle-failed');
   });
 
-  it('repairs a retained global marker only after the retry invalidation succeeds', async () => {
+  it('clears retained evidence only when a later authentication invalidation succeeds', async () => {
     invalidateAccount.mockResolvedValueOnce(-1);
     await invalidateAccountAuthorization('auth-lifecycle-repair');
     expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(true);
     invalidateAccount.mockClear();
     invalidateAccount.mockResolvedValueOnce(9);
-    await expect(reauthorizeOfflineAccount('auth-lifecycle-repair')).resolves.toBe(9);
+    await expect(invalidateAccountAuthorization('auth-lifecycle-repair')).resolves.toBe(9);
     expect(invalidateAccount).toHaveBeenCalledWith('auth-lifecycle-repair');
     expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(false);
-  });
-
-  it('does not clear scoped analysis denials on interactive reauthorization', async () => {
-    denyOfflineRecovery('auth-lifecycle-scoped', 'grant-scope');
-    invalidateAccount.mockClear();
-    await expect(reauthorizeOfflineAccount('auth-lifecycle-scoped')).resolves.toBe(0);
-    expect(invalidateAccount).not.toHaveBeenCalled();
-    expect(offlineRecoveryDenied('auth-lifecycle-scoped', 'grant-scope')).toBe(true);
-    clearOfflineDenial('auth-lifecycle-scoped');
   });
 
   it('keeps a concurrent newer denial when an older authentication snapshot clears', async () => {

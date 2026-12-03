@@ -40,18 +40,12 @@ const Context = createContext<Authentication>({
 });
 export const useAuth = () => useContext(Context);
 
-const invalidateOfflineAccount = (account: string) =>
+// Logout/expiry and a genuine interactive login both commit a fail-closed
+// persisted invalidation before old grants could be restored. The lazy module
+// boundary keeps the persistence implementation out of the initial bundle.
+const offlineAuthorization = (account: string) =>
   import('./browserAnalysis/sessionInvalidation').then(
     (m) => m.invalidateAccountAuthorization(account),
-    () => {},
-  );
-
-// A failed authentication invalidation leaves fail-closed evidence behind. A
-// genuine interactive re-authentication retries the persisted invalidation so
-// obsolete grants are provably invalidated before the marker is cleared.
-const repairOfflineInvalidation = (account: string) =>
-  import('./browserAnalysis/sessionInvalidation').then(
-    (m) => m.reauthorizeOfflineAccount(account),
     () => {},
   );
 
@@ -104,7 +98,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     if (previousAccount && previousAccount !== session.account.id) {
       // A different account must not inherit the previous account's persisted
       // offline grants even when no browser-analysis runtime exists yet.
-      invalidateOfflineAccount(previousAccount);
+      offlineAuthorization(previousAccount);
     }
     let changed =
       acceptedAccount.current !== null && acceptedAccount.current.id !== session.account.id;
@@ -143,7 +137,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     if (previousAccount) {
       // Logout/denial invalidates persistent offline authorization even when no
       // runtime was created in this tab, and coordinates with other tabs.
-      invalidateOfflineAccount(previousAccount);
+      offlineAuthorization(previousAccount);
     }
     generation.current++;
     acceptedAccount.current = null;
@@ -233,7 +227,7 @@ export default function Auth({ children }: { children: ReactNode }) {
       });
       if (expected !== generation.current) return;
       accept(session, revision);
-      void repairOfflineInvalidation(session.account.id);
+      void offlineAuthorization(session.account.id);
       form.reset();
       if (location.pathname === '/login') {
         history.replaceState(
