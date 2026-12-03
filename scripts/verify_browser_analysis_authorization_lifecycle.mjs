@@ -405,6 +405,7 @@ try {
   await openAnalytics(page);
   report.measurements.freshPreparationMs = Date.now() - freshStarted;
   const fresh = await readState(page, accountId);
+  const currentGame = await getJson(`/api/games/${gameId}`);
   report.phases.fresh = fresh;
   check(
     'fresh preparation left no retained invalidation evidence',
@@ -418,7 +419,7 @@ try {
         (context) =>
           context.epoch === fresh.epoch &&
           context.gameId === gameId &&
-          context.version === game.version,
+          context.version === currentGame.version,
       ) &&
       fresh.grants.length >= 1 &&
       fresh.grants.every((grant) => grant.epoch === fresh.epoch),

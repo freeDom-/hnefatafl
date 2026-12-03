@@ -114,10 +114,15 @@ Files retain their original names and revisions; superseded runs are not deleted
   [`browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json`](evidence/browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json).
   The GG correction serializes genuinely newer denial snapshots, binds recovery
   presentation to visibility/session generations with monotonic expiry, proves
-  the launcher HTTP listener with a challenge/HMAC, and adds the controlled
-  IndexedDB-failure authorization lifecycle probe (A1, 16/16 checks on
-  `8c7dc43`):
+  the launcher HTTP listener with a challenge/HMAC, and introduced the controlled
+  IndexedDB-failure authorization lifecycle probe:
   [`browser-analysis-phase6-gg-authorization-lifecycle-8c7dc43-2026-12-03.json`](evidence/browser-analysis-phase6-gg-authorization-lifecycle-8c7dc43-2026-12-03.json).
+  HH strengthens that probe to read actual contexts, model catalogue and full
+  grant identities, verify one current epoch, restart offline immediately after
+  the first fresh preparation, and exercise a second prepared replay with an
+  unrelated denied scope (24/24 checks on `6052051`, with the probe source digest
+  recorded separately from the application build):
+  [`browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json`](evidence/browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json).
   Live expiry/revocation/suspension production phases, two-build service-worker
   upgrade/rollback, actual browser quota and interrupted preparation,
   sustained-memory lifecycle and the screenshot matrix remain open.

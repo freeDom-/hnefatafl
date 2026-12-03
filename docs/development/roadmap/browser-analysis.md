@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | In progress | Implemented; production core, FF and GG01–GG03 corrections validated; residual resilience validation open | Seven-scenario core matrix, genuine receipt and runtime ownership/eviction pass; the controlled IndexedDB-failure authorization lifecycle probe (A1) passes on `8c7dc43`; concurrent invalidation, recovery lifecycle and launcher-listener safety corrections are covered by focused tests | Live expiry/revocation/suspension (A2/A3), two-build service-worker upgrade/rollback, actual browser quota/interrupted preparation, sustained-memory lifecycle and UI screenshot acceptance |
+| 6 | Offline readiness and resilience | In progress | Implemented; production core, FF, GG01–GG03 and HH01–HH03 corrections validated; residual acceptance open | Seven-scenario core matrix, genuine receipt and runtime ownership/eviction pass; strengthened A1 authorization lifecycle passes 24/24 on `6052051` with same-epoch context/catalogue/grant verification and an immediate offline restart; concurrent invalidation, fail-closed storage/deferred failures, recovery lifecycle and listener safety are covered | Live expiry/revocation/suspension (A2/A3), two-build service-worker upgrade/rollback, actual browser quota/interrupted preparation, sustained-memory lifecycle and UI screenshot acceptance |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -796,17 +796,17 @@ Phase 3 is not complete.
 ## Phase 6 — Offline readiness and resilience
 
 - **Status:** Implementation and software validation complete for T01–T11. The
-  seven-scenario core production matrix passes (Brandubh/Tablut/Copenhagen cold
-  Jarl, cold neural MCTS, origin unreachable, startup denial plus offline
-  restart, seeded receipt restart), the genuine receipt and runtime
-  ownership/eviction probes pass 53/53, and the controlled IndexedDB-failure
-  authorization lifecycle probe (A1) passes on clean revision `8c7dc43`. FF adds
-  fail-closed authentication invalidation and recovery presentation binding; GG
-  completes concurrent invalidation semantics, lifecycle-aware recovery
-  presentation and monotonic expiry, and binds the probe handshake to the actual
-  HTTP listener. Remaining: live expiry/revocation/suspension (A2/A3), two-build
-  service-worker upgrade/rollback, actual browser quota/interrupted preparation,
-  sustained-memory lifecycle, UI screenshots and external Phase 7/8 gates.
+  seven-scenario core production matrix, genuine receipt (53/53) and runtime
+  ownership/eviction (53/53) probes pass; the strengthened authorization
+  lifecycle probe passes 24/24 on clean revision `6052051`, verifying that the
+  first fresh preparation persists context, catalogue and grant under one epoch
+  and survives an immediate offline restart. FF/GG add fail-closed invalidation,
+  lifecycle-aware recovery presentation, monotonic expiry and listener binding;
+  HH reconciles invalidation before fresh persistence, fails closed on missing
+  denial evidence, and defers the unauthenticated forms to restore bundle
+  headroom. Remaining: A2/A3 live lifecycle, two-build upgrade/rollback, browser
+  quota/interrupted preparation, sustained-memory lifecycle, UI screenshots and
+  external Phase 7/8 gates.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
@@ -963,11 +963,21 @@ Phase 3 is not complete.
 
   | Item | Correction | Validation | Status |
   | --- | --- | --- | --- |
-  | GG01 concurrent invalidation | `invalidateAccountAuthorization` and the persisted primitive now serialize genuinely newer denial snapshots behind a running pass instead of coalescing them; an older success clears only its captured snapshot, every newer marker is covered by a committed follow-up pass, and fresh grant issuance waits for unresolved invalidation. Remote invalidations still never recreate evidence. | 6 new deterministic concurrency tests (two authentication callers, integration cleanup, newer scoped denial, failed-then-successful retry, queued-pass await, A→B→A); A1 production probe under real failure. | Implemented and validated. |
+  | GG01 concurrent invalidation | `invalidateAuth` and the persisted primitive now serialize genuinely newer denial snapshots behind a running pass instead of coalescing them; an older success clears only its captured snapshot, every newer marker is covered by a committed follow-up pass, and fresh grant issuance waits for unresolved invalidation. Remote invalidations still never recreate evidence. | 6 new deterministic concurrency tests (two authentication callers, integration cleanup, newer scoped denial, failed-then-successful retry, queued-pass await, A→B→A); A1 production probe under real failure. | Implemented and validated. |
   | GG02 recovery visibility/expiry | Presentation eligibility is bound to session and visibility lifecycle generations; hiding or foreground restoration invalidates pending checks and hides content; expiry is rechecked after asynchronous validation; elapsed monotonic time plus maximum observed wall time preserve the immutable expiry across backward clock changes. | 5 new component tests (hidden pending check, foreground revalidation, superseded check, backward-clock elapsed expiry, replaced session) plus A1 live restore. | Implemented and unit-validated; production A2/A3 phases remain. |
   | GG03 probe listener safety | Launcher handshake now includes a launcher-only secret and fixture fingerprint; the probe proves the actual HTTP listener with a challenge/HMAC before authentication. Wrong listeners, occupied ports, stale launchers and foreign fixtures are rejected. Adopted profile locks are released without deleting the directory. | Executable safety self-test 26 checks (wrong listener, missing proof material, foreign fixture, adopted-lock release); A1 probe ran through the proven handshake. | Implemented and tested. |
   | GG04 (prerequisite from FF05) UI/screenshot | Not started. | — | Unperformed; requires the documentation screenshot workflow across themes, locales, breakpoints and scaling. |
   | GG05 stability observations | The FF Copenhagen probe crashed once in browser/Node during the matrix and passed on the next identical run. The earlier live-telemetry CI failure was sample-attribution scheduling sensitivity. | No application stack evidence or reproducible failure; both reruns passed unchanged. | Recorded, not reproducible; no regression claimed. |
+
+- **HH01–HH05 preparation consistency and acceptance (2026-12-03):**
+
+  | Item | Correction | Validation | Status |
+  | --- | --- | --- | --- |
+  | HH01 preparation ordering | A retained authentication invalidation is reconciled, and awaited to genuine settlement, before any fresh account-scoped context, model catalogue or grant is captured or persisted. Grant issuance verifies the committed context and (for neural) catalogue bind to the same current epoch and withholds the grant/readiness claim otherwise; context persistence is tracked and the catalogue write is awaited. | New integration test (no grant without a same-epoch context); invalidation-chain settlement tests; strengthened A1 probe proves the first fresh preparation survives an immediate offline restart with matching context/grant epochs. | Implemented and production-validated (A1). |
+  | HH02 strengthened A1 probe | Reads actual contexts and model catalogue, uses full grant identities, verifies context/grant/catalogue epochs, restarts offline immediately after the first fresh preparation (no reload), exercises a second prepared replay with an unrelated denied scope, records local/server computation and separates application-build and probe-script provenance. | 24/24 checks on clean revision `6052051`; probe digest recorded. | Implemented and validated. |
+  | HH03 fail-closed deferred/storage failure | A failed denial-marker write deletes the persisted authorization database before the epoch transaction as a fail-closed fallback; interactive login repeats the invalidation so a prior failed logout (including a deferred import failure) cannot leave obsolete grants eligible. Ordinary authentication remains usable when optional offline storage is unavailable. | Marker-write-failure and aborted-wait tests; login-invalidation Auth test; invalidation-chain tests. | Implemented and unit-tested; total simultaneous localStorage+IndexedDB unavailability at login cannot produce durable evidence and is documented, with fresh authorization reconciling once storage returns. |
+  | HH04 remaining groups | A2/A3 live expiry/revocation/suspension, two-build upgrade/rollback, browser quota/interrupted preparation, sustained memory and UI screenshots. | — | Unperformed; no full Phase 6 acceptance claimed. |
+  | HH05 documentation | Active statuses corrected, stale invalidation names fixed, one current acceptance matrix retained. | `make docs`. | Implemented. |
 
 - **FF01–FF06 remaining acceptance corrections (2026-12-03):**
 
@@ -993,7 +1003,7 @@ Phase 3 is not complete.
   | Seeded outstanding receipt restart (synthetic regression) | 12/12 | core matrix |
   | Genuine server-issued receipt lifecycle | 53/53 | `browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json` |
   | Runtime ownership, eviction and concurrent pin publication | 53/53 | `browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json` |
-  | Controlled IndexedDB-failure authorization lifecycle (A1) | **Validated 16/16 on `8c7dc43`** | `browser-analysis-phase6-gg-authorization-lifecycle-8c7dc43-2026-12-03.json` |
+  | Controlled IndexedDB-failure authorization lifecycle (A1) | **Validated 24/24 (strengthened) on `6052051`** | `browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json` |
   | Live expiry/revocation/suspension (A2/A3) | Unperformed | In-page clock shift, worker-boundary search hold and cross-tab revocation are implemented in the component tests; the production probe phases remain. |
   | Actual browser quota exhaustion and interrupted preparation/repair | Unperformed | The two-tab probe demonstrates aggregate application-budget pressure, not storage-quota exhaustion. |
   | Two-build service-worker upgrade and Phase 5 rollback | Unperformed | Requires serving two distinct application builds with their matching workers; existing registration/controller logic is covered by unit tests. |
