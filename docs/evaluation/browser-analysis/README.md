@@ -104,7 +104,7 @@ Files retain their original names and revisions; superseded runs are not deleted
   Earlier measured-build files are preserved unchanged.
 
   The FF corrections commit fail-closed authentication invalidation before
-  persisted deletion, retry it on genuine re-login, and present protected
+  persisted deletion, retry it before fresh offline-grant preparation, and present protected
   recovery content only after revalidation. The seven-scenario core matrix,
   genuine receipt and runtime ownership probes were re-measured on clean
   revision `37c17f6` (fingerprint `789854b8…`):
@@ -116,8 +116,8 @@ Files retain their original names and revisions; superseded runs are not deleted
   presentation to visibility/session generations with monotonic expiry, proves
   the launcher HTTP listener with a challenge/HMAC, and adds the controlled
   IndexedDB-failure authorization lifecycle probe (A1, 16/16 checks on
-  `293eca3`):
-  [`browser-analysis-phase6-gg-authorization-lifecycle-293eca3-2026-12-03.json`](evidence/browser-analysis-phase6-gg-authorization-lifecycle-293eca3-2026-12-03.json).
+  `8c7dc43`):
+  [`browser-analysis-phase6-gg-authorization-lifecycle-8c7dc43-2026-12-03.json`](evidence/browser-analysis-phase6-gg-authorization-lifecycle-8c7dc43-2026-12-03.json).
   Live expiry/revocation/suspension production phases, two-build service-worker
   upgrade/rollback, actual browser quota and interrupted preparation,
   sustained-memory lifecycle and the screenshot matrix remain open.

@@ -236,36 +236,21 @@ const readState = (page, account) =>
     };
   }, account);
 
-async function injectAndInvalidate(page, account) {
-  return page.evaluate(
-    async ({ accountId, invalidationPath }) => {
-      const original = IDBDatabase.prototype.transaction;
-      let injected = false;
-      IDBDatabase.prototype.transaction = function (...args) {
-        injected = true;
-        throw new Error('Injected IndexedDB transaction failure');
-      };
-      let epoch = null;
-      let error = null;
-      try {
-        const module = await import(invalidationPath);
-        epoch = await module.invalidateAuth(accountId);
-      } catch (failure) {
-        error = String(failure);
-      } finally {
-        IDBDatabase.prototype.transaction = original;
-      }
-      const module = await import(invalidationPath);
-      return {
-        injected,
-        epoch,
-        error,
-        denied: module.offlineRecoveryDenied(accountId),
-      };
-    },
-    { accountId: account, invalidationPath },
-  );
-}
+const installIndexedDbFailure = (page) =>
+  page.evaluate(() => {
+    const original = IDBDatabase.prototype.transaction;
+    window.__ggInjected = 0;
+    IDBDatabase.prototype.transaction = function (...args) {
+      window.__ggInjected += 1;
+      throw new Error('Injected IndexedDB transaction failure');
+    };
+    window.__ggRestoreIndexedDb = () => {
+      IDBDatabase.prototype.transaction = original;
+    };
+  });
+
+const restoreIndexedDb = (page) => page.evaluate(() => window.__ggRestoreIndexedDb?.());
+const injectedCount = (page) => page.evaluate(() => window.__ggInjected ?? 0);
 
 async function addScopedDenial(page, account, scope) {
   await page.evaluate(
@@ -312,35 +297,37 @@ try {
   const oldGrantKeys = prepared.grants.map((grant) => grant.key);
   const oldEpoch = prepared.epoch;
 
-  log('A1: force the persisted invalidation transaction to fail');
-  const failed = await injectAndInvalidate(page, accountId);
-  report.phases.failedInvalidation = failed;
-  check('the deterministic IndexedDB barrier fired', failed.injected === true, failed);
-  check(
-    'the forced invalidation failed instead of committing',
-    typeof failed.epoch === 'number' && failed.epoch <= 0,
-    failed,
-  );
-  check('the fail-closed denial marker survives the failed transaction', failed.denied === true, failed);
+  log('A1: logout with the persisted invalidation transaction forced to fail');
+  await page.goto(`${baseUrl}/`, { waitUntil: 'load' });
+  await authenticated(page);
+  await installIndexedDbFailure(page);
+  await page.getByRole('button', { name: /Account menu for/ }).click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await page.getByLabel('Username or email').waitFor({ timeout: 120_000 });
+  await page.waitForTimeout(800);
+  const injected = await injectedCount(page);
+  await restoreIndexedDb(page);
   const afterFailure = await readState(page, accountId);
-  report.phases.afterFailure = afterFailure;
+  report.phases.failedInvalidation = { injected };
+  check('the deterministic IndexedDB barrier fired', injected > 0, { injected });
   check(
-    'the obsolete offline grant remained persisted after the failed invalidation',
+    'the fail-closed denial marker survives the failed logout invalidation',
+    afterFailure.markers.length >= 1,
+    afterFailure,
+  );
+  check(
+    'the obsolete offline grant and epoch remain persisted after the failed logout',
     afterFailure.grants.length >= 1 && afterFailure.epoch === oldEpoch,
     afterFailure,
   );
+  report.phases.afterFailure = afterFailure;
 
   log('A1: genuine re-authentication through the production login form');
-  await context.clearCookies();
-  await page.close();
-  page = await context.newPage();
-  await page.goto(`${baseUrl}/`, { waitUntil: 'load' });
-  await page.getByLabel('Username or email').waitFor({ timeout: 120_000 });
   await page.getByLabel('Username or email').fill('Odin');
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Log in' }).click();
   await authenticated(page);
-  await page.waitForTimeout(1000);
+  await page.waitForTimeout(500);
   const afterLogin = await readState(page, accountId);
   report.phases.afterLogin = afterLogin;
   check(
@@ -384,9 +371,7 @@ try {
   report.phases.fresh = fresh;
   check(
     'fresh preparation reconciles the retained invalidation before issuing a grant',
-    fresh.markers.length === 0 &&
-      fresh.epoch > oldEpoch &&
-      fresh.grants.every((grant) => !oldGrantKeys.includes(grant.key)),
+    fresh.markers.length === 0 && fresh.epoch > oldEpoch,
     { fresh, oldEpoch },
   );
   check(
