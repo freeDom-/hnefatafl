@@ -125,6 +125,24 @@ Enrollment returns a one-time token and command; only a hash is stored. See
 AI testing (`/tournaments`) is a separate saved collection of AI comparison series.
 It never enters player Elo, leagues or statistics.
 
+Open **Advanced execution settings** in either setup dialog to choose the execution
+mode, game and inference limits, backend, device and cache. Choose the local server
+or an enrolled compatible worker in the same panel. The device menu uses the
+executor's reported capabilities, including indexed GPUs. Automatic execution
+chooses a scheduling strategy. Automatic device selection follows the chosen
+backend's device policy. Imported settings remain editable and the executor is
+chosen for each run. See
+[AI Testing execution parameters](parameters.md#ai-testing-execution).
+
+![AI Testing execution controls in the fixed-role setup](../assets/training/training-ai-execution.jpg)
+
+A running series shows saved, active and pending games, with unfinished or failed
+games reported separately. The detail panel shows elapsed time, estimated remaining
+time, throughput, and the effective strategy, limits and device when available.
+Once the series ends, the active count drops to zero and the remaining-time
+estimate clears. Pending games are those that still have no saved result or
+recorded failure.
+
 ![AI testing results](../assets/training/training-ai-testing.jpg)
 
 **New tournament** starts a balanced round robin; **Fixed-role comparison** pins an

@@ -10,6 +10,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,7 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 # visible benefit. A report that carries nothing new stays bounded: it forwards
 # the child's liveness and freshness instead of its retained history.
 PROGRESS_REPORT_SECONDS = 2.0
+TOURNAMENT_PUBLICATION_RECOVERY_SECONDS = 60.0
 _IDENTIFIER = re.compile(r"[0-9a-f]{32}\Z")
 _TOKEN = re.compile(r"[A-Za-z0-9._~-]{16,512}\Z")
 _BEST = re.compile(r"iteration-([0-9]{1,6})\.pt\Z")
@@ -196,7 +198,10 @@ class WorkerAPI:
 
     @staticmethod
     def _response(response) -> dict:
-        content = response.read(MAX_RESPONSE_BYTES + 1)
+        try:
+            content = response.read(MAX_RESPONSE_BYTES + 1)
+        except (OSError, http.client.HTTPException) as error:
+            raise WorkerAPIError("The worker API response was interrupted") from error
         if len(content) > MAX_RESPONSE_BYTES:
             raise WorkerAPIError("Worker API response exceeds the size limit")
         try:
@@ -252,21 +257,54 @@ class WorkerAPI:
             return self._response(response)
 
     def download_resume(self, job_id: str, lease: str, path: Path) -> None:
+        self.download_checkpoint(f"/api/worker/jobs/{job_id}/resume", lease, path)
+
+    def download_checkpoint(
+        self,
+        route: str,
+        lease: str,
+        path: Path,
+        *,
+        require_digest: bool = False,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> None:
         request = urllib.request.Request(
-            f"{self.server}/api/worker/jobs/{job_id}/resume",
+            f"{self.server}{route}",
             headers={"Authorization": f"Bearer {self.token}", "X-Lease-Token": lease},
         )
         temporary = path.with_suffix(".download")
+        digest = hashlib.sha256()
         try:
             with self._request(request) as response, temporary.open("wb") as output:
+                expected = response.headers.get("X-Checkpoint-SHA256") if require_digest else None
+                length = response.headers.get("Content-Length") if require_digest else None
                 total = 0
-                while chunk := response.read(1024 * 1024):
+                while True:
+                    if should_stop and should_stop():
+                        raise InterruptedError("Tournament checkpoint transfer cancelled")
+                    try:
+                        read = (
+                            getattr(response, "read1", response.read)
+                            if should_stop
+                            else response.read
+                        )
+                        chunk = read(1024 * 1024)
+                    except (OSError, http.client.HTTPException) as error:
+                        raise WorkerAPIError("The checkpoint transfer was interrupted") from error
+                    if not chunk:
+                        break
                     total += len(chunk)
                     if total > MAX_ARTIFACT_BYTES:
-                        raise ValueError("Resume checkpoint exceeds the 128 MiB size limit")
+                        raise ValueError("Checkpoint exceeds the 128 MiB size limit")
+                    if require_digest:
+                        digest.update(chunk)
                     output.write(chunk)
+                if length and length.isdecimal() and total != int(length):
+                    raise WorkerAPIError("The checkpoint transfer ended early")
                 if total == 0:
-                    raise ValueError("Resume checkpoint is empty")
+                    raise ValueError("Checkpoint is empty")
+                if require_digest and digest.hexdigest() != expected:
+                    raise ValueError("Tournament checkpoint failed digest validation")
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -331,8 +369,9 @@ class JobRunner:
 
     def _save(self, **changes) -> None:
         with self.manifest_lock:
-            self.manifest.update(changes)
-            _write_private(self.directory / "lease.json", self.manifest)
+            updated = {**self.manifest, **changes}
+            _write_private(self.directory / "lease.json", updated)
+            self.manifest = updated
 
     def _log(self) -> str:
         """Bounded log tail; empty when the file has not changed since the last read.
@@ -498,19 +537,35 @@ class JobRunner:
             if not more:
                 break
 
-    def _retry(self, operation: Callable[[], Any]) -> Any:
+    def _retry(
+        self,
+        operation: Callable[[], Any],
+        *,
+        timeout: float | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        wake_on: threading.Event | None = None,
+    ) -> Any:
         delay = 0.5
+        deadline = time.monotonic() + timeout if timeout is not None else None
         while not self.lost.is_set():
+            if should_stop and should_stop():
+                raise InterruptedError("Worker operation cancelled")
             try:
                 return operation()
             except WorkerAPIError as error:
                 if not error.retryable:
                     raise
-                if time.monotonic() - self.last_ack >= self.lease_seconds:
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
+                    raise
+                if now - self.last_ack >= self.lease_seconds:
                     raise WorkerAPIError("The training lease could not be renewed") from None
-                if self.report_stop.wait(delay):
+                pause = delay if deadline is None else min(delay, deadline - now)
+                if wake_on is not None:
+                    wake_on.wait(pause)
+                elif self.report_stop.wait(pause):
                     # Completion retries remain valid after heartbeat reporting stops.
-                    time.sleep(delay)
+                    time.sleep(pause)
                 delay = min(delay * 2, 5)
         raise WorkerAPIError(self.error or "The training lease was lost", 409)
 
@@ -565,10 +620,13 @@ class JobRunner:
         try:
             self.process.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            if os.name == "posix":
-                os.killpg(self.process.pid, signal.SIGKILL)
-            else:
-                self.process.kill()
+            try:
+                if os.name == "posix":
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                else:
+                    self.process.kill()
+            except ProcessLookupError:
+                pass
             self.process.wait(timeout=5)
 
     def _recover_process(self) -> None:
@@ -582,14 +640,31 @@ class JobRunner:
             candidates.update(
                 int(path.name) for path in Path("/proc").iterdir() if path.name.isdecimal()
             )
+
+        def wait_for_exit(candidate: int, command: list[bytes], seconds: float) -> bool:
+            path = Path(f"/proc/{candidate}")
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                try:
+                    if "State:\tZ" in (path / "status").read_text():
+                        return True
+                    if (path / "cmdline").read_bytes().split(b"\0") != command:
+                        return True
+                except OSError:
+                    return True
+                time.sleep(0.1)
+            return False
+
+        tournament = self.job.get("kind") == "tournament"
         for candidate in candidates:
             try:
                 command = Path(f"/proc/{candidate}/cmdline").read_bytes().split(b"\0")
                 config_index = command.index(b"--config")
                 matches = (
-                    b"hnefatafl.cli" in command
-                    and command[config_index + 1] == str(self.directory / "config.json").encode()
-                )
+                    b"hnefatafl.tournaments" if tournament else b"hnefatafl.cli"
+                ) in command and command[config_index + 1] == str(
+                    self.directory / "config.json"
+                ).encode()
             except (OSError, ValueError, IndexError):
                 continue
             if not matches:
@@ -597,25 +672,19 @@ class JobRunner:
             # Only a matching owned configuration identifies a child; PID reuse
             # must never terminate another process.
             try:
-                os.killpg(candidate, signal.SIGTERM)
+                if tournament:
+                    os.kill(candidate, signal.SIGTERM)
+                else:
+                    os.killpg(candidate, signal.SIGTERM)
             except ProcessLookupError:
                 continue
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                try:
-                    status = Path(f"/proc/{candidate}/status").read_text()
-                    if "State:\tZ" in status:
-                        break
-                    if not Path(f"/proc/{candidate}/cmdline").read_bytes():
-                        break
-                except OSError:
-                    break
-                time.sleep(0.1)
-            else:
+            if not wait_for_exit(candidate, command, 30):
                 try:
                     os.killpg(candidate, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                if tournament and not wait_for_exit(candidate, command, 5):
+                    raise TimeoutError("The recovered tournament executor did not stop")
 
     def run(self) -> dict:
         reporter = threading.Thread(target=self._report, daemon=True)
@@ -758,6 +827,369 @@ class JobRunner:
         return status
 
 
+class TournamentRunner(JobRunner):
+    """Supervise the tournament child within one exclusive worker lease."""
+
+    _publication_deadline: float | None = None
+
+    def _publish_tournament(self, snapshot: tuple[dict, int] | None = None) -> tuple[bool, int]:
+        from .remote_tournaments import REPORT_GAMES, TournamentReport
+
+        pending = self.manifest.get("pending_tournament_report")
+        if pending is None:
+            pending = self._prepare_tournament_report(
+                REPORT_GAMES,
+                TournamentReport.model_fields.keys(),
+                snapshot if snapshot is not None else self._tournament_snapshot(),
+            )
+            self._save(pending_tournament_report=pending)
+        payload = pending["payload"]
+        reply = self.api.request(f"/api/worker/tournaments/{self.job_id}/report", payload)
+        self.last_ack = time.monotonic()
+        sequence = payload["sequence"] + 1
+        self._save(
+            sequence=sequence,
+            tournament_offset=pending["end_offset"],
+            pending_tournament_report=None,
+        )
+        self.sequence = sequence
+        if reply.get("cancel_requested"):
+            self.cancel.set()
+        return self.cancel.is_set(), len(payload["games"])
+
+    def _tournament_snapshot(self, *, stopped: bool = False) -> tuple[dict, int]:
+        progress = _read_json(self.directory / "progress.json")
+        offset = self.manifest.get("tournament_offset", 0)
+        version = self.manifest.get("tournament_spool_version")
+        if version not in (1, None):
+            raise ValueError("Unsupported tournament result spool version")
+        if "spool_offset" in progress:
+            boundary = progress["spool_offset"]
+            if (
+                type(boundary) is not int
+                or boundary < offset
+                or (boundary and progress.get("execution") is None)
+            ):
+                raise ValueError("Invalid tournament result spool boundary")
+            return progress, boundary
+        if version == 1:
+            if progress or offset:
+                raise ValueError("Missing tournament result spool boundary")
+        elif stopped and progress.get("execution") is not None:
+            # Retained legacy executors had no boundary. Once stopped, no
+            # more records can arrive, and the effective execution is fixed
+            # for all their complete records.
+            with (self.directory / "games.jsonl").open("rb") as stream:
+                stream.seek(offset)
+                while stream.readline().endswith(b"\n"):
+                    offset = stream.tell()
+        return progress, offset
+
+    def _prepare_tournament_report(self, limit: int, fields, snapshot: tuple[dict, int]) -> dict:
+        progress, boundary = snapshot
+        offset = self.manifest.get("tournament_offset", 0)
+        if offset > boundary:
+            raise ValueError("Tournament result spool precedes an acknowledged report")
+        games = []
+        if offset < boundary:
+            with (self.directory / "games.jsonl").open("rb") as stream:
+                stream.seek(offset)
+                for _ in range(limit):
+                    if offset == boundary:
+                        break
+                    line = stream.readline(boundary - offset)
+                    if not line.endswith(b"\n"):
+                        raise ValueError(
+                            "Incomplete record within the tournament result spool boundary"
+                        )
+                    games.append(json.loads(line))
+                    offset = stream.tell()
+        payload = {
+            **{key: progress[key] for key in fields & progress.keys()},
+            "lease_token": self.token,
+            "sequence": self.sequence,
+            "games": games,
+        }
+        return {"payload": payload, "end_offset": offset}
+
+    def _drain_tournament(self) -> None:
+        if self.manifest.get("pending_tournament_report") is not None:
+            self._exchange_final(self._publish_tournament)
+        snapshot = self._tournament_snapshot(stopped=True)
+        # Send the final metadata even if a pending report acknowledged every
+        # game. Every fresh report advances toward the fixed byte boundary or
+        # acknowledges that we have reached it.
+        while True:
+            self._exchange_final(lambda: self._publish_tournament(snapshot))
+            if self.manifest["tournament_offset"] == snapshot[1]:
+                return
+
+    def _renew_tournament(self) -> None:
+        interval = min(self.interval, self.lease_seconds / 3)
+        while not self.report_stop.is_set():
+            delay = interval
+            try:
+                reply = self._renew_request()
+            except WorkerAPIError as error:
+                if not error.retryable or time.monotonic() - self.last_ack >= self.lease_seconds:
+                    self.error = self._tournament_diagnostic(error)
+                    self.lost.set()
+                    self.cancel.set()
+                    return
+                delay = min(interval, 0.5)
+            else:
+                self.last_ack = time.monotonic()
+                if reply.get("terminal"):
+                    return
+            self.report_stop.wait(delay)
+
+    def _renew_request(self) -> dict:
+        reply = self.api.request(
+            f"/api/worker/tournaments/{self.job_id}/renew", {"lease_token": self.token}
+        )
+        if reply.get("cancel_requested"):
+            self.cancel.set()
+        return reply
+
+    def _exchange(self, operation: Callable[[], Any], *, cancellable: bool = False) -> Any:
+        return self._retry(
+            operation,
+            timeout=self.lease_seconds,
+            should_stop=self._transfer_stopped if cancellable else None,
+        )
+
+    def _exchange_final(self, operation: Callable[[], Any]) -> Any:
+        deadline = self._publication_deadline
+        if deadline is None:
+            try:
+                return self._exchange(operation)
+            except WorkerAPIError as error:
+                if not error.retryable or self.stop.is_set() or self.lost.is_set():
+                    raise
+                # The runner keeps its slot and lease renewal during one extra
+                # window shared by every remaining report and finish request.
+                deadline = time.monotonic() + min(
+                    self.lease_seconds, TOURNAMENT_PUBLICATION_RECOVERY_SECONDS
+                )
+                self._publication_deadline = deadline
+                self._save(publication_error=self._tournament_diagnostic(error))
+
+        def attempt():
+            if self.stop.is_set():
+                raise InterruptedError("Worker stopped during final tournament publication")
+            if time.monotonic() >= deadline:
+                raise InterruptedError("The final tournament publication recovery deadline expired")
+            return operation()
+
+        return self._retry(attempt, timeout=deadline - time.monotonic(), wake_on=self.stop)
+
+    def _tournament_diagnostic(self, error: Exception) -> str:
+        message = str(error).replace(str(self.directory), "[worker directory]")
+        if isinstance(error, InterruptedError) and (
+            earlier := self.manifest.get("publication_error")
+        ):
+            message = f"{message}. Last publication error: {earlier}"
+        return self.api.redact(message, self.token)
+
+    def _publication_failed(self, error: Exception) -> dict:
+        message = self._tournament_diagnostic(error)
+        retryable = not isinstance(error, WorkerAPIError) or error.retryable
+        phase = self.manifest.get("phase")
+        if not retryable:
+            phase = "abandoned"
+        elif phase != "finishing":
+            phase = "reporting"
+        # A finishing manifest already holds the outcome sent over the wire.
+        # Keep it even when the lease is lost or the server rejects the request.
+        self._save(phase=phase, publication_error=message)
+        return {
+            "id": self.job_id,
+            "status": "failed",
+            "error": message,
+            "publication_pending": retryable,
+        }
+
+    def _finish_tournament(self) -> str:
+        payload = {"lease_token": self.token, "status": self.manifest["status"]}
+
+        def submit() -> str:
+            reply = self.api.request(f"/api/worker/tournaments/{self.job_id}/finish", payload)
+            try:
+                return self._finished_status(reply, "")
+            except ValueError:
+                raise WorkerAPIError(
+                    "The tournament completion acknowledgement was invalid"
+                ) from None
+
+        status = self._exchange_final(submit)
+        self._save(phase="finished", status=status, publication_error=None)
+        return status
+
+    def _transfer_stopped(self) -> bool:
+        return self.stop.is_set() or self.cancel.is_set() or self.lost.is_set()
+
+    def _signal_child(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            # The executor signals its search actors after draining completed
+            # games. The hard-kill escalation still covers the whole group.
+            try:
+                self.process.terminate()
+            except ProcessLookupError:
+                pass
+
+    def _start_tournament(self, checkpoints: list[Path]) -> bool:
+        from .tournament_execution import execution_settings
+
+        config = dict(self.job["config"])
+        execution_settings(config)
+        directory = self.directory
+        players = []
+        held: dict[str, Path] = {}
+        for player in config["players"]:
+            player = dict(player)
+            if model_id := player.get("model_id"):
+                if not re.fullmatch(r"[0-9a-f]{24}", model_id):
+                    raise ValueError("Invalid tournament model identity")
+                if model_id not in held:
+                    path = directory / f"{model_id}.pt"
+                    checkpoints.append(path)
+                    self._exchange(
+                        lambda: self.api.download_checkpoint(
+                            f"/api/worker/tournaments/{self.job_id}/models/{model_id}",
+                            self.token,
+                            path,
+                            require_digest=True,
+                            should_stop=self._transfer_stopped,
+                        ),
+                        cancellable=True,
+                    )
+                    held[model_id] = path
+                player["model_path"] = str(held[model_id])
+            players.append(player)
+        if self.stop.is_set() or self.cancel.is_set():
+            return False
+        config["players"] = players
+        configuration = directory / "config.json"
+        _write_private(configuration, config)
+        self._save(tournament_spool_version=1)
+        environment = dict(os.environ)
+        environment.pop("HNEFATAFL_WORKER_TOKEN", None)
+        with (directory / "worker.log").open("ab") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "hnefatafl.tournaments", "--config", str(configuration)],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=environment,
+                start_new_session=os.name == "posix",
+            )
+        self._save(pid=self.process.pid, phase="running")
+        return True
+
+    def run(self) -> dict:
+        status = "failed"
+        checkpoints: list[Path] = []
+        renewal = threading.Thread(
+            target=self._renew_tournament, name="tournament-lease", daemon=True
+        )
+        renewal.start()
+        try:
+            if self.recover:
+                self._recover_process()
+            if self.manifest.get("phase") == "finishing":
+                if "tournament_final_reported" not in self.manifest and not self._exchange_final(
+                    self._renew_request
+                ).get("terminal"):
+                    # Older manifests can predate the final spool boundary.
+                    self._drain_tournament()
+                    self._save(tournament_final_reported=True)
+            else:
+                started = False
+                if not self.recover:
+                    cancelled, _ = self._exchange(self._publish_tournament)
+                    if not cancelled and not self.stop.is_set():
+                        try:
+                            started = self._start_tournament(checkpoints)
+                        except InterruptedError:
+                            if not self._transfer_stopped():
+                                raise
+                        except WorkerAPIError as error:
+                            # A transfer rejected just after the operator cancels
+                            # may beat the next periodic renewal to the worker.
+                            if error.status != 409 or not self._renew_request().get(
+                                "cancel_requested"
+                            ):
+                                raise
+                if started:
+                    next_report = time.monotonic()
+                    assert self.process is not None
+                    while self.process.poll() is None:
+                        if self.cancel.is_set() or self.stop.is_set():
+                            self._signal_child()
+                            break
+                        now = time.monotonic()
+                        if now >= next_report:
+                            try:
+                                self._publish_tournament()
+                            except WorkerAPIError as error:
+                                if not error.retryable or now - self.last_ack >= self.lease_seconds:
+                                    raise
+                            next_report = now + self.progress_interval
+                        self.cancel.wait(0.25)
+                    self._reap()
+                self._drain_tournament()
+                result = _read_json(self.directory / "result.json")
+                if result.get("status") == "failed":
+                    status = "failed"
+                elif self.stop.is_set() or self.cancel.is_set():
+                    status = "cancelled"
+                elif result.get("status") in {"completed", "cancelled"}:
+                    status = result["status"]
+                self._save(phase="finishing", status=status, tournament_final_reported=True)
+            status = self._finish_tournament()
+        except Exception as error:
+            self._signal_child()
+            self._reap()
+            authority_denied = isinstance(error, WorkerAPIError) and error.status in (
+                401,
+                403,
+                404,
+                409,
+            )
+            if self.manifest.get("phase") == "finishing" or authority_denied:
+                return self._publication_failed(error)
+            if (
+                self.manifest.get("pending_tournament_report") is not None
+                or self._publication_deadline is not None
+            ) and (not isinstance(error, WorkerAPIError) or error.retryable):
+                return self._publication_failed(error)
+            message = self._tournament_diagnostic(error)
+            # A local execution or permanent report failure can settle as
+            # failed. Journal that request before sending it, too.
+            self._save(
+                phase="finishing", status="failed", tournament_final_reported=False, error=message
+            )
+            try:
+                status = self._finish_tournament()
+            except Exception as publication_error:
+                return self._publication_failed(publication_error)
+            return {"id": self.job_id, "status": status, "error": message}
+        finally:
+            self.report_stop.set()
+            renewal.join(timeout=self.api.timeout + 1)
+            if self.recover:
+                checkpoints.extend(self.directory.glob("*.pt"))
+            for checkpoint in checkpoints:
+                checkpoint.unlink(missing_ok=True)
+        return {"id": self.job_id, "status": status}
+
+
+def _runner(
+    api, lease: Lease, directory: Path, stop: threading.Event, *, recover=False
+) -> JobRunner:
+    runner = TournamentRunner if lease.job.get("kind") == "tournament" else JobRunner
+    return runner(api, lease, directory, stop, recover=recover)
+
+
 def run_worker(
     server: str,
     token: str,
@@ -783,6 +1215,8 @@ def run_worker(
 
     capabilities = {
         "protocol_version": PROTOCOL_VERSION,
+        "ai_tournaments": True,
+        "ai_tournament_protocol": 2,
         **application_metadata(),
         **device_info(),
         "schedule_free_adamw": schedule_free_available(),
@@ -826,7 +1260,7 @@ def run_worker(
             owned = owned_job_directory(directory, job["id"])
             if path.parent != owned or saved.get("phase") == "finished":
                 continue
-            runner = JobRunner(
+            runner = _runner(
                 api,
                 Lease(job, saved.get("interval", 10), saved.get("lease_seconds", 120)),
                 path.parent,
@@ -881,6 +1315,9 @@ def run_worker(
                 if (
                     not stop.is_set()
                     and len(futures) < limit
+                    and not any(
+                        runner.job.get("kind") == "tournament" for runner in futures.values()
+                    )
                     and (max_jobs is None or count < max_jobs)
                 ):
                     if not claim_id:
@@ -901,7 +1338,7 @@ def run_worker(
                                 not isinstance(job, dict)
                                 or not _IDENTIFIER.fullmatch(str(job.get("id", "")))
                                 or not _TOKEN.fullmatch(str(job.get("lease_token", "")))
-                                or job.get("kind") != "train"
+                                or job.get("kind") not in {"train", "tournament"}
                                 or not isinstance(job.get("config"), dict)
                             ):
                                 raise ValueError("The server returned an invalid training lease")
@@ -922,7 +1359,7 @@ def run_worker(
                                 pending_path.unlink(missing_ok=True)
                                 claim_id = None
                                 continue
-                            runner = JobRunner(
+                            runner = _runner(
                                 api,
                                 Lease(
                                     job,

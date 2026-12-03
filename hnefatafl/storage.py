@@ -25,6 +25,7 @@ from .database_integrity import (
 )
 from .profile_migrations import migrate_profiles
 from .online_migrations import SCHEMA_VERSION, migrate_online
+from .tournament_statistics import terminal_game_counts
 
 SQLITE_BUSY_MS = 15_000
 MAX_IDLE_ONLINE_WRITERS = 4
@@ -831,9 +832,13 @@ class Store:
     def active_worker_jobs(self) -> dict[str, int]:
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT json_extract(data, '$.worker_id') AS worker_id, count(*) AS active "
-                "FROM jobs WHERE json_extract(data, '$.status') IN ('running','cancelling') "
-                "GROUP BY json_extract(data, '$.worker_id')"
+                "SELECT worker_id, count(*) AS active FROM ("
+                "SELECT json_extract(data, '$.worker_id') AS worker_id FROM jobs "
+                "WHERE json_extract(data, '$.status') IN ('running','cancelling') "
+                "UNION ALL SELECT json_extract(data, '$.remote.worker_id') FROM tournaments "
+                "WHERE json_extract(data, '$.status') = 'running' "
+                "AND json_extract(data, '$.remote.expires') > unixepoch('now')) "
+                "WHERE worker_id IS NOT NULL GROUP BY worker_id"
             ).fetchall()
         return {row["worker_id"]: row["active"] for row in rows if row["worker_id"] is not None}
 
@@ -878,12 +883,21 @@ class Store:
                 (tournament["id"], tournament["created_at"], json.dumps(tournament)),
             )
 
-    def get_tournament(self, tournament_id: str) -> dict | None:
+    def get_tournament(self, tournament_id: str, *, summary: bool = False) -> dict | None:
+        column = "json_remove(data, '$.result')" if summary else "data"
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT data FROM tournaments WHERE id=?", (tournament_id,)
+                f"SELECT {column} FROM tournaments WHERE id=?", (tournament_id,)
             ).fetchone()
-        return json.loads(row["data"]) if row else None
+        return json.loads(row[0]) if row else None
+
+    def renew_tournament_lease(self, tournament_id: str, expires: float) -> None:
+        with self.connection() as connection:
+            connection.execute(
+                "UPDATE tournaments SET data=json_set(data, '$.remote.expires', ?) "
+                "WHERE id=? AND json_extract(data, '$.status')='running'",
+                (expires, tournament_id),
+            )
 
     def tournaments(self, *, summary: bool = False) -> list[dict]:
         # Avoid decoding retained match histories merely to render the navigator
@@ -895,48 +909,113 @@ class Store:
             ).fetchall()
         return [json.loads(row["data"]) for row in rows]
 
+    def remote_tournaments(self, worker_id: str | None = None) -> list[dict]:
+        """Read lease metadata without decoding retained replays on worker polls."""
+        if worker_id is None:
+            where = "json_type(data, '$.remote') = 'object' AND json_extract(data, '$.status') = 'running'"
+            params: tuple = ()
+        else:
+            where = "json_extract(data, '$.remote.target_worker_id') = ?"
+            params = (worker_id,)
+        with self.connection() as connection:
+            rows = connection.execute(
+                f"SELECT json_remove(data, '$.result') FROM tournaments WHERE {where} ORDER BY created_at,id",
+                params,
+            )
+            return [json.loads(row[0]) for row in rows]
+
     def update_tournament(
-        self, tournament_id: str, changes: dict, *, running: bool = False
+        self,
+        tournament_id: str,
+        changes: dict,
+        *,
+        running: bool = False,
+        result_fields: dict | None = None,
     ) -> None:
         """Merge fields transactionally; never resurrect a deleted or stopped run."""
         with self.connection() as connection:
+            self._merge_tournament(
+                connection, tournament_id, changes, running=running, result_fields=result_fields
+            )
+
+    @staticmethod
+    def _merge_tournament(connection, tournament_id, changes, *, running, result_fields):
+        fields = [(f"$.{key}", value) for key, value in changes.items()]
+        fields.extend((f"$.result.{key}", value) for key, value in (result_fields or {}).items())
+        if not fields:
+            return
+        arguments = ", ".join("?, json(?)" for _ in fields)
+        values = [
+            item
+            for key, value in fields
+            for item in (key, json.dumps(value, separators=(",", ":"), allow_nan=False))
+        ]
+        guard = " AND json_extract(data, '$.status')='running'" if running else ""
+        connection.execute(
+            f"UPDATE tournaments SET data=json_set(data, {arguments}) WHERE id=?{guard}",
+            (*values, tournament_id),
+        )
+
+    def settle_tournament(
+        self,
+        tournament_id: str,
+        *,
+        status: str,
+        ended_at: str,
+        error: str | None = None,
+        honor_cancel: bool = False,
+        remote_fields: dict | None = None,
+    ) -> dict | None:
+        """Settle both progress copies from the last committed result.
+
+        The guarded transaction preserves any terminal state that already won
+        the race. It returns a summary without decoding the retained replays.
+        """
+        with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT data FROM tournaments WHERE id=?", (tournament_id,)
+                "SELECT json_remove(data, '$.result') AS data, "
+                "json_type(data, '$.result')='object' AS has_result, "
+                "json_extract(data, '$.result.performance') AS performance, "
+                "json_extract(data, '$.result.truncated') AS truncated "
+                "FROM tournaments WHERE id=?",
+                (tournament_id,),
             ).fetchone()
             if row is None:
-                return
-            tournament = json.loads(row["data"])
-            if running and tournament["status"] != "running":
-                return
-            tournament.update(changes)
-            connection.execute(
-                "UPDATE tournaments SET data=? WHERE id=?", (json.dumps(tournament), tournament_id)
+                return None
+            record = json.loads(row["data"])
+            if record["status"] != "running":
+                return record
+            remote = record.get("remote", {})
+            if honor_cancel and remote.get("cancel_requested"):
+                status, error = "cancelled", None
+            changes: dict = {"status": status, "ended_at": ended_at, "error": error}
+            if remote_fields:
+                changes["remote"] = {**remote, **remote_fields}
+            progress = record.get("progress", {})
+            performance = json.loads(row["performance"] or "null") or {}
+            counts = terminal_game_counts(progress, performance, row["truncated"])
+            result_fields = None
+            if counts:
+                changes["progress"] = {**progress, **counts}
+                if row["has_result"]:
+                    result_fields = {"performance": {**performance, **counts}}
+            self._merge_tournament(
+                connection, tournament_id, changes, running=True, result_fields=result_fields
             )
+        return {**record, **changes}
 
     def fail_running_tournament(
         self, tournament_id: str, *, ended_at: str, error: str
     ) -> dict | None:
-        """Fail a still-running tournament whose worker has stopped.
-
-        The transition is conditional on the stored status, so a worker that
-        published its own terminal state concurrently keeps it. The returned
-        record excludes the retained match history, letting the caller report the
-        new state without decoding hundreds of saved games.
-        """
-        with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE tournaments "
-                "SET data=json_set(data, '$.status', 'failed', '$.ended_at', ?, '$.error', ?) "
-                "WHERE id=? AND json_extract(data, '$.status')='running'",
-                (ended_at, error, tournament_id),
-            )
-            row = connection.execute(
-                "SELECT json_remove(data, '$.result') AS data FROM tournaments WHERE id=?",
-                (tournament_id,),
-            ).fetchone()
-        return json.loads(row["data"]) if row else None
+        """Reconcile a lost executor while honoring a pending remote stop."""
+        return self.settle_tournament(
+            tournament_id,
+            status="failed",
+            ended_at=ended_at,
+            error=error,
+            honor_cancel=True,
+        )
 
     def delete_tournament(self, tournament_id: str) -> bool:
         with self.connection() as connection:

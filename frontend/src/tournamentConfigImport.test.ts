@@ -1185,3 +1185,29 @@ it.each([null, 1, 'true', [], {}])(
     ).toThrow(TournamentConfigImportError);
   },
 );
+
+it('validates portable execution independently of the executor assignment', () => {
+  const input = {
+    name: 'Batched comparison',
+    rulesets: ['brandubh'],
+    games: 4,
+    max_plies: 40,
+    seed: 123,
+    players: [{ config: { algorithm: 'baseline' } }, { config: { algorithm: 'baseline' } }],
+    worker_id: 'machine-local',
+    execution: { mode: 'batched', concurrent_games: 1, inference_batch_size: 32 },
+  };
+  const imported = parseTournamentConfig(input, [], []);
+  expect(imported.config.execution).toMatchObject(input.execution);
+  expect(imported.config).not.toHaveProperty('worker_id');
+  expect(() =>
+    parseTournamentConfig({ ...input, execution: { concurrent_games: true } }, [], []),
+  ).toThrow(TournamentConfigImportError);
+  expect(() =>
+    parseTournamentConfig(
+      { ...input, execution: { inference_backend: 'openvino', inference_device: 'cuda' } },
+      [],
+      [],
+    ),
+  ).toThrow(TournamentConfigImportError);
+});

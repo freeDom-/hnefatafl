@@ -20,6 +20,7 @@ async function setUpTournament(
   games = 2,
   opponents = 2,
   randomize = false,
+  algorithm: 'baseline' | 'alpha_beta' = 'baseline',
 ) {
   await page.getByRole('button', { name: 'New tournament', exact: true }).click();
   const setup = page.getByRole('dialog', { name: 'Set up a tournament' });
@@ -36,7 +37,14 @@ async function setUpTournament(
     await setup.getByRole('button', { name: 'Add opponent', exact: true }).click();
   for (let index = 1; index <= opponents; index++) {
     await setup.getByLabel(`Opponent ${index} profile`, { exact: true }).selectOption('');
-    await setup.getByLabel(`Opponent ${index} algorithm`, { exact: true }).selectOption('baseline');
+    await setup.getByLabel(`Opponent ${index} algorithm`, { exact: true }).selectOption(algorithm);
+    if (algorithm === 'alpha_beta') {
+      await setup
+        .locator('.tournament-player')
+        .nth(index - 1)
+        .getByText('Search parameters', { exact: true })
+        .click();
+    }
     await setup
       .getByLabel(`Opponent ${index} time limit (seconds)`, { exact: true })
       .fill(String(seconds));
@@ -429,9 +437,11 @@ test('a running tournament can be stopped and its retained data deleted', async 
   test.skip(info.project.name === 'mobile', 'Worker cancellation is checked once on desktop.');
   const name = 'Stopped Raven games';
   await openTournaments(page);
-  await setUpTournament(page, name, 1000, 0.1, 100);
+  await setUpTournament(page, name, 1000, 0.1, 100, 2, false, 'alpha_beta');
   const detail = page.locator('.tournament-detail');
   await expect(detail.locator('.tournament-status')).toHaveText('In progress');
+  const execution = detail.getByRole('region', { name: 'Tournament execution' });
+  await expect(execution).toBeVisible();
   const tournaments = await (await request.get(tournamentApi)).json();
   const tournament = tournaments.find((entry: { name: string }) => entry.name === name);
   expect(tournament).toBeTruthy();
@@ -441,6 +451,10 @@ test('a running tournament can be stopped and its retained data deleted', async 
   const stopped = await (await request.get(`${tournamentApi}/${tournament.id}`)).json();
   expect(stopped.status).toBe('cancelled');
   expect(stopped.progress.completed_games).toBeLessThan(stopped.progress.total_games);
+  expect(stopped.performance.active_games).toBe(0);
+  expect(stopped.performance.eta_seconds).toBeNull();
+  await expect(execution.getByText(/^0 active ·/)).toBeVisible();
+  await expect(execution.getByText(/^About .* remaining$/)).toHaveCount(0);
   await page.getByRole('button', { name: 'Delete tournament data', exact: true }).click();
   await page
     .getByRole('dialog', { name: `Delete tournament ${name}?` })
@@ -692,6 +706,8 @@ test('the fixed-role dialog and results follow the shared appearance settings', 
       .getByText('Search parameters', { exact: true })
       .click();
     await expect(setup.getByLabel('Attackers search iterations', { exact: true })).toBeVisible();
+    await setup.getByRole('button', { name: 'Advanced execution settings' }).click();
+    await expect(setup.getByLabel('Concurrent games', { exact: true })).toBeVisible();
     const box = await setup.boundingBox();
     expect(box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
     expect(box!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
@@ -720,10 +736,18 @@ test('the fixed-role dialog and results follow the shared appearance settings', 
     await expect(page.locator('.tournament-standing.rival-1')).toBeVisible();
     await expect(page.locator('.tournament-standing.rival-2')).toBeVisible();
     await expect(page.locator('.tournament-outcome-legend li')).toHaveCount(4);
+    await expect(page.getByRole('region', { name: 'Tournament execution' })).toBeVisible();
     const card = await page.locator('.tournament-standing.rival-1').boundingBox();
     expect(card!.width).toBeGreaterThan(0);
     expect(await fitsViewport(page)).toBe(true);
   }
+  const resultsUrl = page.url();
+  await openProfile(page);
+  await page.getByLabel('Language', { exact: true }).selectOption('de');
+  await page.goto(resultsUrl);
+  const execution = page.getByRole('region', { name: 'Turnierausführung' });
+  await expect(execution.getByText(/^0 aktiv · 0 ausstehend ·/)).toBeVisible();
+  await expect(execution.getByText(/^Noch etwa /)).toHaveCount(0);
   await expect.poll(() => fitsViewport(page)).toBe(true);
   expect(errors).toEqual([]);
   expect((await request.delete(`${tournamentApi}/${tournament.id}`)).ok()).toBe(true);
@@ -780,4 +804,170 @@ test('randomized round-robin openings pair swapped seats and replay the generate
   await replay.getByRole('button', { name: 'Close tournament replay', exact: true }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect((await request.delete(`${tournamentApi}/${record.id}`)).ok()).toBe(true);
+});
+
+test('execution controls save effective limits and stable replay IDs', async ({ page }) => {
+  await page.goto('/tournaments');
+  await page.getByRole('button', { name: 'New tournament' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set up a tournament' });
+  await dialog.getByRole('button', { name: 'Advanced execution settings' }).click();
+  await dialog.getByLabel('Execution mode', { exact: true }).selectOption('batched');
+  await dialog.getByLabel('Concurrent games', { exact: true }).fill('1');
+  await dialog.getByLabel('Maximum inference batch size', { exact: true }).fill('8');
+  await dialog.getByLabel('Move limit per game').fill('1');
+  const created = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/tournaments',
+  );
+  await dialog.getByRole('button', { name: 'Start tournament' }).click();
+  const response = await created;
+  expect(response.status()).toBe(201);
+  const saved = await response.json();
+  expect(saved.config.execution).toMatchObject({
+    mode: 'batched',
+    concurrent_games: 1,
+    inference_batch_size: 8,
+  });
+  await expect(page.getByRole('region', { name: 'Tournament execution' })).toContainText(
+    'Sequential',
+  );
+  await expect(page.getByRole('region', { name: 'Tournament execution' })).toContainText(
+    '2 unfinished',
+  );
+  const results = await page.request.get(`/api/tournaments/${saved.id}`);
+  const recorded: Tournament = await results.json();
+  expect(recorded.result?.games.map((game) => game.game_index)).toEqual([0, 1]);
+  // During a parallel run, only a later scheduled game may have published.
+  await page.route(`**/api/tournaments/${saved.id}`, (route) =>
+    route.fulfill({
+      json: {
+        ...recorded,
+        result: { ...recorded.result, games: [recorded.result!.games[1]] },
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByRole('button', { name: `View tournament ${saved.name}`, exact: true }).click();
+  await page.getByRole('button', { name: 'Match log', exact: true }).click();
+  await page.getByRole('button', { name: 'Replay game 2', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Replay game 2', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close tournament replay', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('de');
+  await expect(page.getByRole('region', { name: 'Turnierausführung' })).toContainText(
+    '2 unvollendet',
+  );
+});
+
+for (const fixed of [false, true]) {
+  test(`collapsed execution settings reveal the invalid ${fixed ? 'fixed-role' : 'round-robin'} field`, async ({
+    page,
+    request,
+  }) => {
+    const model = fixed
+      ? await (
+          await fixtureModel(request, { data: { name: 'Collapsed execution settings fixture' } })
+        ).json()
+      : null;
+    const viewport = page.viewportSize();
+    if (viewport) await page.setViewportSize({ width: viewport.width, height: 650 });
+    await page.goto('/tournaments');
+    await page
+      .getByRole('button', {
+        name: fixed ? 'Fixed-role comparison' : 'New tournament',
+        exact: true,
+      })
+      .first()
+      .click();
+    const setup = page.getByRole('dialog', {
+      name: fixed ? 'Fixed-role comparison' : 'Set up a tournament',
+      exact: true,
+    });
+    if (model) {
+      await setup.getByLabel('Attackers trained model', { exact: true }).selectOption(model.id);
+      await setup.getByLabel('Defenders trained model', { exact: true }).selectOption(model.id);
+      await setup.getByLabel('Number of games', { exact: true }).fill('1');
+    }
+    const advanced = setup.getByRole('button', { name: 'Advanced execution settings' });
+    await advanced.focus();
+    await page.keyboard.press('Enter');
+    const input = setup.getByLabel(fixed ? 'CPU search process limit' : 'Concurrent games', {
+      exact: true,
+    });
+    const invalid = fixed ? '33' : '0';
+    await input.fill(invalid);
+    await advanced.focus();
+    await page.keyboard.press('Space');
+    await expect(input).toBeHidden();
+    await setup.getByLabel('Move limit per game').fill('1');
+    const start = setup.getByRole('button', { name: 'Start tournament' });
+    await start.focus();
+    await page.keyboard.press('Enter');
+    await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(invalid);
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(setup.getByRole('alert')).toContainText(fixed ? '0 to 32' : '1 to 64');
+    await input.fill('1');
+    const created = page.waitForResponse(
+      (response) =>
+        response.status() === 201 && new URL(response.url()).pathname === '/api/tournaments',
+    );
+    await start.click();
+    const saved = await (await created).json();
+    expect(saved.config.execution[fixed ? 'search_workers' : 'concurrent_games']).toBe(1);
+    await expect
+      .poll(
+        async () => (await (await page.request.get(`/api/tournaments/${saved.id}`)).json()).status,
+      )
+      .toBe('completed');
+    await page.request.delete(`/api/tournaments/${saved.id}`);
+  });
+}
+
+test('execution settings list indexed devices and offline executors', async ({ page }) => {
+  await page.route('**/api/tournaments/executors?include_devices=true', (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: '',
+          name: 'Local server',
+          status: 'online',
+          capabilities: { inference_backends: ['pytorch'], default_device: 'cpu' },
+        },
+        {
+          id: 'a'.repeat(32),
+          name: 'Accelerator worker',
+          status: 'online',
+          capabilities: {
+            inference_backends: ['pytorch', 'openvino'],
+            cuda_available: true,
+            default_device: 'cuda:0',
+            devices: [
+              { id: 'cuda:0', name: 'First GPU' },
+              { id: 'cuda:1', name: 'Second GPU' },
+            ],
+            openvino_devices: [
+              { id: 'GPU.0', name: 'Intel GPU', available: true },
+              { id: 'GPU.1', name: 'Unavailable Intel GPU', available: false },
+            ],
+          },
+        },
+        { id: 'b'.repeat(32), name: 'Offline worker', status: 'offline', capabilities: {} },
+      ],
+    }),
+  );
+  await page.goto('/tournaments');
+  await page.getByRole('button', { name: 'New tournament', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Set up a tournament' });
+  await dialog.getByRole('button', { name: 'Advanced execution settings' }).click();
+  await expect(dialog.getByRole('option', { name: 'Offline worker · Offline' })).toBeDisabled();
+  await dialog.getByLabel('Tournament executor').selectOption('a'.repeat(32));
+  const device = dialog.getByLabel('Inference device', { exact: true });
+  await expect(device.getByRole('option', { name: 'CUDA:1 · Second GPU' })).toBeEnabled();
+  await device.selectOption('cuda:1');
+  await dialog.getByLabel('Neural inference backend', { exact: true }).selectOption('openvino');
+  await expect(device).toHaveValue('GPU.0');
+  await expect(device.getByRole('option', { name: 'Automatic device' })).toBeEnabled();
+  await expect(device.getByRole('option', { name: /GPU\.1/ })).toHaveCount(0);
 });

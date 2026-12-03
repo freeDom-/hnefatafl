@@ -16,7 +16,7 @@ authoritative engine serves local play, online games, analysis, training and rep
 | FastAPI backend | Accounts, games, online lifecycle, ratings, leagues, tournaments, training, models, workers, public API |
 | [SQLite storage](database/README.md) | Accounts, games, result/rating ledgers, progression, tournaments, jobs/models metadata |
 | React client | Arena/Workshop UI, board rendering, replay, forms, themes and accessibility |
-| Remote worker | Outbound CLI process executing training jobs and uploading validated artifacts |
+| Remote worker | Outbound CLI supervising training jobs and AI Testing comparisons under leases |
 | Browser analysis runtime | Opt-in pinned Pyodide/ORT Web execution of the shared engine/search (not a second rules engine) |
 
 ## Boundaries
@@ -32,6 +32,9 @@ authoritative engine serves local play, online games, analysis, training and rep
 - **Training:** jobs execute in an isolated process; workers claim work with leases
   and upload full checkpoints/models. The server never trusts worker paths or
   unvalidated artifacts.
+- **AI Testing:** one tournament executor owns scheduling and can delegate search
+  to the same actors used by training. The server owns result persistence and validates remote replays. AI
+  comparisons use their own records and permissions.
 - **Analysis:** server and browser execution use the same serialized positions and
   engine/search semantics. Deployment policy chooses execution and fallback.
 

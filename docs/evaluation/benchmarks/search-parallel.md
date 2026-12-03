@@ -467,3 +467,30 @@ played there, and the per-run batch counters.
   standalone calls include it in the first sample only after the discarded warm-up.
 - `search_workers` remains opt-in. A GPU worker mode that stays slower than
   `search_workers=0` should not be used for GPU training.
+
+## Training regression check for tournament actor reuse
+
+The AI Testing update reused the training actors. The CPU regression comparison
+ran the same training phases before and after that change with two workers, one
+math thread per worker, fixed weights, and one discarded warm-up per process.
+Two fresh-process pairs alternated the source order. Each arm recorded four
+samples and produced identical work fingerprints within and across revisions.
+
+| Brandubh training phase | Workload | Reviewed median and range | Updated median and range |
+| --- | --- | ---: | ---: |
+| Evaluation | 16 games, 32 plies, 96 simulations | 1.198 s, 1.138–1.274 s | 1.160 s, 1.091–1.336 s |
+| Self-play | 16 games, 24 plies, 64 simulations | 2.723 s, 2.659–3.175 s | 2.780 s, 2.724–2.811 s |
+
+The ranges overlap in both comparisons. These runs establish matching work on
+the tested CPU paths and provide no evidence of a consistent timing change.
+See [raw regression samples](evidence/ai-tournament-pr133-review-cpu.json.gz)
+and [tournament measurements](ai-tournament-throughput.md#different-checkpoint-mcts-after-pr-133-review).
+
+The shutdown follow-up repeated both workloads on `9755f9b` and `9a6b7a6`.
+Each revision contributed six warmed samples from two fresh processes. The
+second pair reversed the source order. Evaluation moved from a median of
+1.110 s (1.061–1.142 s) to 1.163 s (1.130–1.271 s). Self-play moved from
+2.637 s (2.623–2.715 s) to 2.707 s (2.638–2.762 s). Work fingerprints matched
+across every sample. These short two-CPU measurements have overlapping timing
+ranges. The same follow-up ran a CPU model update and checkpoint reload while
+a tournament was active. [Raw follow-up samples](evidence/ai-tournament-pr133-reliability-cpu.json.gz)

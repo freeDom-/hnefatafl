@@ -1,6 +1,55 @@
-import type { Config, Model, Move, Side } from './types';
+import type { Config, DeviceInfo, Model, Move, Side } from './types';
 
 export type TournamentMode = 'round_robin' | 'fixed_roles';
+
+export interface TournamentExecution {
+  mode: 'auto' | 'sequential' | 'batched';
+  concurrent_games: number;
+  inference_batch_size: number;
+  cpu_threads: number;
+  search_workers: number;
+  inference_backend: 'pytorch' | 'openvino';
+  inference_device: string;
+  inference_cache_mode: 'off' | 'exact';
+}
+
+export interface EffectiveTournamentExecution
+  extends Omit<TournamentExecution, 'mode' | 'inference_backend' | 'inference_device'> {
+  mode: 'sequential' | 'batched';
+  strategy?:
+    | 'sequential'
+    | 'cooperative'
+    | 'parallel_games'
+    | 'cpu_actors'
+    | 'shared_inference_actors';
+  inference_backend?: TournamentExecution['inference_backend'] | null;
+  inference_device?: string | null;
+  inference_threads?: number;
+  precision?: string | null;
+  shared_time_limits: boolean;
+}
+
+export interface TournamentRunPerformance {
+  active_games?: number;
+  pending_games?: number;
+  unfinished_games?: number;
+  failed_games?: number;
+  elapsed_seconds?: number;
+  eta_seconds?: number | null;
+  games_per_hour?: number;
+  inference_batch_size_average?: number;
+  neural_evaluations_per_second?: number;
+  mean_inference_queue_seconds?: number;
+  inference_cache_hit_rate?: number;
+  execution?: EffectiveTournamentExecution;
+}
+
+export interface TournamentExecutor {
+  id: string;
+  name: string;
+  status?: 'online' | 'offline';
+  capabilities?: DeviceInfo;
+}
 
 export interface TournamentPlayer {
   name: string;
@@ -21,6 +70,7 @@ export interface TournamentConfig {
   seed: number;
   mode?: TournamentMode;
   randomize_start_positions?: boolean;
+  execution?: TournamentExecution;
 }
 export interface TournamentDiagnostics {
   decisions: number;
@@ -55,6 +105,8 @@ export interface TournamentDiagnostics {
   immediate_win_shortcuts?: number;
 }
 export interface TournamentGame {
+  game_index?: number;
+  seed?: number;
   ruleset: string;
   winner: Side | 'draw' | null;
   outcome: 'completed' | 'truncated';
@@ -114,6 +166,8 @@ export interface Tournament {
   ended_at?: string;
   config: TournamentConfig;
   progress: { completed_games: number; total_games: number };
+  performance?: TournamentRunPerformance;
+  executor?: { worker_id: string; worker_name: string; queued?: boolean; stopping?: boolean };
   /** Present on the collection endpoint; the match history is fetched separately. */
   summary?: boolean;
   mode?: TournamentMode;
