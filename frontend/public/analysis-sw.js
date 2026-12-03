@@ -36,7 +36,9 @@ const SHELL = '/index.html';
 const SHELL_META = '/__analysis_shell_policy__';
 const PINS = '/__analysis_runtime_pins__';
 const MANDATORY = '/__analysis_mandatory__';
+const WORKER_POLICY = 'x-hnefatafl-analysis-worker';
 let pinQueue = Promise.resolve();
+let retirement;
 
 /** Serialize pin read-modify-write so concurrent acknowledgments cannot overwrite. */
 function withPinLock(task) {
@@ -46,6 +48,7 @@ function withPinLock(task) {
 }
 const APP_ROUTE =
   /^\/(?:games\/|history\/|play|watch\/|online\/games\/|dashboard|offline-recovery)/;
+const ACCOUNT_ROUTE = /^\/(?:login|register|verify-email|forgot-password|reset-password)?\/?$/;
 const ASSET = /^\/assets\//;
 const RUNTIME_URL = /^\/browser-analysis\/runtime\/[0-9a-f]{16}\/[A-Za-z0-9._/-]+$/;
 const SECURITY_HEADERS = [
@@ -124,9 +127,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       try {
-        const cache = await caches.open(SHELL_CACHE);
         const response = await fetch(SHELL, { credentials: 'same-origin', cache: 'no-store' });
         if (!response.ok) throw new Error('Mandatory application shell response failed');
+        if (response.headers.get(WORKER_POLICY) !== '1')
+          throw new Error('The deployment does not support offline analysis');
         // A shell without a security policy must not become an offline HTML
         // response; installation fails closed and is retried by the browser.
         const headers = {};
@@ -137,6 +141,9 @@ self.addEventListener('install', (event) => {
         if (!headers['content-security-policy'])
           throw new Error('Mandatory application shell has no CSP');
         const body = await response.clone().text();
+        if (!body.includes(`src="/assets/${BUILD}"`))
+          throw new Error('The application shell belongs to another build');
+        const cache = await caches.open(SHELL_CACHE);
         const shellCopy = response.clone();
         const shellBytes = (await shellCopy.arrayBuffer()).byteLength;
         if (!(await storeShellResponse(cache, SHELL_CACHE, SHELL, response, shellBytes))) {
@@ -199,6 +206,7 @@ async function shellStatus() {
 }
 
 self.addEventListener('message', (event) => {
+  if (retirement) return;
   const data = event.data || {};
   if (data.type === 'SKIP_WAITING') self.skipWaiting();
   if (data.type === 'SHELL_STATUS_REQUEST') {
@@ -611,7 +619,7 @@ async function trimShellCache(cache, cacheName) {
 async function networkFirst(request, cacheName) {
   try {
     const response = await fetch(request);
-    if (response.ok && response.status === 200) {
+    if (!retirement && response.ok && response.status === 200) {
       try {
         const cache = await caches.open(cacheName);
         const copy = response.clone();
@@ -623,6 +631,7 @@ async function networkFirst(request, cacheName) {
     }
     return response;
   } catch (error) {
+    if (retirement) throw error;
     try {
       const cache = await caches.open(cacheName);
       const cached = await cache.match(request);
@@ -634,10 +643,36 @@ async function networkFirst(request, cacheName) {
   }
 }
 
+function retireOfflineAnalysis() {
+  retirement ??= (async () => {
+    await self.registration.unregister().catch(() => undefined);
+    const names = await caches.keys();
+    await Promise.all(
+      names
+        .filter((name) => name.startsWith('hnefatafl-analysis-shell-') || name === RUNTIME_CACHE)
+        .map((name) => caches.delete(name)),
+    );
+  })().catch(() => undefined);
+}
+
 async function navigationResponse(request) {
   try {
-    return await fetch(request);
+    const response = await fetch(request);
+    const path = new URL(request.url).pathname;
+    if (
+      response.ok &&
+      response.headers.get('content-type')?.startsWith('text/html') &&
+      (APP_ROUTE.test(path) || ACCOUNT_ROUTE.test(path)) &&
+      response.headers.get(WORKER_POLICY) !== '1'
+    ) {
+      // An online shell from a legacy or retired deployment cannot use this
+      // worker's recovery graph or pin protocol. Hand subsequent requests back
+      // to the origin even if this document retains its controller until reload.
+      retireOfflineAnalysis();
+    }
+    return response;
   } catch (error) {
+    if (retirement) throw error;
     try {
       const url = new URL(request.url);
       if (APP_ROUTE.test(url.pathname)) {
@@ -663,6 +698,7 @@ async function navigationResponse(request) {
 }
 
 self.addEventListener('fetch', (event) => {
+  if (retirement) return;
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
@@ -673,7 +709,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (request.mode === 'navigate') {
-    event.respondWith(navigationResponse(request));
+    const response = navigationResponse(request);
+    event.respondWith(response);
+    event.waitUntil(
+      response.then(
+        () => retirement,
+        () => undefined,
+      ),
+    );
     return;
   }
   if (ASSET.test(url.pathname)) {

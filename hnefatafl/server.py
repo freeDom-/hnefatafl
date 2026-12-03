@@ -4668,6 +4668,15 @@ def create_app(
     # Serve a production Vite build, retaining JSON 404s for all unknown API paths.
     build = PROJECT_ROOT / "frontend" / "dist"
     if build.exists():
+        shell = build / "index.html"
+        # A controlling worker can learn that the online deployment still
+        # supports its recovery protocol before delivering any cached assets.
+        shell_headers = (
+            {"X-Hnefatafl-Analysis-Worker": "1"}
+            if analysis_policy.mode in {"browser_only", "browser_preferred"}
+            and (build / "analysis-recovery.json").is_file()
+            else None
+        )
         assets = build / "assets"
         if assets.exists():
             app.mount("/assets", StaticFiles(directory=assets), name="assets")
@@ -4678,8 +4687,10 @@ def create_app(
                 fail("API endpoint not found.", 404)
             candidate = (build / path).resolve()
             if candidate.is_relative_to(build.resolve()) and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(build / "index.html")
+                return FileResponse(
+                    candidate, headers=shell_headers if candidate == shell else None
+                )
+            return FileResponse(shell, headers=shell_headers)
 
     return app
 
