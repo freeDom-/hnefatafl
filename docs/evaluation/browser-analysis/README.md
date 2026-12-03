@@ -123,6 +123,16 @@ Files retain their original names and revisions; superseded runs are not deleted
   unrelated denied scope (24/24 checks on `6052051`, with the probe source digest
   recorded separately from the application build):
   [`browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json`](evidence/browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json).
+  II removes the unsafe database-deletion fallback, makes pending invalidation
+  waits cancellable and writes fail-closed authentication evidence eagerly. The
+  lifecycle probe now also validates deferred reconciliation after failed logout
+  **and** login invalidation (A1a) and a completely restarted unrelated denied
+  replay (A1c): 36/36 checks on `bb9a265` with separate application/probe
+  provenance:
+  [`browser-analysis-phase6-ii-authorization-lifecycle-bb9a265-2026-12-03.json`](evidence/browser-analysis-phase6-ii-authorization-lifecycle-bb9a265-2026-12-03.json).
+  A1b neural failure/restart, A2 live expiry/revocation, A3 suspension/page
+  restoration, two-build upgrade/rollback, browser quota/interrupted preparation,
+  sustained-memory lifecycle and screenshots remain open.
   Live expiry/revocation/suspension production phases, two-build service-worker
   upgrade/rollback, actual browser quota and interrupted preparation,
   sustained-memory lifecycle and the screenshot matrix remain open.
