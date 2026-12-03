@@ -38,6 +38,9 @@ search settings, authority and recoverability for local and remote comparisons.
 | F13 Fatal execution stop | Stops unfinished searches and drains successful results. Covers threaded games, spawned CPU workers, cooperative search, actor exits and shared inference | Sustained cancellation on accelerator hardware |
 | F14 Terminal progress | Settles both saved counter projections and preserves replays and execution settings. Covers normal finish, cancellation, forced process-group exit, failure, revocation, lease expiry and application shutdown | Measure local graceful shutdown with larger actors and accelerator workloads |
 | F15 Automatic CPU strategy | Retains the conservative default after comparing short and long trials. Documents when to select Batched explicitly | Repeat with trained checkpoints, larger networks and larger CPU allocations before selecting a broader policy |
+| F16 Dependency audit | The development-only `ws` lock entry moved from 8.22.0 to 8.23.1. The clean install and both dependency audits pass | — |
+| F17 Remote finish acknowledgement | The worker keeps the requested terminal status in its private manifest until the server acknowledges it. Tests cover ambiguous completion, restart, cancellation and lease loss | — |
+| F18 Final publication recovery | One bounded recovery window keeps renewal and exclusive slot ownership active. Tests cover outages, shutdown, revocation, invalid reports and slot release | Sustained remote publication across target deployment networks |
 
 Different-checkpoint CPU acceptance requires repeated 32-game or larger paired
 series, identical seeds and budgets, and no systematic loss of completed work or

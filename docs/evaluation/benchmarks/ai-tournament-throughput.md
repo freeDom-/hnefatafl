@@ -3,7 +3,8 @@
 [Benchmark methodology](../methodology.md) · [AI comparison tournaments](../ai-tournaments.md) ·
 [Original CPU runs](evidence/ai-tournament-throughput-cpu.json.gz) ·
 [PR 133 review CPU runs](evidence/ai-tournament-pr133-review-cpu.json.gz) ·
-[PR 133 reliability CPU runs](evidence/ai-tournament-pr133-reliability-cpu.json.gz)
+[PR 133 reliability CPU runs](evidence/ai-tournament-pr133-reliability-cpu.json.gz) ·
+[PR 133 final publication CPU runs](evidence/ai-tournament-pr133-publication-cpu.json.gz)
 
 ## Workload and environment
 
@@ -265,6 +266,27 @@ took about 1.6–1.7 s per run. During the updated run, summary p95 was 56–59 
 under publication and 9–10 ms after the series ended. This measures the API's
 combined contention and processing, with authentication and transport overhead
 included. Whole-run time was similar in the instrumented comparison.
+
+### Final publication follow-up
+
+The final publication change was measured on the same two-CPU host with the
+32-game different-checkpoint Brandubh fixture at 32 game slots, a 32-position
+batch limit and two PyTorch CPU actors. Each arm ran three times. The remote
+measurements used `--executor remote --profile-persistence` and the in-process
+arm omitted those flags. All samples matched the established replay hash and
+weight fingerprints, retained 30 rule-finished games and two truncations, and
+completed 741 decisions and 68,224 simulations with zero deadline cutoffs.
+
+| Path | Revision | Median seconds (range) | Warmed search s |
+| --- | --- | ---: | ---: |
+| Remote, start to saved | `d3f72e9` | 17.74 (17.71–18.22) | 14.65 |
+| Remote, start to saved | `5dee95a` | 17.75 (17.67–18.60) | 14.61 |
+| In-process, including setup | `5dee95a` | 13.89 (13.55–14.88) | 12.89 |
+
+The median total time in remote report calls was 1.54 s at the reviewed head
+and 1.63 s after the change. The start-to-saved ranges overlap. These are healthy
+test-transport runs. Outage, cancellation and lease-loss behavior have separate
+regression coverage.
 
 ## Reproduce
 

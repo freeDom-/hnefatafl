@@ -85,5 +85,24 @@ the supervisor excludes from reports. When recovering an older manifest without 
 boundaries, the supervisor can scan the complete records once the legacy executor
 has stopped and effective execution metadata is available. An incomplete trailing
 record is outside that prefix. Recovery assumes the worker filesystem remains
-available across process restarts. See [AI Testing authority](ai-testing.md) and the
-[worker API](api/README.md#worker-api).
+available across process restarts.
+
+The supervisor saves the requested terminal status with its lease before sending
+the finish request. It reuses that request across retries and restarts, including
+when the server accepted it and the acknowledgement was lost. Publication errors
+are recorded separately. Once acknowledged, the server's status is authoritative.
+A concurrent cancellation can settle a request for completion as cancelled.
+Recovery uses the status recorded by older supervisors. For older manifests whose
+original intent was overwritten, rely on the server's saved outcome.
+
+After the ordinary retry window for final publication, a retryable failure can
+start one additional window of up to one lease duration, capped at 60 seconds.
+It is shared by all remaining reports and the finish request. The supervisor
+keeps its exclusive slot and renews the lease during that window. Shutdown or loss
+of authority stops recovery. A permanent report-validation error can settle the
+series as failed with its previously acknowledged games. At the recovery deadline
+the supervisor stops starting requests. In-flight requests keep the normal
+transport timeout, and the supervisor ends renewal when recovery returns. The
+next supervisor can use the private journal under the same valid lease.
+See [AI Testing authority](ai-testing.md) and
+the [worker API](api/README.md#worker-api).

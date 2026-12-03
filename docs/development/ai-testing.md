@@ -81,9 +81,11 @@ receives a graceful termination signal and reaps its children. The manager escal
 to a process-group kill after two seconds if the coordinator is still running.
 
 A healthy remote lease lets the supervisor deliver the final committed spool prefix and
-metrics after the executor stops. The [worker protocol](worker-protocol.md#ai-testing)
-defines that boundary and the recovery rules. A completed series requires a retained
-result for every scheduled game. Terminal settlement updates the summary and result
+metrics after the executor stops. The supervisor holds the worker's exclusive slot
+during bounded publication recovery. The [worker protocol](worker-protocol.md#ai-testing)
+defines the publication boundary, immutable finish request and recovery limits.
+A completed series requires a retained result for every scheduled game.
+Terminal settlement updates the summary and result
 metrics in one transaction. Active games become zero, ETA is cleared, and pending games
 are the scheduled games left after subtracting retained results and recorded failures.
 Move-cap truncations are retained results and count separately from rule draws. A
