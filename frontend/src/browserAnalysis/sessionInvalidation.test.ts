@@ -164,6 +164,65 @@ describe('concurrent authentication invalidation semantics', () => {
   });
 });
 
+describe('fail-closed deferred invalidation and settlement', () => {
+  it('waits for more than eight queued passes instead of treating a limit as settlement', async () => {
+    const resolvers: Array<(epoch: number) => void> = [];
+    invalidateAccount.mockImplementation(
+      () => new Promise<number>((resolve) => resolvers.push(resolve)),
+    );
+    const calls = Array.from({ length: 10 }, () => invalidateAuth('hh01-chain'));
+    let settled = false;
+    const awaiting = awaitOfflineInvalidation('hh01-chain').then((ok) => {
+      settled = ok;
+      return ok;
+    });
+    // Resolve eight passes; the ninth and tenth are still pending.
+    for (let index = 0; index < 8 && index < resolvers.length; index += 1) {
+      resolvers[index](index + 1);
+      await Promise.resolve();
+    }
+    await new Promise((done) => setTimeout(done, 10));
+    expect(settled).toBe(false);
+    while (resolvers.length) {
+      const resolve = resolvers.shift();
+      resolve?.(20);
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    await Promise.all(calls);
+    expect(await awaiting).toBe(true);
+    expect(offlineRecoveryDenied('hh01-chain')).toBe(false);
+    invalidateAccount.mockResolvedValue(4);
+  });
+
+  it('treats a marker write failure as fail-closed and still invalidates', async () => {
+    const deleteDatabase = vi.fn();
+    vi.stubGlobal('indexedDB', { deleteDatabase });
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    invalidateAccount.mockClear();
+    await invalidateAuth('hh03-storage');
+    setItem.mockRestore();
+    expect(deleteDatabase).toHaveBeenCalledWith('hnefatafl-browser-analysis');
+    expect(invalidateAccount).toHaveBeenCalledWith('hh03-storage');
+    vi.unstubAllGlobals();
+  });
+
+  it('does not claim settlement when the waiter is aborted', async () => {
+    let finish!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+    const call = invalidateAuth('hh01-abort');
+    const controller = new AbortController();
+    controller.abort();
+    await expect(awaitOfflineInvalidation('hh01-abort', controller.signal)).resolves.toBe(false);
+    finish(4);
+    await call;
+    invalidateAccount.mockResolvedValue(4);
+  });
+});
+
 describe('cross-tab invalidation coordination', () => {
   it('delivers one accepted event to every subscriber exactly once', () => {
     const first: Array<[string, number]> = [];

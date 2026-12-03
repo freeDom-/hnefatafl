@@ -100,7 +100,7 @@ function accountDenialEntries(account: string): DenialEntry[] {
 }
 
 /** Persist a new marker under an identity-unique key; no whole-record update. */
-export function denyOfflineRecovery(account: string, scope?: string): void {
+export function denyOfflineRecovery(account: string, scope?: string): boolean {
   try {
     const denialId =
       typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -119,9 +119,11 @@ export function denyOfflineRecovery(account: string, scope?: string): void {
         deniedAt: Date.now(),
       }),
     );
+    return true;
   } catch {
     // The caller still performs persistent invalidation. If no durable storage
     // exists, recovery cannot read a grant from that storage either.
+    return false;
   }
 }
 
@@ -323,10 +325,13 @@ export async function invalidateOfflineSession(
  * grants before clearing exactly the captured markers, so obsolete grants cannot
  * become eligible again while a fresh applicable authorization remains possible.
  */
-export async function reconcileAccountAuthorization(account: string): Promise<number> {
+export async function reconcileAccountAuthorization(
+  account: string,
+  options: { force?: boolean } = {},
+): Promise<number> {
   if (!account) return 0;
   const retained = accountDenialEntries(account).some((entry) => !entry.malformed && entry.global);
-  if (!retained) return 0;
+  if (!retained && options.force !== true) return 0;
   return invalidateAuth(account);
 }
 
@@ -338,10 +343,17 @@ export async function reconcileAccountAuthorization(account: string): Promise<nu
  * was reported as prepared. Bounded so a pathological producer cannot stall
  * ordinary authentication.
  */
-export async function awaitOfflineInvalidation(account: string): Promise<void> {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+export async function awaitOfflineInvalidation(
+  account: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  // No iteration cap: returning at a limit would treat unresolved work as
+  // settled. Each pass is finite; a caller cancellation stops waiting without
+  // claiming settlement.
+  while (true) {
+    if (signal?.aborted) return false;
     const pass = pendingOrigins.get(account);
-    if (!pass) return;
+    if (!pass) return true;
     await pass.promise.catch(() => 0);
   }
 }
@@ -358,7 +370,18 @@ export async function awaitOfflineInvalidation(account: string): Promise<void> {
  */
 export async function invalidateAuth(account: string): Promise<number> {
   if (!account) return 0;
-  denyOfflineRecovery(account);
+  const marked = denyOfflineRecovery(account);
+  if (!marked) {
+    // Local denial evidence cannot be written. Remove the persisted
+    // authorization database as a fail-closed fallback before the epoch
+    // transaction, so a surviving grant cannot be read even if it later fails.
+    try {
+      globalThis.indexedDB?.deleteDatabase('hnefatafl-browser-analysis');
+    } catch {
+      // Both storage systems are unavailable; online reauthorization still
+      // reconciles before issuing a fresh grant.
+    }
+  }
   // The marker is durable before the asynchronous transaction. Passing the
   // post-write snapshot lets a running pass that captured an older snapshot
   // serialize a follow-up instead of leaving this identity uncleared.

@@ -926,9 +926,13 @@ export class BrowserAnalysisRuntime {
         // Persist the validated server wire records so offline loading can run
         // the same fail-closed manifest validation instead of trusting a
         // client-shaped object.
-        void this.persistence.saveModelCatalog(options.account, payload.models as unknown[], {
-          expectedEpoch: catalogEpoch,
-        });
+        // Await the optional catalogue write so a following grant issuance can
+        // verify the catalogue committed against the same account epoch.
+        await this.persistence
+          .saveModelCatalog(options.account, payload.models as unknown[], {
+            expectedEpoch: catalogEpoch,
+          })
+          .catch(() => false);
       }
       return models;
     } finally {

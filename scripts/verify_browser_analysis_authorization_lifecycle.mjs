@@ -20,9 +20,10 @@
  *     --base-url <url> --dist <dir> --data-dir <fixture> \
  *     --control-dir <dir> --output <report.json>
  */
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   assertProbeTarget,
@@ -100,6 +101,11 @@ const report = {
   measurements: {},
 };
 report.command = process.argv.map((value, index) => (index === 0 ? 'node' : value)).join(' ');
+const probeFile = fileURLToPath(import.meta.url);
+report.probe = {
+  file: probeFile.split('/').pop(),
+  sha256: createHash('sha256').update(await readFile(probeFile)).digest('hex'),
+};
 const failures = [];
 
 function check(name, ok, detail = null) {
@@ -217,8 +223,10 @@ const readState = (page, account) =>
         open.onerror = () => resolve([]);
       });
     const grants = await readStore('grants');
+    const contexts = await readStore('contexts');
     const metadata = await readStore('metadata');
     const epoch = metadata.find((entry) => entry.key === `epoch:${accountId}`);
+    const catalogue = metadata.find((entry) => entry.key === `models:${accountId}`);
     const markers = [];
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
@@ -230,8 +238,21 @@ const readState = (page, account) =>
       grants: grants.map((grant) => ({
         account: grant.account ?? null,
         epoch: grant.epoch ?? null,
-        key: String(grant.key ?? '').slice(0, 24),
+        key: String(grant.key ?? ''),
+        gameId: grant.grant?.game_id ?? grant.grant?.gameId ?? null,
       })),
+      contexts: contexts.map((context) => ({
+        key: String(context.key ?? ''),
+        account: context.account ?? null,
+        epoch: typeof context.epoch === 'number' ? context.epoch : null,
+        gameId: context.gameId ?? null,
+        version: context.version ?? null,
+        revision: context.revision ?? null,
+        cursor: context.cursor ?? null,
+      })),
+      catalogue: Array.isArray(catalogue?.models)
+        ? catalogue.models.map((model) => model?.onnx_sha256 ?? null)
+        : [],
       markers,
     };
   }, account);
@@ -270,6 +291,17 @@ const scopedDenied = (page, account, scope) =>
     },
     { accountId: account, scopeKey: scope, invalidationPath },
   );
+
+async function waitForState(page, account, predicate, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let state = null;
+  while (Date.now() < deadline) {
+    state = await readState(page, account);
+    if (predicate(state)) return state;
+    await page.waitForTimeout(100);
+  }
+  return state;
+}
 
 try {
   context = await chromium.launchPersistentContext(profile, { headless: true });
@@ -327,18 +359,22 @@ try {
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Log in' }).click();
   await authenticated(page);
-  await page.waitForTimeout(500);
-  const afterLogin = await readState(page, accountId);
-  report.phases.afterLogin = afterLogin;
+  const loginState = await waitForState(
+    page,
+    accountId,
+    (state) => state.markers.length === 0 && state.epoch > oldEpoch && state.grants.length === 0,
+    30_000,
+  );
+  report.phases.afterLogin = loginState;
   check(
-    're-authentication preserves fail-closed evidence until fresh preparation reconciles it',
-    afterLogin.markers.length >= 1 && afterLogin.epoch === oldEpoch,
-    afterLogin,
+    'interactive login committed the fail-closed invalidation and cleared its marker',
+    loginState.markers.length === 0 && loginState.epoch > oldEpoch,
+    { loginState, oldEpoch },
   );
   check(
-    'the obsolete grant is still present but denied after re-authentication',
-    afterLogin.grants.some((grant) => oldGrantKeys.includes(grant.key)),
-    { oldEpoch, afterLogin },
+    'the obsolete grant was removed by the committed login invalidation',
+    loginState.grants.length === 0,
+    loginState,
   );
 
   log('A1: offline restart before fresh authorization must not restore recovery');
@@ -358,9 +394,10 @@ try {
   );
   await context.close();
 
-  log('A1: fresh applicable authorization and prepared recovery');
+  log('A1: fresh applicable authorization with an immediate offline restart');
   context = await chromium.launchPersistentContext(profile, { headless: true });
   context.setDefaultTimeout(120_000);
+  await loginApi();
   page = await context.newPage();
   await page.goto(`${baseUrl}/games/${gameId}`, { waitUntil: 'load' });
   await authenticated(page);
@@ -370,28 +407,38 @@ try {
   const fresh = await readState(page, accountId);
   report.phases.fresh = fresh;
   check(
-    'fresh preparation reconciles the retained invalidation before issuing a grant',
-    fresh.markers.length === 0 && fresh.epoch > oldEpoch,
-    { fresh, oldEpoch },
+    'fresh preparation left no retained invalidation evidence',
+    fresh.markers.length === 0,
+    fresh.markers,
   );
   check(
-    'fresh applicable authorization persisted an epoch-bound grant with no obsolete-epoch record',
-    fresh.grants.length >= 1 &&
-      fresh.grants.every((grant) => grant.epoch === fresh.epoch) &&
-      fresh.grants.every((grant) => grant.epoch !== oldEpoch) &&
-      fresh.epoch > oldEpoch,
-    { fresh, oldEpoch },
+    'fresh canonical context and grant bind to the same current account epoch',
+    fresh.contexts.length >= 1 &&
+      fresh.contexts.every(
+        (context) =>
+          context.epoch === fresh.epoch &&
+          context.gameId === gameId &&
+          context.version === game.version,
+      ) &&
+      fresh.grants.length >= 1 &&
+      fresh.grants.every((grant) => grant.epoch === fresh.epoch),
+    {
+      epoch: fresh.epoch,
+      contexts: fresh.contexts,
+      grants: fresh.grants,
+    },
   );
-  await addScopedDenial(page, accountId, 'unrelated-obsolete-scope');
-  await page.reload({ waitUntil: 'load' });
-  await authenticated(page);
-  await openAnalytics(page);
+  const metricsBefore = (await getJson('/api/analysis/metrics')).counters;
   check(
-    'a later applicable authorization leaves an unrelated scoped denial enforced',
-    await scopedDenied(page, accountId, 'unrelated-obsolete-scope'),
+    'the fresh canonical context is committed for the prepared game',
+    fresh.contexts.some(
+      (context) => context.gameId === gameId && context.key.length > 0 && context.cursor >= 0,
+    ),
+    fresh.contexts,
   );
+  // No reload, analysis request or preparation between this preparation and the
+  // restart: the first fresh preparation itself must survive.
   await context.close();
-
   context = await chromium.launchPersistentContext(profile, { headless: true });
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -405,7 +452,7 @@ try {
   const restoredHeading = (await offline.locator('h1').first().textContent()) ?? '';
   report.phases.offlineFresh = { heading: restoredHeading };
   check(
-    'the newly prepared authorization restores the offline recovery surface',
+    'the first fresh preparation restores the offline recovery surface immediately',
     /Offline analysis recovery/.test(restoredHeading),
     restoredHeading,
   );
@@ -416,7 +463,7 @@ try {
       .catch(() => undefined);
     const text = await offline.locator('.agent-analysis').innerText();
     check(
-      'recovery analysis succeeds with the fresh authorization',
+      'recovery analysis succeeds with the first fresh authorization',
       /Heuristic estimate/.test(text),
       text.slice(0, 300),
     );
@@ -425,6 +472,95 @@ try {
       offlineResponses.length === 0,
       offlineResponses.slice(0, 5),
     );
+  }
+  await context.close();
+
+  log('A1: second prepared replay and unrelated denied scope');
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await loginApi();
+  const secondGame = await createGame();
+  const secondGameId = secondGame.id;
+  page = await context.newPage();
+  await page.goto(`${baseUrl}/games/${secondGameId}`, { waitUntil: 'load' });
+  await authenticated(page);
+  await openAnalytics(page);
+  const secondState = await readState(page, accountId);
+  report.phases.second = secondState;
+  const secondKeys = secondState.grants
+    .map((grant) => grant.key)
+    .filter((key) => !fresh.grants.some((grant) => grant.key === key));
+  check(
+    'a genuinely prepared second grant exists for the second replay',
+    secondKeys.length >= 1 && secondState.contexts.some((c) => c.gameId === secondGameId),
+    { secondKeys, contexts: secondState.contexts },
+  );
+  for (const key of secondKeys) await addScopedDenial(page, accountId, key);
+  check(
+    'the second replay grant is denied for offline recovery',
+    (await Promise.all(secondKeys.map((key) => scopedDenied(page, accountId, key)))).every(
+      Boolean,
+    ),
+  );
+  const firstGamePage = await context.newPage();
+  await firstGamePage.goto(`${baseUrl}/games/${gameId}`, { waitUntil: 'load' });
+  await authenticated(firstGamePage);
+  await openAnalytics(firstGamePage);
+  const reauthorized = await readState(firstGamePage, accountId);
+  report.phases.reauthorized = reauthorized;
+  check(
+    'reauthorizing the first replay leaves the unrelated denied scope unavailable',
+    (await Promise.all(secondKeys.map((key) => scopedDenied(firstGamePage, accountId, key)))).every(
+      Boolean,
+    ),
+    secondKeys,
+  );
+  const metricsAfter = (await getJson('/api/analysis/metrics')).counters;
+  check(
+    'the offline recovery and fresh preparations added no server analysis computation',
+    (metricsAfter.admitted ?? 0) === (metricsBefore.admitted ?? 0) &&
+      (metricsAfter.fallback_request ?? 0) === (metricsBefore.fallback_request ?? 0),
+    { metricsBefore, metricsAfter },
+  );
+
+  log('A1: neural grant and model catalogue consistency');
+  const models = await getJson('/api/browser-analysis/models');
+  const published = models.models?.[0];
+  if (published?.registered_model_ids?.[0]) {
+    await context.request.put(`${baseUrl}/api/games/${gameId}/analytics`, {
+      data: {
+        advisor: {
+          name: published.display_name,
+          profile_id: 'neural',
+          config: {
+            algorithm: 'neural',
+            model_id: published.registered_model_ids[0],
+            search_wrapper: 'mcts',
+            iterations: 32,
+            time_limit: 1,
+            temperature: 0,
+          },
+        },
+        time_limit: 5,
+        show_win_chances: true,
+      },
+      headers: headers(),
+    });
+    await firstGamePage.reload({ waitUntil: 'load' });
+    await authenticated(firstGamePage);
+    await openAnalytics(firstGamePage);
+    const neuralState = await readState(firstGamePage, accountId);
+    report.phases.neural = neuralState;
+    check(
+      'the neural preparation persisted the required model catalogue for the current epoch',
+      neuralState.catalogue.includes(published.onnx_sha256) &&
+        neuralState.grants.length >= 1 &&
+        neuralState.grants.every((grant) => grant.epoch === neuralState.epoch) &&
+        neuralState.contexts.every((context) => context.epoch === neuralState.epoch),
+      { catalogue: neuralState.catalogue, expected: published.onnx_sha256, epoch: neuralState.epoch },
+    );
+  } else {
+    check('a published neural model is available for catalogue verification', false, models);
   }
 } catch (error) {
   report.error = { message: error?.message ?? String(error) };

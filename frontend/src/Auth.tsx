@@ -11,13 +11,14 @@ import {
   type ReactNode,
 } from 'react';
 import { api, ApiError, setCSRF } from './api';
-import AccountForms from './AccountForms';
 import { safeDestination } from './navigation';
 import { useI18n } from './i18n';
 import { validatePasswordLength } from './passwordPolicy';
 import type { RecoverySession } from './browserAnalysis/recovery';
 
 const OfflineRecovery = lazy(() => import('./OfflineRecovery'));
+// Deferred so the unauthenticated account forms stay out of the initial graph.
+const AccountForms = lazy(() => import('./AccountForms'));
 
 export type Account = {
   id: string;
@@ -227,6 +228,10 @@ export default function Auth({ children }: { children: ReactNode }) {
       });
       if (expected !== generation.current) return;
       accept(session, revision);
+      // A genuine interactive login repeats the fail-closed invalidation so a
+      // previous logout that could not load its deferred module or write local
+      // evidence cannot leave an obsolete grant eligible.
+      invalidateOfflineAccount(session.account.id);
       form.reset();
       if (location.pathname === '/login') {
         history.replaceState(
@@ -281,7 +286,7 @@ export default function Auth({ children }: { children: ReactNode }) {
       const requestSeq = permissionSeq;
       const attempt = new AbortController();
       controller = attempt;
-      void api<Session>('/auth/me', undefined, undefined, attempt.signal)
+      api<Session>('/auth/me', undefined, undefined, attempt.signal)
         .then((session) => {
           if (
             alive &&
@@ -383,7 +388,17 @@ export default function Auth({ children }: { children: ReactNode }) {
       location.pathname,
     )
   )
-    return <AccountForms onLogin={login} loginBusy={busy} loginError={error} onReset={clear} />;
+    return (
+      <Suspense
+        fallback={
+          <main className="auth-screen" role="status">
+            {t('Loading…')}
+          </main>
+        }
+      >
+        <AccountForms onLogin={login} loginBusy={busy} loginError={error} onReset={clear} />
+      </Suspense>
+    );
   const required =
     location.pathname.replace(/\/$/, '') === '/training'
       ? 'training'

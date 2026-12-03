@@ -223,6 +223,7 @@ let lastRecoveryRepair = 0;
 let onlineValidationRequired = true;
 let lastOnlineValidationAt = 0;
 let authorizationRevision = 0;
+let contextPersistence: Promise<unknown> = Promise.resolve();
 
 function now(): number {
   return Date.now();
@@ -929,7 +930,8 @@ function cacheContext(
     // storage degradation, never a reason to fail the online request. The epoch
     // captured before the online authorization commits only while the account
     // session is current, so a delayed write cannot resurrect a revoked grant.
-    void persistence
+    // The promise is tracked so grant issuance can verify the committed context.
+    contextPersistence = persistence
       .saveContext(
         {
           key,
@@ -1667,14 +1669,29 @@ async function issueOfflineGrant(
 ): Promise<{ expiresAt: number } | null> {
   if (!input.accountId) return null;
   if (!(await persistence.available())) return null;
-  // A previous authentication invalidation may have failed (for example while
-  // IndexedDB was unavailable) or may still be committing. Retry it and wait for
-  // every pass to settle before issuing a fresh grant, so obsolete grants cannot
-  // be restored and a new authorization cannot be removed by the prior work.
-  await reconcileAccountAuthorization(input.accountId);
-  await awaitOfflineInvalidation(input.accountId);
+  if (!(await awaitOfflineInvalidation(input.accountId, input.signal))) return null;
+  await contextPersistence;
   if (input.signal.aborted) return null;
   const epoch = await persistence.accountEpoch(input.accountId);
+  // The canonical context must be committed against the current epoch. A newer
+  // invalidation during preparation deletes it (or fails its epoch guard), in
+  // which case no grant or readiness claim may be issued for it.
+  const persistedContext = await persistence.loadContext(
+    scopeKey(input),
+    input.accountId,
+    input.basePath,
+    input.game.id,
+    input.game.version,
+    input.settings.revision,
+  );
+  if (!persistedContext || persistedContext.epoch !== epoch) return null;
+  if (model && typeof persistence.loadModelCatalog === 'function') {
+    const catalogue = await persistence.loadModelCatalog(input.accountId);
+    const present = (catalogue ?? []).some(
+      (entry) => (entry as { onnx_sha256?: unknown } | null)?.onnx_sha256 === model.onnxSha256,
+    );
+    if (!present) return null;
+  }
   const scope = grantKey(
     input.accountId,
     input.basePath,
@@ -1877,6 +1894,15 @@ async function localAttempt(
       );
     }
   };
+  if (!offline && input.accountId) {
+    // Retry a previously failed authentication invalidation *before* any fresh
+    // account-scoped context, catalogue or grant is captured or persisted.
+    await reconcileAccountAuthorization(input.accountId);
+    if (!(await awaitOfflineInvalidation(input.accountId, input.signal))) {
+      throw failure('cancelled', 'Analysis was cancelled', false, 'cancelled');
+    }
+    assertCurrent();
+  }
   const api = await getRuntime(input.accountId, expectedGeneration);
   assertCurrent();
   // The worker only serves verified runtime assets and a cached shell after a

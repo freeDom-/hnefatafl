@@ -427,6 +427,7 @@ describe('transparent local analysis integration', () => {
     createBrowserAnalysis.mockResolvedValue(runtime);
     vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
     vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(0);
+    vi.spyOn(AnalysisPersistence.prototype, 'loadContext').mockResolvedValue({ epoch: 0 } as never);
     vi.spyOn(AnalysisPersistence.prototype, 'saveGrantKeys').mockResolvedValue(true);
     vi.spyOn(AnalysisPersistence.prototype, 'saveGrant').mockResolvedValue(true);
     vi.stubGlobal(
@@ -445,6 +446,32 @@ describe('transparent local analysis integration', () => {
     expect(failure.category).toBe('unauthorized');
     expect(failure.fallbackEligible).toBe(false);
     expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
+  it('does not issue a fresh grant when the canonical context is not committed for the epoch', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(3);
+    vi.spyOn(AnalysisPersistence.prototype, 'loadContext').mockResolvedValue(null);
+    const grant = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('offline-grant')) {
+          grant();
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return contextFetch()(url);
+      }),
+    );
+    const outcome = await runLocalAnalysis(input());
+    expect(outcome.report.status).toBe('complete');
+    expect(grant).not.toHaveBeenCalled();
+    expect(runtime.runSearch).toHaveBeenCalled();
   });
 
   it('does not start equivalent local work while an equivalent receipt may still be active', async () => {

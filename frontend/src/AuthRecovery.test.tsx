@@ -101,3 +101,38 @@ it('commits the authentication lifecycle invalidation on logout', async () => {
   });
   await vi.waitFor(() => expect(invalidateAuth).toHaveBeenCalledWith('logout-account'));
 });
+
+it('commits the fail-closed invalidation after interactive login', async () => {
+  resolveStartupFailure.mockResolvedValueOnce(null);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((path: string) =>
+      path === '/api/auth/login'
+        ? Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              account: { id: 'login-account', username: 'Raven', permissions: ['play'] },
+              csrf_token: 'csrf',
+            }),
+          } as Response)
+        : Promise.resolve({
+            ok: false,
+            status: 401,
+            json: async () => ({ detail: 'Authentication required' }),
+          } as Response),
+    ),
+  );
+  render(
+    <Auth>
+      <p>Protected application</p>
+    </Auth>,
+  );
+  await screen.findByRole('heading', { name: 'HNEFATAFL' });
+  fireEvent.change(screen.getByLabelText('Username or email'), { target: { value: 'Raven' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'login-password' } });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+  });
+  await vi.waitFor(() => expect(invalidateAuth).toHaveBeenCalledWith('login-account'));
+});
