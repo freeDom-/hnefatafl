@@ -17,6 +17,7 @@ import {
   invalidateOfflineSession,
   offlineRecoveryDenied,
   offlineDenialVersion,
+  offlineGlobalDenied,
   denyOfflineRecovery,
   clearOfflineDenial,
   onOfflineInvalidation,
@@ -173,7 +174,7 @@ describe('fail-closed deferred invalidation and settlement', () => {
     const calls = Array.from({ length: 10 }, () => invalidateAuth('hh01-chain'));
     let settled = false;
     const awaiting = awaitOfflineInvalidation('hh01-chain').then((ok) => {
-      settled = ok;
+      settled = ok === 'settled';
       return ok;
     });
     // Resolve eight passes; the ninth and tenth are still pending.
@@ -189,7 +190,7 @@ describe('fail-closed deferred invalidation and settlement', () => {
       await new Promise((done) => setTimeout(done, 0));
     }
     await Promise.all(calls);
-    expect(await awaiting).toBe(true);
+    expect(await awaiting).toBe('settled');
     expect(offlineRecoveryDenied('hh01-chain')).toBe(false);
     invalidateAccount.mockResolvedValue(4);
   });
@@ -236,12 +237,12 @@ describe('fail-closed deferred invalidation and settlement', () => {
     const waiting = awaitOfflineInvalidation('ii02-pending', controller.signal);
     const started = Date.now();
     controller.abort();
-    await expect(waiting).resolves.toBe(false);
+    await expect(waiting).resolves.toBe('cancelled');
     expect(Date.now() - started).toBeLessThan(1000);
     // The underlying transaction is still owned and settles later.
     finish(11);
     await expect(invalidation).resolves.toBe(11);
-    await expect(awaitOfflineInvalidation('ii02-pending')).resolves.toBe(true);
+    await expect(awaitOfflineInvalidation('ii02-pending')).resolves.toBe('settled');
     expect(offlineRecoveryDenied('ii02-pending')).toBe(false);
   });
 
@@ -258,7 +259,7 @@ describe('fail-closed deferred invalidation and settlement', () => {
     const controller = new AbortController();
     const waiting = awaitOfflineInvalidation('ii02-multi', controller.signal);
     controller.abort();
-    await expect(waiting).resolves.toBe(false);
+    await expect(waiting).resolves.toBe('cancelled');
     while (resolvers.length) {
       const resolve = resolvers.shift();
       resolve?.(5);
@@ -276,9 +277,56 @@ describe('fail-closed deferred invalidation and settlement', () => {
     const call = invalidateAuth('hh01-abort');
     const controller = new AbortController();
     controller.abort();
-    await expect(awaitOfflineInvalidation('hh01-abort', controller.signal)).resolves.toBe(false);
+    await expect(awaitOfflineInvalidation('hh01-abort', controller.signal)).resolves.toBe(
+      'cancelled',
+    );
     finish(4);
     await call;
+    invalidateAccount.mockResolvedValue(4);
+  });
+});
+
+describe('scoped reauthorization and bounded waits', () => {
+  it('separates a scoped denial from unresolved global invalidation', () => {
+    denyOfflineRecovery('jj01-scoped', 'grant-scope');
+    expect(offlineGlobalDenied('jj01-scoped')).toBe(false);
+    expect(offlineRecoveryDenied('jj01-scoped', 'grant-scope')).toBe(true);
+    clearOfflineDenial('jj01-scoped');
+    denyOfflineRecovery('jj01-global');
+    expect(offlineGlobalDenied('jj01-global')).toBe(true);
+    clearOfflineDenial('jj01-global');
+    localStorage.setItem('hnefatafl-analysis-denial-v1:jj01-bad:global:x', '{bad');
+    expect(offlineGlobalDenied('jj01-bad')).toBe(true);
+    localStorage.removeItem('hnefatafl-analysis-denial-v1:jj01-bad:global:x');
+  });
+
+  it('removes abort listeners when a wait settles and bounds the deadline', async () => {
+    const add = vi.spyOn(AbortSignal.prototype, 'addEventListener');
+    const remove = vi.spyOn(AbortSignal.prototype, 'removeEventListener');
+    let finish!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+    const controller = new AbortController();
+    const call = invalidateAuth('jj03-listener');
+    const wait = awaitOfflineInvalidation('jj03-listener', controller.signal);
+    finish(4);
+    await expect(wait).resolves.toBe('settled');
+    await call;
+    expect(add.mock.calls.length).toBeGreaterThan(0);
+    expect(remove.mock.calls.length).toBeGreaterThan(0);
+    add.mockRestore();
+    remove.mockRestore();
+
+    let unresolved!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (unresolved = resolve)),
+    );
+    const timed = invalidateAuth('jj03-deadline');
+    await expect(awaitOfflineInvalidation('jj03-deadline', undefined, 5)).resolves.toBe('timeout');
+    unresolved(7);
+    await timed;
+    await expect(awaitOfflineInvalidation('jj03-deadline')).resolves.toBe('settled');
     invalidateAccount.mockResolvedValue(4);
   });
 });

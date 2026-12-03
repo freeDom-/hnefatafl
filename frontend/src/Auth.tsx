@@ -121,7 +121,9 @@ export default function Auth({ children }: { children: ReactNode }) {
     const previousAccount = acceptedAccount.current?.id ?? cachedAccount;
     if (previousAccount && previousAccount !== session.account.id) {
       // A different account must not inherit the previous account's persisted
-      // offline grants even when no browser-analysis runtime exists yet.
+      // offline grants even when no browser-analysis runtime exists yet. The
+      // eager marker is durable before the account transition is published.
+      denyOfflineRecoveryEager(previousAccount);
       invalidateOfflineAccount(previousAccount);
     }
     let changed =
@@ -207,6 +209,16 @@ export default function Auth({ children }: { children: ReactNode }) {
       })
       .catch(async (error) => {
         if (!alive || expected !== generation.current || signingOut.current) return;
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          // Known startup rejection: commit fail-closed evidence eagerly for the
+          // cached account, independently of the deferred module loading.
+          try {
+            const cached = localStorage.getItem('hnefatafl-account-cache');
+            if (cached) denyOfflineRecoveryEager(cached);
+          } catch {
+            // Optional storage.
+          }
+        }
         // Stay in the pending state until the one startup decision is complete;
         // rendering the login form first exposes a transient wrong entry.
         const module = await import('./browserAnalysis/sessionInvalidation');

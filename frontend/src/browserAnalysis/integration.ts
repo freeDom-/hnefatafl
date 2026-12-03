@@ -40,6 +40,7 @@ import {
   invalidateAuth,
   invalidateOfflineSession,
   offlineDenialVersion,
+  offlineGlobalDenied,
   offlineRecoveryDenied,
   onOfflineInvalidation,
 } from './sessionInvalidation';
@@ -1669,7 +1670,7 @@ async function issueOfflineGrant(
 ): Promise<{ expiresAt: number } | null> {
   if (!input.accountId) return null;
   if (!(await persistence.available())) return null;
-  if (!(await awaitOfflineInvalidation(input.accountId, input.signal))) return null;
+  if ((await awaitOfflineInvalidation(input.accountId, input.signal)) !== 'settled') return null;
   const scope = grantKey(
     input.accountId,
     input.basePath,
@@ -1679,7 +1680,7 @@ async function issueOfflineGrant(
     runtimeId,
     model,
   );
-  if (offlineRecoveryDenied(input.accountId, scope)) return null;
+  if (offlineGlobalDenied(input.accountId)) return null;
   await contextPersistence;
   if (input.signal.aborted) return null;
   const epoch = await persistence.accountEpoch(input.accountId);
@@ -1901,10 +1902,13 @@ async function localAttempt(
     // pass starts synchronously and stays owned by the registry; this caller
     // may cancel its wait without claiming settlement.
     const reconciliation = reconcileAccountAuthorization(input.accountId).catch(() => -1);
-    if (!(await awaitOfflineInvalidation(input.accountId, input.signal))) {
+    const wait = await awaitOfflineInvalidation(input.accountId, input.signal);
+    if (wait === 'cancelled') {
       throw failure('cancelled', 'Analysis was cancelled', false, 'cancelled');
     }
-    await reconciliation;
+    if (wait === 'settled') await reconciliation;
+    // A timeout proceeds with online execution only; fresh grant issuance will
+    // refuse persistence/readiness while the invalidation remains unresolved.
     assertCurrent();
   }
   const api = await getRuntime(input.accountId, expectedGeneration);

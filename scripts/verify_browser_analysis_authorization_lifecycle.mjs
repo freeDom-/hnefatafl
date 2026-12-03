@@ -292,6 +292,44 @@ const scopedDenied = (page, account, scope) =>
     { accountId: account, scopeKey: scope, invalidationPath },
   );
 
+const holdProbe = () => {
+  const state = { holding: false, searches: 0, held: 0, workers: 0, pending: [] };
+  window.__iiLocal = state;
+  const Native = window.Worker;
+  if (typeof Native !== 'function') return;
+  const nativePost = Native.prototype.postMessage;
+  window.Worker = class extends Native {
+    constructor(...args) {
+      super(...args);
+      state.workers += 1;
+      this.postMessage = (message, ...rest) => {
+        let action = null;
+        try {
+          const request = message?.request;
+          action = typeof request === 'string' ? JSON.parse(request)?.action : request?.action;
+        } catch {
+          action = null;
+        }
+        if (action === 'analysis') {
+          state.searches += 1;
+          if (state.holding) {
+            state.held += 1;
+            state.pending.push(() => nativePost.apply(this, [message, ...rest]));
+            return;
+          }
+        }
+        return nativePost.apply(this, [message, ...rest]);
+      };
+    }
+  };
+  window.__iiRelease = () => {
+    state.holding = false;
+    const pending = state.pending.splice(0);
+    for (const send of pending) send();
+    return pending.length;
+  };
+};
+
 async function waitForState(page, account, predicate, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let state = null;
@@ -700,6 +738,298 @@ try {
       text.slice(0, 300),
     );
   }
+
+  log('A1b: neural failed-invalidation restart');
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await loginApi();
+  const neuralModels = await getJson('/api/browser-analysis/models');
+  const neuralPublished = neuralModels.models?.[0];
+  require_('a published neural smoke model is available', Boolean(neuralPublished?.registered_model_ids?.[0]), neuralModels);
+  const neuralGame = await createGame();
+  const neuralGameId = neuralGame.id;
+  await context.request.put(`${baseUrl}/api/games/${neuralGameId}/analytics`, {
+    data: {
+      advisor: {
+        name: neuralPublished.display_name,
+        profile_id: 'neural',
+        config: {
+          algorithm: 'neural',
+          model_id: neuralPublished.registered_model_ids[0],
+          search_wrapper: 'mcts',
+          iterations: 32,
+          time_limit: 1,
+          temperature: 0,
+        },
+      },
+      time_limit: 5,
+      show_win_chances: true,
+    },
+    headers: headers(),
+  });
+  const neuralPage = await context.newPage();
+  await neuralPage.goto(`${baseUrl}/games/${neuralGameId}`, { waitUntil: 'load' });
+  await authenticated(neuralPage);
+  await openAnalytics(neuralPage);
+  const neuralPrepared = await readState(neuralPage, accountId);
+  const neuralEpoch = neuralPrepared.epoch;
+  report.phases.neuralPrepared = neuralPrepared;
+  check(
+    'a valid neural canonical context and catalogue exist',
+    neuralPrepared.contexts.some((context) => context.gameId === neuralGameId) &&
+      neuralPrepared.catalogue.includes(neuralPublished.onnx_sha256),
+    neuralPrepared,
+  );
+  await installIndexedDbFailure(neuralPage);
+  await neuralPage.getByRole('button', { name: /Account menu for/ }).click();
+  await neuralPage.getByRole('menuitem', { name: 'Log out' }).click();
+  await neuralPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
+  await neuralPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, { timeout: 30_000 });
+  const neuralLogoutInjected = await injectedCount(neuralPage);
+  await neuralPage.getByLabel('Username or email').fill('Odin');
+  await neuralPage.getByLabel('Password').fill(password);
+  await neuralPage.getByRole('button', { name: 'Log in' }).click();
+  await authenticated(neuralPage);
+  await neuralPage
+    .waitForFunction(
+      (previous) => (window.__ggInjected ?? 0) > previous,
+      neuralLogoutInjected,
+      { timeout: 30_000 },
+    )
+    .catch(() => undefined);
+  const neuralLoginInjected = await injectedCount(neuralPage);
+  await restoreIndexedDb(neuralPage);
+  const neuralAfterFailure = await readState(neuralPage, accountId);
+  report.phases.neuralAfterFailure = { neuralLogoutInjected, neuralLoginInjected, neuralAfterFailure };
+  check(
+    'neural logout and login invalidation both failed under the barrier',
+    neuralLoginInjected > neuralLogoutInjected &&
+      neuralAfterFailure.markers.length >= 1 &&
+      neuralAfterFailure.epoch === neuralEpoch,
+    { neuralLogoutInjected, neuralLoginInjected, neuralEpoch },
+  );
+  await neuralPage.goto(`${baseUrl}/games/${neuralGameId}`, { waitUntil: 'load' });
+  await authenticated(neuralPage);
+  await openAnalytics(neuralPage);
+  const neuralReconciled = await readState(neuralPage, accountId);
+  report.phases.neuralReconciled = neuralReconciled;
+  const neuralGrant = neuralReconciled.grants.find(
+    (grant) =>
+      grant.key.includes(neuralGameId) &&
+      grant.key.includes(neuralPublished.onnx_sha256),
+  );
+  check(
+    'the first fresh neural preparation reconciles and persists an epoch-bound exact neural grant',
+    neuralReconciled.markers.length === 0 &&
+      neuralReconciled.epoch > neuralEpoch &&
+      Boolean(neuralGrant) &&
+      neuralGrant.epoch === neuralReconciled.epoch &&
+      neuralReconciled.catalogue.includes(neuralPublished.onnx_sha256) &&
+      neuralReconciled.contexts.some(
+        (context) =>
+          context.gameId === neuralGameId && context.epoch === neuralReconciled.epoch,
+      ),
+    {
+      epoch: neuralReconciled.epoch,
+      grant: neuralGrant,
+      catalogue: neuralReconciled.catalogue,
+      expected: neuralPublished.onnx_sha256,
+    },
+  );
+  const neuralMetricsBefore = (await getJson('/api/analysis/metrics')).counters;
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  const neuralOffline = await context.newPage();
+  await neuralOffline.addInitScript(holdProbe);
+  const neuralResponses = [];
+  neuralOffline.on('response', (response) => {
+    if (response.url().includes('/api/') && response.ok()) neuralResponses.push(response.url());
+  });
+  await neuralOffline.goto(`${baseUrl}/games/${neuralGameId}`, { waitUntil: 'load' });
+  await neuralOffline.waitForSelector('h1', { timeout: 120_000 });
+  const neuralHeading = (await neuralOffline.locator('h1').first().textContent()) ?? '';
+  report.phases.neuralOffline = { heading: neuralHeading };
+  check(
+    'the reconciled neural preparation restores recovery immediately',
+    /Offline analysis recovery/.test(neuralHeading),
+    neuralHeading,
+  );
+  if (/Offline analysis recovery/.test(neuralHeading)) {
+    await neuralOffline.getByRole('button', { name: 'Analyze this position' }).click();
+    await neuralOffline
+      .waitForSelector('.agent-estimate', { timeout: 180_000 })
+      .catch(() => undefined);
+    const text = await neuralOffline.locator('.agent-analysis').innerText();
+    const local = await neuralOffline.evaluate(() => window.__iiLocal);
+    report.phases.neuralExecution = { text: text.slice(0, 400), local };
+    check(
+      'offline neural MCTS executes with the exact published model',
+      /Neural search estimate/.test(text) && text.includes(neuralPublished.display_name),
+      text.slice(0, 300),
+    );
+    check(
+      'the neural search actually executed locally',
+      (local?.searches ?? 0) >= 1 || (local?.held ?? 0) >= 1,
+      local,
+    );
+    check(
+      'the neural recovery analysis needed no successful API response',
+      neuralResponses.length === 0,
+      neuralResponses.slice(0, 5),
+    );
+  }
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await loginApi();
+  const neuralMetricsAfter = (await getJson('/api/analysis/metrics')).counters;
+  check(
+    'the neural lifecycle added no optional server analysis computation',
+    (neuralMetricsAfter.admitted ?? 0) === (neuralMetricsBefore.admitted ?? 0) &&
+      (neuralMetricsAfter.fallback_request ?? 0) === (neuralMetricsBefore.fallback_request ?? 0),
+    { neuralMetricsBefore, neuralMetricsAfter },
+  );
+
+  log('A2/A3: live expiry, revocation and lifecycle transitions');
+  const lifecycleGame = thirdGameId;
+  // A2: expiry during active search and delayed publication.
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  let lifecyclePage = await context.newPage();
+  await lifecyclePage.addInitScript(holdProbe);
+  await lifecyclePage.goto(`${baseUrl}/games/${lifecycleGame}`, { waitUntil: 'load' });
+  await lifecyclePage.waitForSelector('h1', { timeout: 120_000 });
+  await lifecyclePage.evaluate(() => {
+    window.__iiLocal.holding = true;
+  });
+  await lifecyclePage.getByRole('button', { name: 'Analyze this position' }).click();
+  await lifecyclePage.waitForFunction(
+    () => (window.__iiLocal?.held ?? 0) >= 1,
+    { timeout: 120_000 },
+  );
+  await lifecyclePage.evaluate(() => {
+    const real = Date.now.bind(Date);
+    Date.now = () => real() + 2 * 60 * 60 * 1000;
+  });
+  await lifecyclePage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await lifecyclePage.waitForFunction(
+    () => /authorization has ended|expired/i.test(document.body.innerText),
+    { timeout: 60_000 },
+  );
+  const expiredText = await lifecyclePage.locator('main').innerText();
+  const expiredLocal = await lifecyclePage.evaluate(() => window.__iiLocal);
+  await lifecyclePage.evaluate(() => window.__iiRelease?.());
+  await lifecyclePage.waitForTimeout(500);
+  report.phases.expiryDuringSearch = { text: expiredText.slice(0, 400), local: expiredLocal };
+  check(
+    'expiry during active search hides protected content',
+    /authorization has ended|expired/i.test(expiredText) &&
+      (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0,
+    expiredText.slice(0, 300),
+  );
+  check(
+    'a delayed result after expiry is not published',
+    (await lifecyclePage.locator('.agent-estimate').count()) === 0,
+    null,
+  );
+  // A2: known revocation while protected content is visible.
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  lifecyclePage = await context.newPage();
+  await lifecyclePage.addInitScript(holdProbe);
+  await lifecyclePage.goto(`${baseUrl}/games/${lifecycleGame}`, { waitUntil: 'load' });
+  await lifecyclePage.waitForSelector('h1', { timeout: 120_000 });
+  check(
+    'the Jarl recovery content is visible before revocation',
+    /Offline analysis recovery/.test((await lifecyclePage.locator('h1').first().textContent()) ?? ''),
+  );
+  const revoker = await context.newPage();
+  await revoker.goto(`${baseUrl}/`, { waitUntil: 'load' });
+  await revoker.waitForTimeout(500);
+  await revoker.evaluate(
+    ({ account }) => {
+      const channel = new BroadcastChannel('hnefatafl-analysis-invalidation-v1');
+      channel.postMessage({
+        schema: 1,
+        account,
+        nonce: `ii-${Date.now()}`,
+        origin: 'ii-probe-revoker',
+        epoch: 99,
+        at: Date.now(),
+      });
+      channel.close();
+    },
+    { account: accountId },
+  );
+  await revoker.close();
+  await lifecyclePage.waitForFunction(
+    () => /authorization has ended/i.test(document.body.innerText),
+    { timeout: 60_000 },
+  );
+  const revokedText = await lifecyclePage.locator('main').innerText();
+  report.phases.revocationWhileVisible = { text: revokedText.slice(0, 400) };
+  check(
+    'a known revocation removes visible protected recovery content',
+    /authorization has ended/i.test(revokedText) &&
+      (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0,
+    revokedText.slice(0, 300),
+  );
+
+  // A3: hidden/foreground transitions and backward-clock expiry.
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  lifecyclePage = await context.newPage();
+  await lifecyclePage.goto(`${baseUrl}/games/${lifecycleGame}`, { waitUntil: 'load' });
+  await lifecyclePage.waitForSelector('h1', { timeout: 120_000 });
+  await lifecyclePage.waitForSelector('.analysis-recovery-board', { timeout: 120_000 });
+  await lifecyclePage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await lifecyclePage.waitForFunction(
+    () => !document.querySelector('.analysis-recovery-board'),
+    { timeout: 30_000 },
+  );
+  const hiddenGone = (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0;
+  await lifecyclePage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await lifecyclePage.waitForSelector('.analysis-recovery-board', { timeout: 60_000 });
+  report.phases.visibilityTransition = { hiddenGone };
+  check(
+    'hidden recovery content is hidden and only returns after foreground validation',
+    hiddenGone && (await lifecyclePage.locator('.analysis-recovery-board').count()) === 1,
+    { hiddenGone },
+  );
+  await lifecyclePage.evaluate(() => {
+    const realDate = Date.now.bind(Date);
+    Date.now = () => realDate() - 2 * 60 * 60 * 1000;
+    const realPerf = performance.now.bind(performance);
+    performance.now = () => realPerf() + 3 * 60 * 60 * 1000;
+  });
+  await lifecyclePage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await lifecyclePage.waitForFunction(
+    () => /authorization has ended|expired/i.test(document.body.innerText),
+    { timeout: 60_000 },
+  );
+  const clockText = await lifecyclePage.locator('main').innerText();
+  report.phases.backwardClockExpiry = { text: clockText.slice(0, 400) };
+  check(
+    'elapsed monotonic time enforces expiry across a backward wall-clock change',
+    /authorization has ended|expired/i.test(clockText) &&
+      (await lifecyclePage.locator('.analysis-recovery-board').count()) === 0,
+    clockText.slice(0, 300),
+  );
 } catch (error) {
   report.error = { message: error?.message ?? String(error) };
   check('the authorization lifecycle probe completed every phase', false, report.error);

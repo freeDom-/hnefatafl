@@ -139,6 +139,20 @@ export function offlineRecoveryDenied(account: string, scope?: string): boolean 
   }
 }
 
+/**
+ * True only when account-wide or malformed evidence blocks *every* scope.
+ * A scoped denial for one exact grant does not block online reauthorization of
+ * that scope; the fresh grant supersedes it after verified persistence.
+ */
+export function offlineGlobalDenied(account: string): boolean {
+  try {
+    const entries = accountDenialEntries(account);
+    return entries.some((entry) => entry.malformed || entry.global);
+  } catch {
+    return true;
+  }
+}
+
 export function offlineDenialVersion(account: string, scope?: string): string {
   try {
     const entries = accountDenialEntries(account).filter(
@@ -343,27 +357,44 @@ export async function reconcileAccountAuthorization(
  * was reported as prepared. Bounded so a pathological producer cannot stall
  * ordinary authentication.
  */
+const INVALIDATION_WAIT_MS = 10_000;
+
+export type InvalidationWait = 'settled' | 'cancelled' | 'timeout';
+
 export async function awaitOfflineInvalidation(
   account: string,
   signal?: AbortSignal,
-): Promise<boolean> {
-  // No iteration cap: returning at a limit would treat unresolved work as
-  // settled. Cancellation stops *this caller* waiting without claiming
-  // settlement; the transaction stays owned by the pending pass and continues.
+  deadlineMs = INVALIDATION_WAIT_MS,
+): Promise<InvalidationWait> {
+  // Caller-facing waiting is bounded and cancellable, but neither cancellation
+  // nor a deadline is ever reported as settlement. The pending pass remains
+  // owned by the registry and settles on its own.
+  const deadline = Date.now() + deadlineMs;
   while (true) {
-    if (signal?.aborted) return false;
+    if (signal?.aborted) return 'cancelled';
     const pass = pendingOrigins.get(account);
-    if (!pass) return true;
-    const aborted = new Promise<null>((resolve) => {
-      if (!signal) return;
-      if (signal.aborted) {
-        resolve(null);
-        return;
-      }
-      signal.addEventListener('abort', () => resolve(null), { once: true });
+    if (!pass) return 'settled';
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return 'timeout';
+    const outcome = await new Promise<'settled' | 'cancelled' | 'timeout'>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (value: 'settled' | 'cancelled' | 'timeout') => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+      const onAbort = () => finish('cancelled');
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => finish('timeout'), remaining);
+      pass.promise.then(
+        () => finish('settled'),
+        () => finish('settled'),
+      );
     });
-    const outcome = await Promise.race([pass.promise.catch(() => 0), aborted]);
-    if (outcome === null) return false;
+    if (outcome !== 'settled') return outcome;
   }
 }
 
