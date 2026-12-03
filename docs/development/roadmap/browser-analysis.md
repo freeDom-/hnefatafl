@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | In progress | Implemented; production core, FF/GG/HH/II/JJ corrections and the authorization lifecycle validated; residual acceptance open | Seven-scenario core matrix, genuine receipt and runtime ownership/eviction pass; the authorization lifecycle probe passes 57/57 on `56d7064` covering A1/A1a/A1b/A1c, A2 (expiry during search, unpublished result, revocation) and A3 (hidden/foreground, backward-clock elapsed expiry) | Two-build service-worker upgrade/rollback (B), browser quota/interrupted preparation (C), sustained-memory lifecycle and UI screenshots (D) |
+| 6 | Offline readiness and resilience | In progress | Production core, receipt and runtime ownership evidence, two-build service-worker lifecycle (B), and residual authorization | [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) | Browser storage resilience (C), sustained memory and full UI acceptance (D), external gates |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -795,21 +795,12 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** Implementation and software validation complete for T01–T11. The
-  seven-scenario core production matrix, genuine receipt (53/53) and runtime
-  ownership/eviction (53/53) probes pass; the strengthened authorization
-  lifecycle probe passes 57/57 on clean revision `56d7064`, verifying A1/A1a/A1c,
-  the neural failed-invalidation restart with exact grant/catalogue and offline
-  neural MCTS (A1b), expiry during active search with an unpublished delayed
-  result, known revocation while visible (A2), and hidden/foreground and
-  backward-clock elapsed expiry (A3). FF/GG add fail-closed invalidation,
-  lifecycle-aware recovery presentation, monotonic expiry and listener binding;
-  HH reconciles invalidation before fresh persistence and defers the
-  unauthenticated forms; II removes the unsafe deletion fallback, makes waits
-  cancellable and establishes an eager authentication boundary. Remaining:
-  A1b neural failure restart, A2/A3 live lifecycle, two-build upgrade/rollback,
-  browser quota/interrupted preparation, sustained-memory lifecycle, UI
-  screenshots and external Phase 7/8 gates.
+- **Status:** T01–T11 implementation and software-validation checks passed. The
+  core matrix, receipt and runtime ownership probes, and the historical
+  authorization lifecycle establish the baseline. Package B passes 42/42 worker
+  checks and the residual authorization run passes 38/38 on build B. The
+  [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) records provenance,
+  evidence classes and open packages C and D and the external gates.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
@@ -995,10 +986,10 @@ Phase 3 is not complete.
 
   | Item | Correction | Validation | Status |
   | --- | --- | --- | --- |
-  | JJ01 scoped reauthorization | Only account-wide/malformed evidence blocks fresh grant issuance; a previously denied exact scope may reach genuine online authorization and clear only its captured scoped marker after verified persistence. Unrelated/newer evidence is preserved. | Scoped/global separation tests; production A1c reauthorization and restart. | Implemented and validated. |
+  | JJ01 scoped reauthorization | Only account-wide/malformed evidence blocks fresh grant issuance; a previously denied exact scope may reach genuine online authorization and clear only its captured scoped marker after verified persistence. Unrelated/newer evidence is preserved. | Scoped/global separation tests. Production A1c checks that reauthorizing the first replay preserves the second replay's denial. KK03 reauthorizes the previously denied replay itself. | See [acceptance matrix](#phase-6-acceptance-matrix). |
   | JJ02 eager authentication boundary | Eager durable evidence covers departing-account replacement, logout, expiry, known startup rejection and login, before account publication; deferred work still advances the epoch/deletes. | Auth lifecycle and scoped/global tests; production failed-logout+login barrier. | Implemented and tested. |
   | JJ03 bounded waits | Waits remove abort listeners on either outcome, have an explicit timeout and return settled/cancelled/timeout without false settlement; the pass remains owned. | Listener/deadline/cancellation and queued-pass tests. | Implemented and tested. |
-  | JJ04 production acceptance | A1b neural failed-invalidation reconciliation with exact grant/catalogue, immediate restart and offline neural MCTS; A1d combined failure evidence; A2 expiry during search/unpublished result and known revocation; A3 hidden/foreground and backward-clock elapsed expiry. | 57/57 checks on clean `56d7064` | Production-validated; suspension/bfcache not claimed beyond listable browser support. |
+  | JJ04 production acceptance | A1b neural failed-invalidation reconciliation with exact grant/catalogue, immediate restart and offline neural MCTS; A1d combined failure evidence; A2 controlled expiry while dispatch is pending and notification response; A3 controlled visibility events and clock injection. | Historical 57/57 on clean `56d7064` | See [acceptance matrix](#phase-6-acceptance-matrix) for originating revocation, actual worker result holding and Chromium history restoration. |
   | JJ05 documentation | One acceptance matrix, corrected Phase 6 substatuses. | `make docs`. | Implemented. |
 
 - **FF01–FF06 remaining acceptance corrections (2026-12-03):**
@@ -1009,32 +1000,36 @@ Phase 3 is not complete.
   | FF02 probe safety | Shared helper validates loopback targets, a marked disposable fixture and a live launcher handshake before authentication; control files must be direct non-symlink children of the probe-owned control directory with distinct roles; profiles are probe-created/locked and cleanup re-checks ownership. Invalid arguments fail before side effects. | Executable safety self-test (20 checks) run by Vitest; launcher isolation pytest (11 cases); both production probes re-executed under the handshake. | Implemented and tested. |
   | FF03 stale recovery results | Publication is bound to the exact operation, analyzed cursor, abort signal and recovery session; only the newest validation applies; cancellation/navigation/session replacement cannot publish a delayed result; obsolete stage/error updates are suppressed; the pending gate persists until cleanup. | 11 deterministic `OfflineRecovery` component tests holding the post-search authorization check across cancel, navigate, revoke, replace and unmount. | Implemented and unit-tested. |
   | FF04 visible recovery authorization | Protected content renders only after asynchronous persisted authorization revalidation; content is hidden while hidden and revalidated on focus/pageshow restore; conservative wall time prevents backward-clock extension; immutable expiry, epoch/scope checks and cross-tab revocation hide content and cannot be resurrected by a delayed success. | Same component suite plus expiry and backward-clock tests. | Implemented and unit-tested. |
-  | FF05 remaining production acceptance | Core matrix, genuine receipt and runtime ownership re-run on the final revision. | See the production acceptance matrix below. | Partially complete; quota, two-build upgrade/rollback, live lifecycle and sustained-memory probes remain. |
+  | FF05 production acceptance at that revision | Core matrix, genuine receipt and runtime ownership re-run on `37c17f6`. | [Phase 6 acceptance matrix](#phase-6-acceptance-matrix). | Historical production result. |
   | FF06 documentation | Active statuses corrected, repetitive review-round matrices consolidated, FF evidence linked. | `make docs`. | Implemented. |
 
-- **FF production acceptance matrix (2026-12-03, clean revision `37c17f6`, fingerprint `789854b8…`):**
+### Phase 6 acceptance matrix
 
-  | Scenario | Result | Evidence |
-  | --- | --- | --- |
-  | Brandubh cold offline Jarl | 27/27 | core matrix |
-  | Tablut cold offline Jarl | 27/27 | core matrix |
-  | Copenhagen cold offline Jarl | 27/27 (one transient browser/Node crash retried) | core matrix |
-  | Cold offline neural MCTS (structural smoke model) | 28/28 | core matrix |
-  | Origin unreachable while `navigator.onLine` is true | 27/27 | core matrix |
-  | Startup denial followed by offline restart | 12/12 | core matrix |
-  | Seeded outstanding receipt restart (synthetic regression) | 12/12 | core matrix |
-  | Genuine server-issued receipt lifecycle | 53/53 | `browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json` |
-  | Runtime ownership, eviction and concurrent pin publication | 53/53 | `browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json` |
-  | Authorization lifecycle A1/A1a/A1b/A1c, A2 and A3 | **Validated 57/57 on `56d7064`** | `browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json` |
-  | True suspension/bfcache beyond listable events | Not claimed | Playwright can simulate visibility/pageshow and clock shifts; OS-level suspension is not captured. |
-  | Live expiry/revocation/suspension (A2/A3) | Unperformed | In-page clock shift, worker-boundary search hold and cross-tab revocation are implemented in the component tests; the production probe phases remain. |
-  | Actual browser quota exhaustion and interrupted preparation/repair | Unperformed | The two-tab probe demonstrates aggregate application-budget pressure, not storage-quota exhaustion. |
-  | Two-build service-worker upgrade and Phase 5 rollback | Unperformed | Requires serving two distinct application builds with their matching workers; existing registration/controller logic is covered by unit tests. |
-  | Server-only/disabled retirement, live expiry/revocation/suspension | Unperformed in production | Component/unit coverage exists; production probe remains. |
-  | Sustained-memory lifecycle measurements | Unperformed | Requires extending the 10/30-minute workload harness with Phase 6 transitions. |
-  | UI screenshot matrix (themes, locales, breakpoints, scaling) | Unperformed | Documentation screenshot workflow not regenerated in this round. |
+The [evidence index](../../evaluation/browser-analysis/README.md) preserves runs by application revision and records the probe source and fixture separately.
 
-  Combined evidence: [`browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json`](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json).
+| Scenario | Evidence class and result | Record |
+| --- | --- | --- |
+| Core cold and restart matrix | Historical production run, 160/160 on clean `37c17f6`. Brandubh, Tablut and Copenhagen Jarl and origin-unreachable entry each passed 27/27, structural neural MCTS passed 28/28, and startup denial and the seeded receipt each passed 12/12. | [Core matrix](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json) |
+| Genuine receipt lifecycle | 53/53 on clean `ba0cf68`, following the historical 53/53 on `37c17f6`. | [Current](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-receipt-ba0cf68-2026-12-03.json.gz), [historical](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json) |
+| Runtime ownership, eviction and concurrent pins | 53/53 on clean `ba0cf68`, following the historical 53/53 on `37c17f6`. | [Current](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-runtime-ownership-ba0cf68-2026-12-03.json.gz), [historical](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json) |
+| A1/A1a/A1b/A1c, controlled A2/A3 | Historical production-browser result, 57/57 on clean `56d7064`. Includes failed logout/login invalidation, recovery after reauthorization and offline 32-simulation neural MCTS. The outgoing-request hold covers pending dispatch, the fabricated message covers notification handling, and property and clock overrides cover controlled visibility and time. | [JJ results](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json) |
+| B1 — A installation and recovery | Actual controller, authenticated move, exact mandatory asset and readiness records, full offline restart, local Jarl and reconnection. | [Worker lifecycle](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-worker-ba0cf68-2026-12-03.json.gz) |
+| B2 — B upgrade | Actual B install and waiting state while A and another client controlled by A remain open. B gets matching control after both leave. The old shell remains retained, and authenticated play works during the wait. | [Worker lifecycle](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-worker-ba0cf68-2026-12-03.json.gz) |
+| B3 — Interrupted update and repair | Controlled asset faults and an actual browser restart at controller replacement. Incomplete preparation yields no recovery readiness. B repairs the shell within the same signed grant and survives a cold offline restart. A's stale dependency announces a reload option. | [Worker lifecycle](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-worker-ba0cf68-2026-12-03.json.gz) |
+| B4 — Phase 5 rollback and Phase 6 return | Actual production Phase 5 revision on compatible fixture storage, with the same browser profile. The obsolete Phase 6 worker retires, Phase 5 authenticates, plays and analyzes locally, and unrelated resources survive. Phase 6 prepares after redeployment. | [Worker lifecycle](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-worker-ba0cf68-2026-12-03.json.gz) |
+| B5 — Policy retirement | Actual `server_only` and `disabled` deployments. Each retires analysis caches and the registration, preserves unrelated resources and rejects recovery after restart. Server-only computes the applicable advisor evaluation. Disabled preserves gameplay estimates and suppresses optional advice. | [Worker lifecycle](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-worker-ba0cf68-2026-12-03.json.gz) |
+| B6 — Deferred account paths | Production-browser login, logout, registration, verification, reset, account replacement and startup rejection. Controlled asset faults exercise the loading and retry states, eager denial before deferred invalidation, and fresh signed preparation. | [Residual authorization](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-authorization-ba0cf68-2026-12-03.json.gz) |
+| KK01 — Originating revocation | Actual UI logout commits the epoch transition during computation. The old result and protected replay disappear, the execution lock settles, and a reader that missed coordination cannot recover after restart. Fresh genuine authorization restores local analysis. | [Residual authorization](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-authorization-ba0cf68-2026-12-03.json.gz) |
+| KK02 — Expiry and settlement | Controlled clock with actual Python computation in progress, an actual worker result held before publication, and a cold worker initialization acknowledgement held. Protected UI and obsolete results clear, execution settles, and the signed expiry and optional server counters are unchanged. | [Residual authorization](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-authorization-ba0cf68-2026-12-03.json.gz) |
+| KK03 — Exact-scope reauthorization | Controlled scope denial on a genuine replay, definitive rejection after restart, fresh signed authorization for that replay, preservation of a newer unrelated marker, immediate offline restart and local execution. Chromium reports actual back-forward cache restoration with revalidated recovery content. | [Residual authorization](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-kk-authorization-ba0cf68-2026-12-03.json.gz) |
+| KK04 — Evidence and provenance | Clean application and worker identities, commands, fixture settings, source digests, storage/authorization observations and retry history are recorded. Absent admission metrics are distinguished from measured zero browser requests. | [Reproduction](../setup.md#browser-analysis-runtime-integration) and linked raw evidence |
+| C — Browser storage resilience | Unperformed. Actual quota exhaustion, failed Cache Storage and IndexedDB writes, eviction, incomplete restart and repair under storage pressure remain. | The historical ownership probe covers the application budget. |
+| D — Sustained memory and UI | Unperformed. Extend the 10/30-minute workloads and complete theme, locale, viewport, scaling, keyboard, announcement and screenshot acceptance. | Package B covers its sampled English desktop states. |
+| External acceptance gates | Physical devices, OS-level suspension, verified GPU execution, competitive checkpoints/strength, redistribution licensing, Copenhagen depth-5 and K10 owner approval remain open. | [Phase 7](#phase-7--production-acceptance) and the existing sub-status matrix below. |
+
+Builds A and B have distinct fingerprints and worker inventories. A and B share a schema 27 fixture. The Phase 5 rollback target uses compatible fixture storage at schema 26, with the same browser profile.
+
+The pre-fix rollback retained the old Phase 6 controller and used server advice in Phase 5. The pre-fix startup test retained durable denial during the invalidation asset failure, then emitted an uncaught import rejection. The acceptance reruns exercise both corrections.
 
 - **FF05 CI telemetry-flake investigation:** the initially failing
   `tests/test_phase3c_workflow.py::test_live_memory_collection_separates_warmup_and_acceptance`
@@ -1048,8 +1043,7 @@ Phase 3 is not complete.
 
 - **Phase 6 review-round index (2026-11-30 – 2026-12-01):** earlier correction
   rounds are consolidated here; their raw reports remain in the evidence index.
-  Durable behavior is covered by the canonical sections above, the T/W/EE/FF
-  matrices and the current tests.
+  Durable behavior is covered by the canonical sections above and the current tests.
 
   | Round | Durable outcome | Evidence |
   | --- | --- | --- |
@@ -1062,8 +1056,8 @@ Phase 3 is not complete.
   | DD01–DD05 | Victim-runtime locking, scoped/versioned denial evidence, executable shell accounting, warm-continuation denial and bounded shell repair. | `browser-analysis-phase6-dd01-dd05-2026-12-01.json` |
   | EE01–EE06 | Remote-denial lifecycle separation, collision-safe denial identities, settled runtime lease release, visible recovery revalidation and the genuine receipt lifecycle. | `browser-analysis-phase6-ee01-ee06-2026-12-01.json`, `browser-analysis-phase6-ee03-genuine-receipt-*.json` |
 
-  Historical limitations recorded in those reports remain open unless the FF
-  production acceptance matrix records them as validated.
+  The [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) records the current
+  status of those historical limitations.
 
 - **U01–U10 resilience corrections:** retirement ownership is enforced at the
   shared local-execution boundary (offline recovery cannot start overlapping work
@@ -1084,8 +1078,9 @@ Phase 3 is not complete.
   different-route/account recovery rejection, cross-tab revocation while visible,
   cancellation and missing-resource failure. The production outstanding-retirement
   probe did not reproduce the seeded receipt and is not claimed; that path is
-  covered by the shared-boundary unit regression. Service-worker update/rollback
-  with older tabs, live expiry/revocation and quota/eviction remain open.
+  covered by the shared-boundary unit regression. See the
+  [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) for the later production
+  evidence and current limitations.
 - **U01–U10 resolution matrix:**
 
   | Finding | Correction | Evidence / limitation |
@@ -1096,8 +1091,8 @@ Phase 3 is not complete.
   | U04 recovery scope | Recovery only for non-public account routes and matching game/base path; account cache required; expiry timer and cross-tab invalidation clear visible replay/results | recovery Vitest; production different replay/public route/other account rejected and visible revocation closed the surface. An origin that is unreachable while `navigator.onLine` still reports online continues to show normal login; it is not treated as offline eligibility. |
   | U05 atomic retirement | Web Locks serialization with durable read-back, shared capacity, exact-receipt settlement and tombstone matching; stale deletion ignored | 41 retirement Vitest including concurrent reservation and stale deletion; the genuine-receipt probe exercises cross-tab exclusion, restart recovery and authoritative settlement; a production multi-tab retirement-race probe is still open |
   | U06 readiness/budgets | Persisted runtime/recovery readiness records; transactional context/grant admission; bounded runtime identities, shell entries and model catalogue; optional storage failure never claims readiness | runtime/cache Vitest; the two-tab ownership probe validates active-victim protection, aggregate-budget degradation and settlement-ordered eviction on `37c17f6`; actual browser quota exhaustion remains open |
-  | U07 worker lifecycle | Build-hashed registration/caches, owned-controller+build check, waiting updates, bounded shell retention, prepared-recovery requirement, own-registration retirement | source/unit and production registration/control/offline delivery; update/rollback with older tabs remains open |
-  | U08 deadlines/metadata | Absolute authorization deadline retained through grant/warming, monotonic enforcement, strict backward-clock rejection, queued/publication rechecks, ordered availability and epoch-guarded catalogue/key writes | integration/authorization Vitest; FF04 adds conservative revalidation and publication binding component tests; a production suspend/resume and live-expiry probe is still open |
+  | U07 worker lifecycle | Build-hashed registration/caches, owned-controller+build check, waiting updates, bounded shell retention, prepared-recovery requirement, own-registration retirement | Source/unit and historical production registration/control. Current update and rollback results are in B. |
+  | U08 deadlines/metadata | Absolute authorization deadline retained through grant/warming, monotonic enforcement, strict backward-clock rejection, queued/publication rechecks, ordered availability and epoch-guarded catalogue/key writes | Integration/authorization Vitest and FF04 component checks. Current production expiry evidence is in KK02. |
   | U09 evidence | Four final production runs on build `5f82e4dd…` (26 checks Jarl per ruleset, 27 neural; clean rebuild `9709cb7` has the identical fingerprint) plus route/account/pin/revocation checks | evidence index; U01 seeded probe and update/rollback not claimed |
   | U10 UI/i18n | Deferred German resource through existing translator, existing controls/tokens, expired/revoked/retirement/missing-resource states, keyboard board/buttons | component/UI regressions; screenshot refresh dependent on documentation workflow |
 
@@ -1116,17 +1111,10 @@ Phase 3 is not complete.
   and a deleted `pyodide.asm.wasm` (explicit missing-resource failure) passed. An
   earlier attempt failed under unrelated host load; both raw records are in the
   [evidence index](../../evaluation/browser-analysis/README.md).
-- **Still open in Phase 6:** two-build service-worker upgrade/rollback with older
-  tabs (B), actual browser quota exhaustion and interrupted preparation/repair (C),
-  sustained-memory lifecycle and the UI/screenshot matrix (D). True OS-level
-  suspension/bfcache is not claimed beyond listable browser events. The
-  seven-scenario core matrix, genuine receipt, runtime ownership/eviction and A1
-  authorization-lifecycle probes pass; aggregate application budget pressure is
-  validated, browser quota exhaustion is not.
-- **Open:** actual quota/interrupted-preparation repair, controlled invalidation
-  failure in production, two-build upgrade and Phase 5 rollback, live expiry/
-  revocation/suspension, sustained-memory lifecycle, and UI screenshots. These
-  remain acceptance gates, not merged-code claims.
+- **Still open in Phase 6:** browser storage resilience (C), sustained-memory and
+  complete UI acceptance (D), and the external gates in the
+  [Phase 6 acceptance matrix](#phase-6-acceptance-matrix). Run the comprehensive
+  production regression matrix after the remaining packages.
 - **Boundary:** Phase 5 implements warm offline execution after online
   initialization. Phase 6 adds cold runtime initialization and recovery after a
   complete browser restart when resources were previously downloaded, verified,
@@ -1194,7 +1182,7 @@ not part of Phases 5–8.
 | Phase 6 / server-issued offline grants | Validated (signed grants, reauthorization and denial lifecycle) |
 | Phase 6 / persistent canonical contexts and model catalogue | Validated with bounded account-scoped storage and same-epoch issuance |
 | Phase 6 / cold offline neural session reconstruction | Validated from the verified artifact cache with the structural smoke model |
-| Phase 6 / service-worker runtime/shell serving | Offline delivery validated; two-build update/rollback acceptance open |
+| Phase 6 / service-worker runtime/shell serving | Actual two-build update, rollback, repair and policy retirement in the [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) |
 | Phase 6 / restarted-browser recovery surface | Implemented; production-validated for offline restart and origin-unreachable transport failure |
 | Phase 6 / P06 retirement across browser restart | Validated (seeded regression and genuine receipt lifecycle) |
 | S01 / post-admission timeout classification | Resolved: `analysis_wait_timeout` / `analysis_interrupted` distinct from pre-admission rejection |

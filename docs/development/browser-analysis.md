@@ -58,8 +58,10 @@ merge. The cached shell response re-attaches the original CSP and security
 headers; a shell captured without a policy is not served offline. Registration and
 shell caches are bound to the application build; the worker accepts only its own
 matching controller, leaves updates waiting while older tabs may still use the
-previous build, bounds retained shell inventories and retires only its own
-registration. The recovery inventory is limited to 256 entries at generation,
+previous build, bounds retained shell inventories and scopes retirement to its own
+registration. The [deployment shell capability](deployment.md#browser-analysis-offline-resources-and-rollback)
+binds installation and retirement to the online deployment.
+The recovery inventory is limited to 256 entries at generation,
 transport, validation, persistence and worker admission; an oversized or
 incomplete inventory is rejected rather than truncated. Mandatory recovery
 resources are published only after a build-bound write/read-back acknowledgment.
@@ -170,8 +172,10 @@ restarted-browser recovery entry (deferred chunk, not a general analysis page)
 restores one previously authorized replay context and reuses the existing
 analysis components. Production-browser cold-offline and complete-restart runs
 pass for Jarl on all three rulesets and for neural MCTS with the authorized
-structural smoke model at a different cursor; storage-pressure, concurrent-tab,
-service-worker update/rollback, live-revocation and sustained-memory gates remain
+structural smoke model at a different cursor. The
+[Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
+records the two-build worker lifecycle and residual authorization evidence.
+Browser storage resilience, sustained memory and the complete UI matrix remain
 open. Competitive checkpoints, physical
 devices, verified GPU execution, sustained memory, distribution licensing and
 production acceptance remain open. Offline application startup, single-tree

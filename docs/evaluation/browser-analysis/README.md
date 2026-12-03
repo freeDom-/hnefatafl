@@ -126,23 +126,19 @@ Files retain their original names and revisions; superseded runs are not deleted
   II removes the unsafe database-deletion fallback, makes pending invalidation
   waits bounded/cancellable and writes fail-closed authentication evidence
   eagerly. JJ adds legitimate scoped reauthorization, account-replacement and
-  startup-rejection eager evidence, listener/deadline cleanup, and completes the
-  production authorization lifecycle: A1/A1a/A1c, A1b neural failed-invalidation
-  restart with exact grant/catalogue and offline neural MCTS, A2 expiry during
-  search with an unpublished delayed result and known revocation, and A3
-  hidden/foreground and backward-clock elapsed expiry (57/57 on `56d7064`):
+  startup-rejection eager evidence, and listener/deadline cleanup. The historical
+  run covers A1/A1a/A1c, A1b neural failed-invalidation restart with exact
+  grant/catalogue and offline neural MCTS, A2 controlled pending dispatch and
+  notification response, and A3 controlled visibility events and clock injection
+  (57/57 on `56d7064`):
   [`browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json`](evidence/browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json). The
   lifecycle probe now also validates deferred reconciliation after failed logout
   **and** login invalidation (A1a) and a completely restarted unrelated denied
   replay (A1c): 36/36 checks on `bb9a265` with separate application/probe
   provenance:
   [`browser-analysis-phase6-ii-authorization-lifecycle-bb9a265-2026-12-03.json`](evidence/browser-analysis-phase6-ii-authorization-lifecycle-bb9a265-2026-12-03.json).
-  A1b neural failure/restart, A2 live expiry/revocation, A3 suspension/page
-  restoration, two-build upgrade/rollback, browser quota/interrupted preparation,
-  sustained-memory lifecycle and screenshots remain open.
-  Live expiry/revocation/suspension production phases, two-build service-worker
-  upgrade/rollback, actual browser quota and interrupted preparation,
-  sustained-memory lifecycle and the screenshot matrix remain open.
+  The current [Phase 6 acceptance matrix](../../development/roadmap/browser-analysis.md#phase-6-acceptance-matrix)
+  records package B, residual authorizations and the remaining work.
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);
@@ -159,9 +155,63 @@ The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-offline-2026-11-30.json`](evidence/browser-analysis-phase6-offline-2026-11-30.json);
   the earlier contention failure is preserved in
   [`browser-analysis-phase6-validation-2026-11-30.json`](evidence/browser-analysis-phase6-validation-2026-11-30.json).
-  Storage-pressure, concurrent-tab, service-worker update/rollback, live revocation
-  and sustained-memory gates remain open, so this section does not claim Phase 6
-  production acceptance.
+  Browser storage resilience and sustained-memory and UI acceptance remain open.
+
+## Phase 6 worker lifecycle and residual authorization evidence
+
+The [worker lifecycle run](evidence/browser-analysis-phase6-kk-worker-ba0cf68-2026-12-03.json.gz)
+passes 42/42 checks on Chromium 154.0.8037.57 with Node 24.19.0, Playwright 1.64.1,
+Python 3.12.14 and Linux x86-64. The HMAC-validated loopback launcher serves the
+staged production source and bundle on port 8836. Build A and B use one disposable
+Brandubh fixture with Pyodide 0.27.7, ORT Web 1.22.0 and verified runtime
+`f3ecddcc933ef130`. The two builds preserve separate inventories of 56 mandatory
+assets each. The actual Phase 5 rollback uses schema 26 fixture storage and its
+verified runtime `71a9eeef250f9e5d`.
+
+| Build | Clean application revision | Production fingerprint | Worker build query |
+| --- | --- | --- | --- |
+| A | `bb9a26597bf80207eb39296b715b2b82a6a3ed23` | `c574b2589ebf250420db0a0656fe8989b8ad5feeb440991b1dce1c2d54858e7a` | `index-DGUGn8Yk.js` |
+| B | `ba0cf680996e9747a3e957126c8a4c7f4b3d0d07` | `d1caec08bbead35177955211893d6b248f205837676db706245553285370080b` | `index-ByqXSZI9.js` |
+| Phase 5 | `2571a143287ec1ab7cff01b9b004c36529a11500` | `799ee34ad60c35be35ac7661f880331c5dab11f3cb0e2471f1c411e3a8c32f25` | Phase 5 runtime delivery |
+
+The [residual authorization run](evidence/browser-analysis-phase6-kk-authorization-ba0cf68-2026-12-03.json.gz)
+passes 38/38 on B with the same browser and a separate fixture on port 8830.
+The report records actual worker events and locks, held results, signed expiry and
+signature digests, durable epochs, marker identities and local execution counts.
+The account runs use captured fixture mail. Chromium reported a real
+`pageshow.persisted` restoration. Its lifecycle commands produced no freeze/resume
+document events in this run. OS-level suspension remains unmeasured.
+
+The raw records include launch commands, authenticated live build checks, source
+digests, relevant cache entries and hashes, readiness, authorization and server
+counter snapshots. Installation and mandatory-file faults return controlled HTTP
+503 responses. The old A tab receives a genuine 404 for its deferred dependency.
+The B graph repair uses a controlled forward clock step just beyond the existing
+repair interval and instruments grant issuance. Comparison of the exact signed
+grant and the observed zero grant requests establish that repair did not renew
+authorization. A missing server counter remains missing in the record. Browser
+analysis request observations provide an independently measured zero for the
+successful local flows. The server-only deployment recorded one advisor
+admission, and the disabled deployment recorded zero advisor requests.
+
+The [genuine receipt rerun](evidence/browser-analysis-phase6-kk-receipt-ba0cf68-2026-12-03.json.gz)
+and [runtime ownership rerun](evidence/browser-analysis-phase6-kk-runtime-ownership-ba0cf68-2026-12-03.json.gz)
+each passed 53/53 on B in Playwright Chromium 156.0.8078.4. The receipt probe
+source SHA-256 is `6748380860365da820c6aae69adae8e1dda789fbdcea868fdc332062c5944785`.
+The runtime ownership probe source SHA-256 is
+`aee022146c35a4a32d3e97f3d33b2b11876bc8ce144230284b064a9fc981a802`.
+Build B passed the existing bundle limits with 594,800 raw / 189,777 gzip bytes
+of initial JavaScript and 115,563 raw / 24,116 gzip bytes of CSS.
+
+Before the fixes, the Phase 5 rollback remained controlled by a Phase 6 worker
+and used server advice, and a missing startup invalidation asset emitted an
+uncaught import rejection despite durable denial. Preliminary probe runs also
+encountered an unauthenticated build-metadata redirect, inspector selection and
+evaluation-cancellation retries, a history navigation waiting for a load event
+after the document returned, and a reused fixture's login rate limit. The final
+runs use authenticated metadata reads, visible replay controls, a recorded UI
+retry when needed, history commit and `pageshow` observations, and fresh
+disposable fixture copies.
 
 Do not convert a software validation into a competitive or production claim. Read
 the roadmap's status table before assigning further work, and check current pull

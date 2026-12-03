@@ -59,23 +59,25 @@ directories; the offline ECDSA signing key is `secrets/analysis-grant-key.pem` (
 backup until the previous grants expire. Browser-side caches are optional client
 storage and never require a new server process, database or external service.
 
-- Disabling browser analysis (`server_only`/`disabled`) leaves gameplay, replay and
-  server analysis unaffected. The application does not register or populate the
-  analysis service worker in those modes; a previously installed worker only serves
-  allowlisted runtime assets with manifest-pinned verified bytes and correct MIME
-  types plus a security-header-preserving cached shell, never API responses, so it
-  cannot bypass the policy or intercept gameplay mutations. Registration, shell and
-  pin caches are bound to the content-hashed build; only its own matching controller
-  is accepted. Updates wait instead of replacing resources an older tab may still
-  use, bounded recent shell inventories are retained, and retirement removes only
-  this application's own registration and caches.
+- Gameplay and replay remain available under all execution policies. Server
+  analysis is available under `server_only` and bounded compatibility under
+  `browser_preferred`. The online application shell advertises
+  recovery-worker support when the deployment permits browser execution and ships
+  a recovery inventory. A controlling worker that receives an online application
+  navigation without that support retires its own registration and analysis caches.
+  Requests from documents that retain the retiring controller go directly to the
+  origin. Registration, shell and pin caches are bound to the content-hashed build.
+  Installation verifies the matching shell and updates wait while older clients
+  hold control. The worker serves allowlisted, integrity-checked runtime assets
+  and preserves the security headers of the cached shell.
 - Runtime identity changes never mix assets. A previous verified snapshot remains
   available for rollback; activation only publishes readiness after all mandatory
   bytes are verified.
 - Rolling back to a Phase 5-compatible release keeps browser analysis working from
-  its existing persisted runtime/model caches; Phase 6 client caches are additive.
-  Rolling back to server-only analysis leaves cached bytes inert because the
-  deployment policy rejects browser execution and no new grant is issued.
+  its existing runtime and model path. The earlier shell omits recovery-worker
+  support, so the first observed online application navigation retires the
+  Phase 6 worker before it can apply its pin protocol to the Phase 5 runtime.
+  Retirement is scoped to the analysis worker and its Cache Storage resources.
 - Updating the application or runtime does not extend an offline authorization.
   Grants expire at their immutable server-issued deadline; reconnection always
   revalidates against the current account, game, policy, runtime and publication.

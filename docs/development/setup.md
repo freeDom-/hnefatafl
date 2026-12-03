@@ -110,12 +110,36 @@ BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
   --output /absolute/authorization-lifecycle-report.json
 ```
 
-Both probes validate the loopback target, the marked disposable fixture and the
+The probes validate the loopback target, the marked disposable fixture and the
 launcher handshake before authentication, require release/barrier files to be
 direct non-symlink children of the probe control directory, and create a uniquely
 named locked profile unless an explicit path is given. They refuse to delete any
 directory that does not carry their own ownership marker. Passwords come from
 `BROWSER_ANALYSIS_PASSWORD`, not from recorded command lines.
+
+The [Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
+links the production service-worker and authorization runs. Build each recorded revision
+from the clean checkout with `npm --prefix frontend ci` and `npm --prefix frontend run build`.
+Stage its source using `git archive` and copy in that build's `frontend/dist`. The two
+Phase 6 snapshots share the disposable analysis fixture. The Phase 5 rollback
+snapshot uses its own schema-compatible fixture, with the same fixture login.
+
+```sh
+flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_service_worker.mjs \
+  --build-a /absolute/build-a --build-b /absolute/build-b --phase5 /absolute/phase5 \
+  --data-dir /absolute/phase6-fixture --phase5-data-dir /absolute/phase5-fixture \
+  --output /absolute/service-worker-evidence.json
+```
+
+The lifecycle probe starts each staged release through the validated launcher at
+the same loopback origin. It checks worker control, exact Cache Storage bytes and
+IndexedDB readiness. It preserves one owned browser profile across release
+changes and complete browser-process restarts. Faults use the launcher's
+probe-owned asset control file. For the residual authorization and deferred-account
+checks, start the authorization launcher with `--capture-account-mail` and pass
+`--residual-only --account-mail /absolute/control-auth/account-mail.jsonl` to the
+authorization probe. The loopback fixture captures single-use account mail
+in the control directory. The report records route outcomes and signature digests.
 
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The
