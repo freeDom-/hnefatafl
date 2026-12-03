@@ -348,13 +348,22 @@ export async function awaitOfflineInvalidation(
   signal?: AbortSignal,
 ): Promise<boolean> {
   // No iteration cap: returning at a limit would treat unresolved work as
-  // settled. Each pass is finite; a caller cancellation stops waiting without
-  // claiming settlement.
+  // settled. Cancellation stops *this caller* waiting without claiming
+  // settlement; the transaction stays owned by the pending pass and continues.
   while (true) {
     if (signal?.aborted) return false;
     const pass = pendingOrigins.get(account);
     if (!pass) return true;
-    await pass.promise.catch(() => 0);
+    const aborted = new Promise<null>((resolve) => {
+      if (!signal) return;
+      if (signal.aborted) {
+        resolve(null);
+        return;
+      }
+      signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const outcome = await Promise.race([pass.promise.catch(() => 0), aborted]);
+    if (outcome === null) return false;
   }
 }
 
@@ -370,21 +379,16 @@ export async function awaitOfflineInvalidation(
  */
 export async function invalidateAuth(account: string): Promise<number> {
   if (!account) return 0;
-  const marked = denyOfflineRecovery(account);
-  if (!marked) {
-    // Local denial evidence cannot be written. Remove the persisted
-    // authorization database as a fail-closed fallback before the epoch
-    // transaction, so a surviving grant cannot be read even if it later fails.
-    try {
-      globalThis.indexedDB?.deleteDatabase('hnefatafl-browser-analysis');
-    } catch {
-      // Both storage systems are unavailable; online reauthorization still
-      // reconciles before issuing a fresh grant.
-    }
-  }
-  // The marker is durable before the asynchronous transaction. Passing the
-  // post-write snapshot lets a running pass that captured an older snapshot
-  // serialize a follow-up instead of leaving this identity uncleared.
+  // Local denial evidence is best effort; the account-scoped epoch advance and
+  // deletion are the durable invalidation and never touch unrelated accounts,
+  // public runtime metadata or reusable artifacts. A database-wide deletion is
+  // deliberately not requested: an unawaited delete can be blocked by other
+  // connections and stall subsequent opens. If both local evidence and the
+  // transaction are unavailable, no durable guarantee is claimed; the caller
+  // removes the account cache and the next fresh preparation reconciles.
+  denyOfflineRecovery(account);
+  // Passing the post-write snapshot lets a running pass that captured an older
+  // snapshot serialize a follow-up instead of leaving this identity uncleared.
   return enqueueInvalidation(account, offlineDenialVersion(account));
 }
 

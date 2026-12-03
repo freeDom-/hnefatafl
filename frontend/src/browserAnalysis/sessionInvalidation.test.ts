@@ -194,18 +194,78 @@ describe('fail-closed deferred invalidation and settlement', () => {
     invalidateAccount.mockResolvedValue(4);
   });
 
-  it('treats a marker write failure as fail-closed and still invalidates', async () => {
+  it('does not request a database deletion when local evidence cannot be written', async () => {
     const deleteDatabase = vi.fn();
     vi.stubGlobal('indexedDB', { deleteDatabase });
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota');
     });
     invalidateAccount.mockClear();
-    await invalidateAuth('hh03-storage');
+    invalidateAccount.mockResolvedValueOnce(6);
+    await expect(invalidateAuth('ii01-storage')).resolves.toBe(6);
     setItem.mockRestore();
-    expect(deleteDatabase).toHaveBeenCalledWith('hnefatafl-browser-analysis');
-    expect(invalidateAccount).toHaveBeenCalledWith('hh03-storage');
+    // The account-scoped transaction is the durable invalidation; a
+    // database-wide delete would be blocked by other connections and is never
+    // requested. No false durable-evidence claim is made.
+    expect(deleteDatabase).not.toHaveBeenCalled();
+    expect(invalidateAccount).toHaveBeenCalledWith('ii01-storage');
+    expect(offlineRecoveryDenied('ii01-storage')).toBe(false);
     vi.unstubAllGlobals();
+  });
+
+  it('claims no durable guarantee when both evidence and the transaction fail', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota');
+    });
+    invalidateAccount.mockResolvedValueOnce(-1);
+    await expect(invalidateAuth('ii01-combined')).resolves.toBe(-1);
+    setItem.mockRestore();
+    expect(offlineRecoveryDenied('ii01-combined')).toBe(false);
+    // A later successful retry still commits and clears nothing incorrectly.
+    invalidateAccount.mockResolvedValueOnce(9);
+    await expect(invalidateAuth('ii01-combined')).resolves.toBe(9);
+  });
+
+  it('interrupts a pending caller wait without releasing transaction ownership', async () => {
+    let finish!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+    const invalidation = invalidateAuth('ii02-pending');
+    const controller = new AbortController();
+    const waiting = awaitOfflineInvalidation('ii02-pending', controller.signal);
+    const started = Date.now();
+    controller.abort();
+    await expect(waiting).resolves.toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+    // The underlying transaction is still owned and settles later.
+    finish(11);
+    await expect(invalidation).resolves.toBe(11);
+    await expect(awaitOfflineInvalidation('ii02-pending')).resolves.toBe(true);
+    expect(offlineRecoveryDenied('ii02-pending')).toBe(false);
+  });
+
+  it('stops waiting across multiple queued passes on cancellation', async () => {
+    const resolvers: Array<(epoch: number) => void> = [];
+    invalidateAccount.mockImplementation(
+      () => new Promise<number>((resolve) => resolvers.push(resolve)),
+    );
+    const calls = [
+      invalidateAuth('ii02-multi'),
+      invalidateAuth('ii02-multi'),
+      invalidateAuth('ii02-multi'),
+    ];
+    const controller = new AbortController();
+    const waiting = awaitOfflineInvalidation('ii02-multi', controller.signal);
+    controller.abort();
+    await expect(waiting).resolves.toBe(false);
+    while (resolvers.length) {
+      const resolve = resolvers.shift();
+      resolve?.(5);
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    await Promise.all(calls);
+    invalidateAccount.mockResolvedValue(4);
   });
 
   it('does not claim settlement when the waiter is aborted', async () => {

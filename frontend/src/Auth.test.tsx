@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Auth, { useAuth } from './Auth';
+import { offlineRecoveryDenied } from './browserAnalysis/sessionInvalidation';
 import { useState } from 'react';
 vi.unmock('./Auth');
 
@@ -757,4 +758,32 @@ it('does not apply a security response that settles after logout', async () => {
     visibility.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('commits durable fail-closed evidence at logout and login independently of deferred storage', async () => {
+  const fetcher = vi.fn((path: string) =>
+    path === '/api/auth/logout'
+      ? response({ logged_out: true })
+      : response({
+          account: { id: 'eager-account', username: 'Odin', permissions: ['play'] },
+          csrf_token: 'csrf',
+        }),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  render(
+    <Auth>
+      <Protected />
+    </Auth>,
+  );
+  expect(await screen.findByText('Protected gameplay for Odin')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+  await screen.findByRole('heading', { name: 'HNEFATAFL' });
+  // The eager marker exists regardless of whether the deferred module loaded;
+  // jsdom has no IndexedDB, so the deferred epoch transaction cannot clear it.
+  expect(offlineRecoveryDenied('eager-account')).toBe(true);
+  fireEvent.change(screen.getByLabelText('Username or email'), { target: { value: 'Odin' } });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'fixture-password' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+  await waitFor(() => expect(screen.getByText('Protected gameplay for Odin')).toBeVisible());
+  expect(offlineRecoveryDenied('eager-account')).toBe(true);
 });

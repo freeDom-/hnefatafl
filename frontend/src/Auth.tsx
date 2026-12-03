@@ -44,6 +44,29 @@ export const useAuth = () => useContext(Context);
 // Logout/expiry commits a fail-closed persisted invalidation without loading the
 // persistence implementation into the initial bundle. A previously failed
 // invalidation is retried by the deferred analysis path before a fresh grant.
+// The smallest durable fail-closed boundary that does not depend on the
+// deferred analysis module loading. It writes the same identity-unique denial
+// evidence the deferred recovery path already consumes; the deferred call below
+// still performs the account-scoped epoch advance and deletion.
+const denyOfflineRecoveryEager = (account: string) => {
+  try {
+    const denialId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    localStorage.setItem(
+      `hnefatafl-analysis-denial-v1:${account}:global:${denialId}`,
+      JSON.stringify({
+        schema: 2,
+        account,
+        scope: null,
+        denialId,
+        deniedAt: Date.now(),
+      }),
+    );
+  } catch {
+    // An unavailable store cannot provide durable evidence; the deferred
+    // account-scoped invalidation is still attempted.
+  }
+};
+
 const invalidateOfflineAccount = (account: string) =>
   import('./browserAnalysis/sessionInvalidation').then(
     (m) => m.invalidateAuth(account),
@@ -137,7 +160,9 @@ export default function Auth({ children }: { children: ReactNode }) {
     const previousAccount = acceptedAccount.current?.id ?? null;
     if (previousAccount) {
       // Logout/denial invalidates persistent offline authorization even when no
-      // runtime was created in this tab, and coordinates with other tabs.
+      // runtime was created in this tab, and coordinates with other tabs. The
+      // eager marker is durable before account publication can change.
+      denyOfflineRecoveryEager(previousAccount);
       invalidateOfflineAccount(previousAccount);
     }
     generation.current++;
@@ -227,10 +252,12 @@ export default function Auth({ children }: { children: ReactNode }) {
         password: values.get('password'),
       });
       if (expected !== generation.current) return;
+      // Commit durable fail-closed evidence before the accepted account is
+      // published, so an obsolete grant cannot become eligible even if the
+      // deferred module fails to load. The deferred call then advances the
+      // account epoch and deletes the obsolete records.
+      denyOfflineRecoveryEager(session.account.id);
       accept(session, revision);
-      // A genuine interactive login repeats the fail-closed invalidation so a
-      // previous logout that could not load its deferred module or write local
-      // evidence cannot leave an obsolete grant eligible.
       invalidateOfflineAccount(session.account.id);
       form.reset();
       if (location.pathname === '/login') {

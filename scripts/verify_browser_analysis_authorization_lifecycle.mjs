@@ -563,6 +563,143 @@ try {
   } else {
     check('a published neural model is available for catalogue verification', false, models);
   }
+
+  log('A1c: unrelated denied replay across a complete browser restart');
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  const deniedPage = await context.newPage();
+  await deniedPage.goto(`${baseUrl}/games/${secondGameId}`, { waitUntil: 'load' });
+  await deniedPage.waitForSelector('h1', { timeout: 120_000 });
+  const deniedReplayHeading = (await deniedPage.locator('h1').first().textContent()) ?? '';
+  report.phases.deniedReplayRestart = {
+    heading: deniedReplayHeading,
+    protected: await deniedPage.locator('.analysis-recovery-board').count(),
+  };
+  check(
+    'the denied second replay restores no protected recovery content after restart',
+    !/Offline analysis recovery/.test(deniedReplayHeading) &&
+      (await deniedPage.locator('.analysis-recovery-board').count()) === 0,
+    report.phases.deniedReplayRestart,
+  );
+  const allowedPage = await context.newPage();
+  await allowedPage.goto(`${baseUrl}/games/${gameId}`, { waitUntil: 'load' });
+  await allowedPage.waitForSelector('h1', { timeout: 120_000 });
+  const allowedHeading = (await allowedPage.locator('h1').first().textContent()) ?? '';
+  report.phases.allowedReplayRestart = { heading: allowedHeading };
+  check(
+    'the appropriately authorized first replay remains recoverable',
+    /Offline analysis recovery/.test(allowedHeading),
+    allowedHeading,
+  );
+  await context.close();
+
+  log('A1a: deferred reconciliation after a failed login invalidation');
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await loginApi();
+  const thirdGame = await createGame();
+  const thirdGameId = thirdGame.id;
+  const thirdPage = await context.newPage();
+  await thirdPage.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
+  await authenticated(thirdPage);
+  await openAnalytics(thirdPage);
+  const thirdPrepared = await readState(thirdPage, accountId);
+  const thirdEpoch = thirdPrepared.epoch;
+  require_(
+    'a valid grant and context exist before the failed lifecycle invalidation',
+    thirdPrepared.grants.length >= 1 &&
+      thirdPrepared.contexts.some((context) => context.gameId === thirdGameId),
+    thirdPrepared,
+  );
+  await installIndexedDbFailure(thirdPage);
+  await thirdPage.getByRole('button', { name: /Account menu for/ }).click();
+  await thirdPage.getByRole('menuitem', { name: 'Log out' }).click();
+  await thirdPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
+  await thirdPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, { timeout: 30_000 });
+  const injectedLogout = await injectedCount(thirdPage);
+  await thirdPage.getByLabel('Username or email').fill('Odin');
+  await thirdPage.getByLabel('Password').fill(password);
+  await thirdPage.getByRole('button', { name: 'Log in' }).click();
+  await authenticated(thirdPage);
+  await thirdPage
+    .waitForFunction(
+      (previous) => (window.__ggInjected ?? 0) > previous,
+      injectedLogout,
+      { timeout: 30_000 },
+    )
+    .catch(() => undefined);
+  const injectedLogin = await injectedCount(thirdPage);
+  await restoreIndexedDb(thirdPage);
+  const afterFailedLogin = await readState(thirdPage, accountId);
+  report.phases.failedLoginInvalidation = { injectedLogout, injectedLogin, afterFailedLogin };
+  check(
+    'logout and login invalidation both failed under the deterministic barrier',
+    injectedLogin > injectedLogout,
+    { injectedLogout, injectedLogin },
+  );
+  check(
+    'durable denial evidence and the old epoch remain after the failed login',
+    afterFailedLogin.markers.length >= 1 &&
+      afterFailedLogin.epoch === thirdEpoch &&
+      afterFailedLogin.grants.length >= 1,
+    afterFailedLogin,
+  );
+  await thirdPage.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
+  await authenticated(thirdPage);
+  await openAnalytics(thirdPage);
+  const reconciledState = await readState(thirdPage, accountId);
+  const currentThird = await getJson(`/api/games/${thirdGameId}`);
+  report.phases.deferredReconciliation = reconciledState;
+  check(
+    'the first fresh preparation reconciles the deferred invalidation',
+    reconciledState.markers.length === 0 && reconciledState.epoch > thirdEpoch,
+    { thirdEpoch, reconciledState },
+  );
+  check(
+    'the reconciled context and grant bind to the same new epoch and current game version',
+    reconciledState.contexts.length >= 1 &&
+      reconciledState.contexts.every(
+        (context) =>
+          context.epoch === reconciledState.epoch &&
+          context.gameId === thirdGameId &&
+          context.version === currentThird.version,
+      ) &&
+      reconciledState.grants.length >= 1 &&
+      reconciledState.grants.every((grant) => grant.epoch === reconciledState.epoch),
+    {
+      epoch: reconciledState.epoch,
+      contexts: reconciledState.contexts,
+      grants: reconciledState.grants,
+    },
+  );
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context.setDefaultTimeout(120_000);
+  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
+  const deferredOffline = await context.newPage();
+  await deferredOffline.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
+  await deferredOffline.waitForSelector('h1', { timeout: 120_000 });
+  const deferredHeading = (await deferredOffline.locator('h1').first().textContent()) ?? '';
+  report.phases.deferredOfflineRestart = { heading: deferredHeading };
+  check(
+    'the reconciled first preparation survives an immediate offline restart',
+    /Offline analysis recovery/.test(deferredHeading),
+    deferredHeading,
+  );
+  if (/Offline analysis recovery/.test(deferredHeading)) {
+    await deferredOffline.getByRole('button', { name: 'Analyze this position' }).click();
+    await deferredOffline
+      .waitForSelector('.agent-estimate', { timeout: 180_000 })
+      .catch(() => undefined);
+    const text = await deferredOffline.locator('.agent-analysis').innerText();
+    check(
+      'deferred-reconciliation recovery analysis succeeds offline',
+      /Heuristic estimate/.test(text),
+      text.slice(0, 300),
+    );
+  }
 } catch (error) {
   report.error = { message: error?.message ?? String(error) };
   check('the authorization lifecycle probe completed every phase', false, report.error);

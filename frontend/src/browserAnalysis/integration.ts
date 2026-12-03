@@ -1670,6 +1670,16 @@ async function issueOfflineGrant(
   if (!input.accountId) return null;
   if (!(await persistence.available())) return null;
   if (!(await awaitOfflineInvalidation(input.accountId, input.signal))) return null;
+  const scope = grantKey(
+    input.accountId,
+    input.basePath,
+    input.game.id,
+    input.game.version,
+    revision,
+    runtimeId,
+    model,
+  );
+  if (offlineRecoveryDenied(input.accountId, scope)) return null;
   await contextPersistence;
   if (input.signal.aborted) return null;
   const epoch = await persistence.accountEpoch(input.accountId);
@@ -1692,15 +1702,6 @@ async function issueOfflineGrant(
     );
     if (!present) return null;
   }
-  const scope = grantKey(
-    input.accountId,
-    input.basePath,
-    input.game.id,
-    input.game.version,
-    revision,
-    runtimeId,
-    model,
-  );
   const denialVersion = offlineDenialVersion(input.accountId, scope);
   let stored;
   try {
@@ -1896,11 +1897,14 @@ async function localAttempt(
   };
   if (!offline && input.accountId) {
     // Retry a previously failed authentication invalidation *before* any fresh
-    // account-scoped context, catalogue or grant is captured or persisted.
-    await reconcileAccountAuthorization(input.accountId);
+    // account-scoped context, catalogue or grant is captured or persisted. The
+    // pass starts synchronously and stays owned by the registry; this caller
+    // may cancel its wait without claiming settlement.
+    const reconciliation = reconcileAccountAuthorization(input.accountId).catch(() => -1);
     if (!(await awaitOfflineInvalidation(input.accountId, input.signal))) {
       throw failure('cancelled', 'Analysis was cancelled', false, 'cancelled');
     }
+    await reconciliation;
     assertCurrent();
   }
   const api = await getRuntime(input.accountId, expectedGeneration);
