@@ -104,6 +104,7 @@ const report = {
   requests: { online: [] },
 };
 const failures = [];
+report.command = process.argv.map((value, index) => (index === 0 ? 'node' : value)).join(' ');
 
 function check(name, ok, detail = null) {
   report.checks.push({ name, ok: Boolean(ok), detail: detail ?? null });
