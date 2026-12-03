@@ -992,6 +992,16 @@ Phase 3 is not complete.
 
   Combined evidence: [`browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json`](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ff-core-matrix-37c17f6-2026-12-03.json).
 
+- **FF05 CI telemetry-flake investigation:** the initially failing
+  `tests/test_phase3c_workflow.py::test_live_memory_collection_separates_warmup_and_acceptance`
+  requires every sample in its 1 s measured window to be attributed to the live
+  telemetry session. On the loaded CI host one sample preceded telemetry
+  attribution, so `progress_consistency.verified` was false while the structural
+  and workload checks held. The test passes locally (3.3 s) and on the CI rerun
+  without any change; the assertion was retained. This is sample/attribution
+  scheduling sensitivity in the short live-collection window, not a Phase 6
+  lifecycle regression or a reason to weaken acceptance assertions.
+
 - **Phase 6 review-round index (2026-11-30 – 2026-12-01):** earlier correction
   rounds are consolidated here; their raw reports remain in the evidence index.
   Durable behavior is covered by the canonical sections above, the T/W/EE/FF
