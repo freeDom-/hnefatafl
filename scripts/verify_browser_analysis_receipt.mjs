@@ -25,14 +25,38 @@
  * worker boundary (worker creation and the analysis request posted to the Jarl
  * worker), never inferred from a UI warning.
  *
- * Usage:
- *   node scripts/verify_browser_analysis_receipt.mjs --base-url <url>
- *     --dist <dir> --password <admin password> --control-dir <dir>
- *     --output <report.json> [--profile <user-data-dir>] [--data-dir <dir>]
+ * Usage (the password is read from BROWSER_ANALYSIS_PASSWORD):
+ *   BROWSER_ANALYSIS_PASSWORD=<fixture password> \
+ *   node scripts/verify_browser_analysis_receipt.mjs --base-url <url> \
+ *     --dist <dir> --control-dir <dir> --output <report.json> \
+ *     [--profile <user-data-dir>] [--data-dir <dir>]
+ *
+ * Profile and control directories are created and owned by this probe; an
+ * existing directory without this probe's marker is rejected, never deleted.
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import {
+  ownedDirectory,
+  probePassword,
+  rejectUnknownArguments,
+  removeOwnedDirectory,
+} from './browser_probe_safety.mjs';
+
+const PROBE = 'verify_browser_analysis_receipt';
+rejectUnknownArguments([
+  'base-url',
+  'dist',
+  'output',
+  'profile',
+  'control-dir',
+  'release-file',
+  'barrier-log',
+  'data-dir',
+  'ruleset',
+]);
 
 function argument(name, fallback = null) {
   const index = process.argv.indexOf(`--${name}`);
@@ -41,15 +65,14 @@ function argument(name, fallback = null) {
 
 const baseUrl = argument('base-url', 'http://127.0.0.1:8823').replace(/\/$/, '');
 const dist = resolve(argument('dist', 'frontend/dist'));
-const password = argument('password', process.env.BROWSER_ANALYSIS_PASSWORD);
+const password = probePassword();
 const output = argument('output');
-const profile = resolve(argument('profile', '/tmp/hnefatafl-p6-receipt-profile'));
-const controlDir = resolve(argument('control-dir', '/tmp/hnefatafl-p6-receipt-control'));
+const profile = await ownedDirectory(argument('profile'), PROBE, 'profile');
+const controlDir = await ownedDirectory(argument('control-dir'), PROBE, 'control');
 const releaseFile = resolve(argument('release-file', `${controlDir}/release`));
 const barrierLog = resolve(argument('barrier-log', `${controlDir}/barrier.jsonl`));
 const dataDir = argument('data-dir');
 const ruleset = argument('ruleset', 'brandubh');
-if (!password) throw new Error('Provide --password or BROWSER_ANALYSIS_PASSWORD');
 if (ruleset !== 'brandubh')
   throw new Error('The receipt lifecycle probe uses the brandubh fixture');
 
@@ -114,9 +137,6 @@ const log = (...values) => console.error('[receipt-probe]', ...values);
 
 /* ------------------------------------------------------------------ browser */
 
-await rm(profile, { recursive: true, force: true });
-await mkdir(profile, { recursive: true });
-await mkdir(controlDir, { recursive: true });
 await rm(releaseFile, { force: true });
 await rm(barrierLog, { force: true });
 
@@ -204,6 +224,7 @@ let context = await launch();
 function track(page, bucket) {
   const requests = [];
   const responses = [];
+  const bodies = [];
   page.on('request', (request) => {
     // Evidence keeps only the analysis-relevant headers; session cookies and
     // CSRF tokens are never written to a committed report.
@@ -241,15 +262,17 @@ function track(page, bucket) {
     };
     responses.push(entry);
     if (entry.method === 'POST' && url.includes('/analysis-receipt')) {
-      void response
-        .json()
-        .then((body) => {
-          entry.body = body;
-        })
-        .catch(() => undefined);
+      bodies.push(
+        response
+          .json()
+          .then((body) => {
+            entry.body = body;
+          })
+          .catch(() => undefined),
+      );
     }
   });
-  return { requests, responses };
+  return { requests, responses, bodies };
 }
 
 async function openPage(options = {}) {
@@ -651,7 +674,21 @@ try {
   await preparation.page.close();
 
   log('phase A: deterministic eligible local technical failure and server admission');
-  const data = await gameData(gameId);
+  // Stabilise the disposable game first: its gameplay AI evaluation is separate
+  // work, and the measured window below must contain only the fallback.
+  let data = await gameData(gameId);
+  let stableVersion = null;
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const candidate = await gameData(gameId);
+    const current = await metrics();
+    if (candidate.game.version === stableVersion && (current.counters.active ?? 0) === 0) {
+      data = candidate;
+      break;
+    }
+    stableVersion = candidate.game.version;
+    data = candidate;
+    await new Promise((done) => setTimeout(done, 100));
+  }
   recordKey = workKeyFor(accountId, gameId, data);
   report.observations.records.expectedKey = recordKey;
   report.observations.context = {
@@ -726,6 +763,7 @@ try {
       fallbackPosts[0].headers['x-analysis-receipt'] === receipt,
     fallbackPosts,
   );
+  await Promise.all(failingPage.bodies);
   const receiptCreations = failingPage.responses.filter(
     (entry) =>
       entry.method === 'POST' && entry.url.includes(`/api/games/${gameId}/analysis-receipt`),
@@ -761,13 +799,26 @@ try {
   const after = await metrics();
   const afterAdmission = counters(after);
   report.observations.metrics.afterAdmission = afterAdmission;
+  const gameplayAdmissions = failingPage.requests.filter((entry) => entry.url.includes('/ai-move'));
+  check(
+    'the measured admission window contains no gameplay AI computation',
+    gameplayAdmissions.length === 0,
+    gameplayAdmissions,
+  );
+  // The fallback-specific counters are exact. Aggregate `admitted` also counts
+  // the disposable human-vs-AI game's playing-agent evaluation scheduled by the
+  // same analysis request, so only the fallback delta is asserted exactly.
   check(
     'the server admitted exactly one fallback computation',
     afterAdmission.fallbackRequest === onlineMetricsBefore.fallbackRequest + 1 &&
       afterAdmission.receiptsSequence === onlineMetricsBefore.receiptsSequence + 1 &&
       afterAdmission.admitted >= onlineMetricsBefore.admitted + 1 &&
       afterAdmission.active >= 1,
-    { before: onlineMetricsBefore, after: afterAdmission },
+    {
+      before: onlineMetricsBefore,
+      after: afterAdmission,
+      aggregateDelta: afterAdmission.admitted - onlineMetricsBefore.admitted,
+    },
   );
   check(
     'the failing page executed no local search',
@@ -955,6 +1006,20 @@ try {
   );
 
   const afterSettlementData = await gameData(gameId);
+  const settledKey = workKeyFor(accountId, gameId, afterSettlementData);
+  check(
+    'authoritative retirement settled the same work identity it admitted',
+    settledKey === recordKey &&
+      settledKey === report.observations.records.expectedKey &&
+      storedRecord(settledState ?? { records: [] }, settledKey) === null,
+    {
+      admittedKey: recordKey,
+      settledKey,
+      version: afterSettlementData.game.version,
+      cursor: afterSettlementData.game.cursor,
+      revision: afterSettlementData.settings.revision,
+    },
+  );
   const searchesBeforeSuccess = (await localState(retirement.page))?.searches ?? 0;
   const resumed = await runLocalEventually(retirement.page, {
     accountId,
@@ -1058,7 +1123,7 @@ try {
       await holder.page.waitForTimeout(800);
     }
     return settled ?? pending;
-  })();
+  })().catch((error) => ({ ok: false, category: 'exception', message: String(error) }));
   let heldState = null;
   const holdDeadline = Date.now() + 180_000;
   while (Date.now() < holdDeadline) {
@@ -1109,6 +1174,7 @@ try {
       competingOutcome?.outcome?.category === 'server-busy',
     competingOutcome,
   );
+  await Promise.all(competing.bodies);
   const competingRequests = competing.requests.filter((entry) => entry.method === 'POST');
   report.observations.requests.inverse = competingRequests.map((entry) => ({
     url: entry.url,
@@ -1129,15 +1195,20 @@ try {
     { competingRequests, competingReceipts },
   );
   const competingReceipt = competingReceipts[0]?.body?.receipt ?? null;
-  if (competingReceipt) {
-    const competingStatus = await receiptStatus(competingReceipt);
-    report.observations.inverse.competingReceipt = competingStatus;
-    check(
-      'the refused competing reservation never admitted computation',
-      competingStatus.state === 'prepared' && competingStatus.terminal === false,
-      competingStatus,
-    );
-  }
+  require_(
+    'the competing fallback obtained a genuine prepared receipt',
+    typeof competingReceipt === 'string' && competingReceipt.length > 0,
+    competingReceipts,
+  );
+  const competingStatus = await receiptStatus(competingReceipt);
+  report.observations.inverse.competingReceipt = competingStatus;
+  check(
+    'the refused competing reservation never admitted computation',
+    competingStatus.receipt === competingReceipt &&
+      competingStatus.state === 'prepared' &&
+      competingStatus.terminal === false,
+    competingStatus,
+  );
   const inverseAfter = counters(await metrics());
   report.observations.metrics.inverse = {
     before: inverseBefore,
@@ -1241,23 +1312,19 @@ try {
   } catch {
     report.observations.barrier = [];
   }
+  const barrierHeld = report.observations.barrier.some((entry) => entry.event === 'held');
+  const barrierSettled = report.observations.barrier.some(
+    (entry) => entry.event === 'released' || entry.event === 'completed',
+  );
   report.checks.push({
     name: 'the server-side execution barrier held and released admitted work',
-    ok:
-      report.observations.barrier.some((entry) => entry.event === 'held') &&
-      report.observations.barrier.some(
-        (entry) => entry.event === 'released' || entry.event === 'completed',
-      ),
+    ok: barrierHeld && barrierSettled,
     detail: report.observations.barrier,
   });
-  if (
-    !report.observations.barrier.some(
-      (entry) => entry.event === 'released' || entry.event === 'completed',
-    )
-  )
+  if (!(barrierHeld && barrierSettled))
     failures.push('the server-side execution barrier held and released admitted work');
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
-  await rm(profile, { recursive: true, force: true });
+  await removeOwnedDirectory(profile, PROBE);
   console.log(
     JSON.stringify(
       {

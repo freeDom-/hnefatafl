@@ -4,6 +4,7 @@ import { BrowserAnalysisError, type RuntimeManifest, type SearchRequest } from '
 import { computeRuntimeId, validateAvailability, validateModelManifest } from './manifests';
 import { BrowserAnalysisRuntime, JARL_SETTINGS, normalizeJarlSettings } from './runtime';
 import { ArtifactCache, MemoryArtifactStore } from './storage';
+import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
 import {
   availabilityWire,
   bytesFor,
@@ -484,6 +485,7 @@ function harness(
         },
         loadModule,
         cache,
+        runtimeCache: options.runtimeCache as never,
       });
     },
   };
@@ -1751,23 +1753,75 @@ describe('browser analysis runtime — initialization and admission coordination
 });
 
 class LeaseLocks {
-  held = new Map<string, number>();
+  held = new Map<string, Set<number>>();
+  private sequence = 0;
   async request(
     name: string,
     _options: { mode?: 'shared' | 'exclusive'; signal?: AbortSignal },
     callback: () => Promise<unknown>,
   ) {
-    this.held.set(name, (this.held.get(name) ?? 0) + 1);
+    const id = (this.sequence += 1);
+    const owners = this.held.get(name) ?? new Set<number>();
+    owners.add(id);
+    this.held.set(name, owners);
     try {
       return await callback();
     } finally {
-      const remaining = (this.held.get(name) ?? 1) - 1;
-      if (remaining) this.held.set(name, remaining);
-      else this.held.delete(name);
+      owners.delete(id);
+      if (owners.size === 0) this.held.delete(name);
     }
+  }
+  owners(name: string): number[] {
+    return [...(this.held.get(name) ?? [])];
   }
   async query() {
     return { held: [...this.held.keys()].map((name) => ({ name })) };
+  }
+}
+
+class MemoryCache implements CacheLike {
+  entries = new Map<string, { bytes: Uint8Array; headers: Headers }>();
+  putGate: { match: string; started: () => void; wait: Promise<unknown> } | null = null;
+  private key(value: string) {
+    return new URL(value, 'http://localhost').href;
+  }
+  async match(request: string) {
+    const entry = this.entries.get(this.key(request));
+    return entry
+      ? ({ headers: entry.headers, arrayBuffer: async () => entry.bytes.buffer } as Response)
+      : undefined;
+  }
+  async put(request: string, response: Response) {
+    const gate = this.putGate;
+    if (gate && String(request).includes(gate.match)) {
+      this.putGate = null;
+      gate.started();
+      await gate.wait;
+    }
+    this.entries.set(this.key(request), {
+      bytes: new Uint8Array(await response.arrayBuffer()),
+      headers: response.headers,
+    });
+  }
+  async delete(request: string) {
+    return this.entries.delete(this.key(request));
+  }
+  async keys() {
+    return [...this.entries.keys()].map((url) => new Request(url));
+  }
+}
+
+class MemoryCaches implements CacheStorageLike {
+  buckets = new Map<string, MemoryCache>();
+  async open(name: string) {
+    if (!this.buckets.has(name)) this.buckets.set(name, new MemoryCache());
+    return this.buckets.get(name)!;
+  }
+  async delete(name: string) {
+    return this.buckets.delete(name);
+  }
+  async keys() {
+    return [...this.buckets.keys()];
   }
 }
 
@@ -1839,6 +1893,234 @@ describe('browser analysis runtime — managed disposal admission (H2)', () => {
     expect(repeated).toBe(outcome);
     await replacement.dispose();
   });
+
+  it('keeps the lease through disposal while a persistent runtime-cache write settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const runtimeCache = new RuntimeAssetCache(caches, undefined, nodeDigest);
+    const env = harness({ runtimeCache: runtimeCache as never });
+    const managed = await env.createManagedRuntime();
+    const lease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const initialization = managed.initialize().catch((error) => error);
+      await started.promise;
+      expect(locks.held.has(lease)).toBe(true);
+      expect((await bucket.keys()).length).toBeGreaterThan(0);
+      const outcome = await managed.dispose();
+      expect(outcome.drained).toBe(false);
+      expect(outcome.cacheOperations).toBeGreaterThan(0);
+      expect(locks.held.has(lease)).toBe(true);
+      await expect(env.createManagedRuntime()).rejects.toMatchObject({ code: 'quota-exceeded' });
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      await vi.waitFor(() => expect(locks.held.has(lease)).toBe(false));
+      const replacement = await waitForManagedCreate(env);
+      await replacement.dispose();
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('retains the previous lease through identity replacement until its pending cache work settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const firstLease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const initialization = managed.initialize().catch((error) => error);
+      await started.promise;
+      const variant = await variantRuntime();
+      env.setRuntime(variant);
+      await managed.availability();
+      expect(locks.held.has(firstLease)).toBe(true);
+      expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${variant.runtimeId}`)).toBe(
+        false,
+      );
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      await vi.waitFor(() => expect(locks.held.has(firstLease)).toBe(false));
+      const status = await managed.initialize();
+      expect(status.state).toBe('ready');
+      expect(status.runtimeId).toBe(variant.runtimeId);
+      expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${variant.runtimeId}`)).toBe(
+        true,
+      );
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('keeps A to B to A ownership exact when an obsolete lease handle settles late', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const leaseA = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    const started = deferred();
+    const gate = deferred();
+    try {
+      await managed.initialize();
+      const firstOwners = locks.owners(leaseA);
+      expect(firstOwners).toHaveLength(1);
+      const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+      const assetUrl = new URL(`${manifest.basePath}/analysis-client.js`, 'http://localhost').href;
+      bucket.entries.delete(assetUrl);
+      bucket.putGate = {
+        match: 'analysis-client.js',
+        started: () => started.resolve(undefined),
+        wait: gate.promise,
+      };
+      const verified = managed as unknown as {
+        verifiedGroups: Set<string>;
+        offlineReadyGroups: Set<string>;
+      };
+      verified.verifiedGroups.clear();
+      verified.offlineReadyGroups.clear();
+      const promotion = managed.promoteOfflineReadiness().catch(() => false);
+      await started.promise;
+      const variant = await variantRuntime();
+      const leaseB = `hnefatafl-analysis-active-runtime-v1:${variant.runtimeId}`;
+      env.setRuntime(variant);
+      await managed.availability();
+      expect(locks.owners(leaseA)).toEqual(firstOwners);
+      env.setRuntime(manifest);
+      await managed.availability();
+      const secondStatus = await managed.initialize();
+      expect(secondStatus.runtimeId).toBe(manifest.runtimeId);
+      const secondOwners = locks.owners(leaseA);
+      expect(secondOwners).toHaveLength(2);
+      expect(secondOwners).toContain(firstOwners[0]);
+      gate.resolve(undefined);
+      await promotion;
+      await vi.waitFor(() =>
+        expect(locks.owners(leaseA)).toEqual(secondOwners.filter((id) => id !== firstOwners[0])),
+      );
+      const search = await managed.runSearch({ state: STATE, algorithm: 'jarl' });
+      expect(search.analysis.completed_depth).toBe(3);
+      expect(locks.owners(leaseA)).toHaveLength(1);
+      expect(locks.held.has(leaseB)).toBe(false);
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      await vi.waitFor(() => expect(locks.held.has(leaseA)).toBe(false));
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('cancels preparation without releasing the lease before the pending write settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const lease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const controller = new AbortController();
+      const initialization = managed
+        .initialize({ signal: controller.signal })
+        .catch((error) => error);
+      await started.promise;
+      controller.abort();
+      expect(locks.held.has(lease)).toBe(true);
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      expect(locks.held.has(lease)).toBe(true);
+      // The caller-facing cancellation is bounded; the internal preparation and
+      // its persistent write are still settling and keep the lease.
+      await vi.waitFor(async () => {
+        const retried = await managed.initialize().catch(() => null);
+        expect(retried?.state).toBe('ready');
+      });
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      await vi.waitFor(() => expect(locks.held.has(lease)).toBe(false));
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('retains the lease when disposal itself fails while cache work is outstanding', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const lease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const initialization = managed.initialize().catch((error) => error);
+      await started.promise;
+      const downloads = (
+        managed as unknown as {
+          downloads: { drain: (timeoutMs: number) => Promise<never> };
+        }
+      ).downloads;
+      const originalDrain = downloads.drain.bind(downloads);
+      downloads.drain = async () => {
+        throw new Error('synthetic drain failure');
+      };
+      const outcome = await managed.dispose();
+      downloads.drain = originalDrain;
+      expect(outcome.drained).toBe(false);
+      expect(locks.held.has(lease)).toBe(true);
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      await vi.waitFor(() => expect(locks.held.has(lease)).toBe(false));
+      const replacement = await waitForManagedCreate(env);
+      await replacement.dispose();
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
 
   it('waits for delayed cache admission before releasing the singleton', async () => {
     const env = harness();

@@ -6,8 +6,18 @@ import {
   type CacheStorageLike,
 } from './runtimeCache';
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 class FakeCache implements CacheLike {
   entries = new Map<string, { bytes: Uint8Array; headers: Headers }>();
+  putGate: { match: string; started: () => void; wait: Promise<void> } | null = null;
+  putStarted: string[] = [];
   private key(value: string) {
     return new URL(value, 'http://localhost').href;
   }
@@ -21,6 +31,13 @@ class FakeCache implements CacheLike {
       : undefined;
   }
   async put(request: string, response: Response) {
+    this.putStarted.push(String(request));
+    const gate = this.putGate;
+    if (gate && String(request).includes(gate.match)) {
+      this.putGate = null;
+      gate.started();
+      await gate.wait;
+    }
     // Snapshot like the real Cache API; this fake does not depend on a jsdom
     // Response body round-trip.
     this.entries.set(this.key(request), {
@@ -305,6 +322,69 @@ describe('persistent runtime Cache Storage', () => {
     await held;
     // The primary invariant is that the leased victim was not deleted.
     await expect(cache.match(oldUrl)).resolves.toBeDefined();
+  });
+
+  it('exposes pending writes and settles only after they are durable', async () => {
+    const caches = new FakeCaches();
+    await caches.open('hnefatafl-analysis-runtime-v1');
+    const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+    const gate = deferred();
+    const started = deferred();
+    bucket.putGate = {
+      match: 'runtime/pending.js',
+      started: started.resolve,
+      wait: gate.promise,
+    };
+    const asset = new RuntimeAssetCache(caches, undefined, async () => digest);
+    const file = { path: 'runtime/pending.js', bytes: payload.byteLength, sha256: digest };
+    const prepare = asset.prepare('0123456789abcdef', [file], async () => payload.buffer, 1024);
+    await started.promise;
+    expect(asset.outstanding).toBeGreaterThan(0);
+    let settled = false;
+    const settlement = asset.whenSettled().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    gate.resolve();
+    const result = await prepare;
+    expect(result.complete).toBe(true);
+    await settlement;
+    expect(settled).toBe(true);
+    expect(asset.outstanding).toBe(0);
+    expect(
+      bucket.entries.has(
+        new URL('/browser-analysis/runtime/0123456789abcdef/runtime/pending.js', 'http://localhost')
+          .href,
+      ),
+    ).toBe(true);
+  });
+
+  it('evicts a victim only after its shared lease no longer protects it', async () => {
+    const caches = new FakeCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const victim = '/browser-analysis/runtime/aaaaaaaaaaaaaaaa/runtime/old.js';
+    await bucket.put(victim, new Response(payload));
+    let release!: () => void;
+    const held = locks.request(
+      'hnefatafl-analysis-active-runtime-v1:aaaaaaaaaaaaaaaa',
+      { mode: 'shared' },
+      () =>
+        new Promise<void>((done) => {
+          release = done;
+        }),
+    );
+    const asset = new RuntimeAssetCache(caches, undefined, async () => digest);
+    const file = { path: 'runtime/new.js', bytes: payload.byteLength, sha256: digest };
+    const blocked = await asset.prepare('bbbbbbbbbbbbbbbb', [file], async () => payload.buffer, 8);
+    expect(blocked.admitted).toBe(false);
+    await expect(bucket.match(victim)).resolves.toBeDefined();
+    release();
+    await held;
+    const admitted = await asset.prepare('bbbbbbbbbbbbbbbb', [file], async () => payload.buffer, 8);
+    expect(admitted.admitted).toBe(true);
+    expect(admitted.complete).toBe(true);
+    await expect(bucket.match(victim)).resolves.toBeUndefined();
   });
 
   it('does not count content-length as authoritative stored size', async () => {

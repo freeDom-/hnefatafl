@@ -1,0 +1,264 @@
+"""Validated, isolated launcher for production-browser analysis probes.
+
+Serves the unmodified FastAPI application against a disposable fixture data
+directory. Unlike a bare ``uvicorn`` invocation it refuses to inherit a
+conflicting deployment configuration: an inherited data directory, execution
+mode, environment or browser-analysis switch that does not match the probe
+fixture is rejected instead of silently operating on an existing deployment.
+
+An optional advisor-execution barrier is test-only. When enabled, the admitted
+advisor evaluation waits until the probe creates the release file, which lets a
+probe observe outstanding server work across tab closure and browser restarts.
+The barrier is never part of production code.
+
+    python scripts/browser_analysis_probe_server.py \
+      --data-dir /tmp/hnefatafl-fixture --port 8823 \
+      --control-dir /tmp/hnefatafl-control --hold-advisor
+
+The genuine server-receipt probe keeps using its documented wrapper
+``browser_analysis_receipt_probe_server.py``, which delegates here with the
+barrier enabled and the same validation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Sequence
+
+FIXTURE_MARKER = ".hnefatafl-fixture.json"
+PROBE_MARKER = ".hnefatafl-browser-probe.json"
+FIXTURE_KIND = "hnefatafl-browser-analysis-fixture"
+PROBE_KIND = "hnefatafl-browser-probe"
+TRUE_VALUES = {"1", "true", "yes", "on"}
+ALLOWED_ENVS = {"development", "test"}
+ALLOWED_MODES = {"browser_preferred"}
+
+
+class LauncherConfigurationError(RuntimeError):
+    """The requested isolated fixture configuration cannot be honoured safely."""
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def validate_fixture(data_dir: Path) -> dict:
+    """Accept only a disposable fixture directory created by the fixture tooling."""
+    resolved = data_dir.resolve()
+    if not resolved.is_dir():
+        raise LauncherConfigurationError(f"Data directory does not exist: {resolved}")
+    marker = _read_json(resolved / FIXTURE_MARKER)
+    if (
+        not marker
+        or marker.get("schema") != 1
+        or marker.get("kind") != FIXTURE_KIND
+        or marker.get("disposable") is not True
+    ):
+        raise LauncherConfigurationError(
+            "Refusing to serve a data directory that is not a disposable "
+            f"browser-analysis fixture (missing or invalid {FIXTURE_MARKER})"
+        )
+    return marker
+
+
+def _control_marker(probe: str) -> dict:
+    return {
+        "schema": 1,
+        "kind": PROBE_KIND,
+        "probe": probe,
+        "role": "control",
+        "createdBy": "browser_analysis_probe_server",
+        "createdAt": time.time(),
+    }
+
+
+def ensure_control_dir(control_dir: Path, probe: str) -> Path:
+    """Own a dedicated control directory, never adopting an unrelated one."""
+    resolved = control_dir.resolve()
+    if not resolved.exists():
+        resolved.mkdir(parents=True)
+        (resolved / PROBE_MARKER).write_text(
+            json.dumps(_control_marker(probe), indent=2) + "\n", encoding="utf-8"
+        )
+        return resolved
+    marker = _read_json(resolved / PROBE_MARKER)
+    if (
+        not marker
+        or marker.get("schema") != 1
+        or marker.get("kind") != PROBE_KIND
+        or marker.get("probe") != probe
+    ):
+        raise LauncherConfigurationError(
+            "Refusing to use a control directory that is not owned by this probe "
+            f"(missing or invalid {PROBE_MARKER}): {resolved}"
+        )
+    return resolved
+
+
+def enforce_environment(data_dir: Path) -> dict:
+    """Reject conflicting inherited settings, then pin the isolated values."""
+    resolved = str(data_dir.resolve())
+    conflict = []
+
+    inherited_data = os.environ.get("HNEFATAFL_DATA_DIR")
+    if inherited_data and Path(inherited_data).resolve() != Path(resolved):
+        conflict.append(
+            "HNEFATAFL_DATA_DIR points at "
+            f"{Path(inherited_data).resolve()} instead of the requested fixture"
+        )
+
+    inherited_env = os.environ.get("HNEFATAFL_ENV")
+    if inherited_env and inherited_env not in ALLOWED_ENVS:
+        conflict.append(f"HNEFATAFL_ENV={inherited_env!r} is not a test environment")
+
+    inherited_mode = os.environ.get("HNEFATAFL_ANALYSIS_MODE")
+    if inherited_mode and inherited_mode not in ALLOWED_MODES:
+        conflict.append(f"HNEFATAFL_ANALYSIS_MODE={inherited_mode!r} is not browser_preferred")
+
+    inherited_enabled = os.environ.get("HNEFATAFL_BROWSER_ANALYSIS_ENABLED")
+    if inherited_enabled and inherited_enabled.strip().lower() not in TRUE_VALUES:
+        conflict.append("HNEFATAFL_BROWSER_ANALYSIS_ENABLED must be enabled for the probe fixture")
+
+    if conflict:
+        raise LauncherConfigurationError(
+            "Conflicting inherited test configuration: " + "; ".join(conflict)
+        )
+
+    # Explicit values, never setdefault: an inherited value can no longer
+    # override the requested isolated fixture.
+    os.environ["HNEFATAFL_DATA_DIR"] = resolved
+    os.environ["HNEFATAFL_ENV"] = "development"
+    os.environ["HNEFATAFL_BROWSER_ANALYSIS_ENABLED"] = "1"
+    os.environ["HNEFATAFL_ANALYSIS_MODE"] = "browser_preferred"
+    return {
+        "data_dir": resolved,
+        "env": os.environ["HNEFATAFL_ENV"],
+        "browser_analysis_enabled": True,
+        "analysis_mode": os.environ["HNEFATAFL_ANALYSIS_MODE"],
+    }
+
+
+def serve(
+    *,
+    data_dir: Path,
+    port: int,
+    host: str = "127.0.0.1",
+    control_dir: Path | None = None,
+    release_file: Path | None = None,
+    log_path: Path | None = None,
+    hold_advisor: bool = False,
+    hold_seconds: float = 900.0,
+    probe: str | None = None,
+) -> None:
+    fixture = validate_fixture(data_dir)
+    settings = enforce_environment(data_dir)
+    if hold_advisor:
+        if control_dir is None or release_file is None or log_path is None:
+            raise LauncherConfigurationError(
+                "--hold-advisor requires --control-dir, --release-file and --log"
+            )
+        if probe is None:
+            raise LauncherConfigurationError("--hold-advisor requires --probe ownership identity")
+        control = ensure_control_dir(control_dir, probe)
+        release = release_file.resolve()
+        if release.parent != control:
+            raise LauncherConfigurationError(
+                "Release file must live in the probe control directory"
+            )
+        log = log_path.resolve()
+        if log.parent != control:
+            raise LauncherConfigurationError("Barrier log must live in the probe control directory")
+    else:
+        release = None
+        log = None
+
+    import uvicorn
+
+    from hnefatafl.server import app
+
+    log_lock = threading.Lock()
+
+    def append(event: str, **fields: object) -> None:
+        if log is None:
+            return
+        entry = {"event": event, "at": time.time(), **fields}
+        line = json.dumps(entry, sort_keys=True)
+        with log_lock:
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+
+    if hold_advisor and release is not None:
+        evaluate = app.state.analyses.evaluate
+
+        def gated(game, role, agent, settings_, progress, *, state):
+            if role == "advisor":
+                append(
+                    "held",
+                    game_id=game.get("id"),
+                    agent_name=agent.get("name"),
+                    release_file=str(release),
+                )
+                deadline = time.monotonic() + hold_seconds
+                while not release.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                append("released" if release.exists() else "hold-timeout", game_id=game.get("id"))
+            result = evaluate(game, role, agent, settings_, progress, state=state)
+            if role == "advisor":
+                append("completed", game_id=game.get("id"))
+            return result
+
+        app.state.analyses.evaluate = gated
+
+    append(
+        "serving",
+        data_dir=settings["data_dir"],
+        port=port,
+        analysis_mode=settings["analysis_mode"],
+        hold_advisor=hold_advisor,
+        hold_seconds=hold_seconds,
+        fixture_schema=fixture.get("schema"),
+        probe=probe,
+    )
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+def cli(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Serve a disposable analysis probe fixture")
+    parser.add_argument("--data-dir", required=True, type=Path)
+    parser.add_argument("--port", type=int, default=8823)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--control-dir", type=Path)
+    parser.add_argument("--release-file", type=Path)
+    parser.add_argument("--log", type=Path)
+    parser.add_argument("--hold-advisor", action="store_true")
+    parser.add_argument("--hold-seconds", type=float, default=900.0)
+    parser.add_argument("--probe", help="Probe ownership identity for the control directory")
+    args = parser.parse_args(argv)
+    try:
+        serve(
+            data_dir=args.data_dir,
+            port=args.port,
+            host=args.host,
+            control_dir=args.control_dir,
+            release_file=args.release_file,
+            log_path=args.log,
+            hold_advisor=args.hold_advisor,
+            hold_seconds=args.hold_seconds,
+            probe=args.probe,
+        )
+    except LauncherConfigurationError as error:
+        parser.error(str(error))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

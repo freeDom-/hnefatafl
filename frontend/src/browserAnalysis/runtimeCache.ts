@@ -131,6 +131,13 @@ function runtimeAssetUrlFor(runtimeId: string, path: string): string {
 
 export class RuntimeAssetCache {
   private admittedBytes: number | null = null;
+  /**
+   * Cache Storage verification, eviction and write work outside the download
+   * manager. The runtime lease must cover these operations too: a completed
+   * transfer does not prove that pending hashing or a persistent insertion has
+   * settled.
+   */
+  private readonly work = new Set<Promise<void>>();
 
   constructor(
     private readonly caches: CacheStorageLike | null = browserCaches(),
@@ -140,6 +147,26 @@ export class RuntimeAssetCache {
 
   get available(): boolean {
     return this.caches !== null;
+  }
+
+  /** Outstanding cache-storage operations that still depend on these bytes. */
+  get outstanding(): number {
+    return this.work.size;
+  }
+
+  private track<T>(promise: Promise<T>): Promise<T> {
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.work.add(settled);
+    void settled.then(() => this.work.delete(settled));
+    return promise;
+  }
+
+  /** Resolve only after every tracked verification, eviction and write settles. */
+  async whenSettled(): Promise<void> {
+    while (this.work.size > 0) await Promise.all([...this.work]);
   }
 
   private async bucket(create: boolean): Promise<CacheLike | null> {
@@ -208,38 +235,44 @@ export class RuntimeAssetCache {
     if (!Number.isSafeInteger(incomingBytes) || incomingBytes < 0 || incomingBytes > maxBytes) {
       return false;
     }
-    const result = await withAdmissionLock(async () => {
-      const cache = await this.bucket(true);
-      if (!cache) return false;
-      try {
-        const { total, entries } = await this.scan(cache);
-        let used = total;
-        if (used + incomingBytes > maxBytes) {
-          const victims = entries
-            .filter((entry) => entry.identity && entry.identity !== activeRuntimeId)
-            .sort((left, right) => right.bytes - left.bytes);
-          for (const victim of victims) {
-            if (used + incomingBytes <= maxBytes) break;
-            await withVictimLock(victim.identity, async () => {
-              if (await cache.delete(victim.url).catch(() => false)) {
-                used -= victim.bytes;
-                return true;
-              }
-              return false;
-            });
+    const result = await this.track(
+      withAdmissionLock(async () => {
+        const cache = await this.bucket(true);
+        if (!cache) return false;
+        try {
+          const { total, entries } = await this.scan(cache);
+          let used = total;
+          if (used + incomingBytes > maxBytes) {
+            const victims = entries
+              .filter((entry) => entry.identity && entry.identity !== activeRuntimeId)
+              .sort((left, right) => right.bytes - left.bytes);
+            for (const victim of victims) {
+              if (used + incomingBytes <= maxBytes) break;
+              await withVictimLock(victim.identity, async () => {
+                if (await cache.delete(victim.url).catch(() => false)) {
+                  used -= victim.bytes;
+                  return true;
+                }
+                return false;
+              });
+            }
           }
+          this.admittedBytes = used;
+          return used + incomingBytes <= maxBytes;
+        } catch {
+          return false;
         }
-        this.admittedBytes = used;
-        return used + incomingBytes <= maxBytes;
-      } catch {
-        return false;
-      }
-    });
+      }),
+    );
     return result ?? false;
   }
 
   /** Cheap readiness presence check: size metadata, never full hashing. */
   async hasExpectedFiles(runtimeId: string, files: RuntimeFile[]): Promise<boolean> {
+    return this.track(this.expectedFilesPresent(runtimeId, files));
+  }
+
+  private async expectedFilesPresent(runtimeId: string, files: RuntimeFile[]): Promise<boolean> {
     const cache = await this.bucket(false);
     if (!cache) return false;
     try {
@@ -270,68 +303,79 @@ export class RuntimeAssetCache {
     load: (file: RuntimeFile) => Promise<ArrayBuffer | null>,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
   ): Promise<{ admitted: boolean; complete: boolean; verified: Set<string> }> {
-    const result = await withAdmissionLock(async () => {
-      const verified = new Set<string>();
-      const cache = await this.bucket(true);
-      if (!cache) return { admitted: false, complete: false, verified };
-      try {
-        const scanned = await this.scan(cache);
-        let used = scanned.total;
-        const missing: RuntimeFile[] = [];
-        for (const file of files) {
-          if (await this.getVerified(runtimeAssetUrlFor(activeRuntimeId, file.path), file)) {
-            verified.add(file.path);
-          } else {
-            missing.push(file);
+    const result = await this.track(
+      withAdmissionLock(async () => {
+        const verified = new Set<string>();
+        const cache = await this.bucket(true);
+        if (!cache) return { admitted: false, complete: false, verified };
+        try {
+          const scanned = await this.scan(cache);
+          let used = scanned.total;
+          const missing: RuntimeFile[] = [];
+          for (const file of files) {
+            if (await this.getVerified(runtimeAssetUrlFor(activeRuntimeId, file.path), file)) {
+              verified.add(file.path);
+            } else {
+              missing.push(file);
+            }
           }
-        }
-        const incoming = missing.reduce((total, file) => total + file.bytes, 0);
-        if (incoming > maxBytes) return { admitted: false, complete: false, verified };
-        if (used + incoming > maxBytes) {
-          const active = await activeRuntimeIds();
-          const victims = scanned.entries
-            .filter(
-              (entry) =>
-                entry.identity && entry.identity !== activeRuntimeId && !active.has(entry.identity),
-            )
-            .sort((left, right) => right.bytes - left.bytes);
-          for (const victim of victims) {
-            if (used + incoming <= maxBytes) break;
-            await withVictimLock(victim.identity, async () => {
-              if (await cache.delete(victim.url).catch(() => false)) {
-                used -= victim.bytes;
-                return true;
-              }
-              return false;
-            });
+          const incoming = missing.reduce((total, file) => total + file.bytes, 0);
+          if (incoming > maxBytes) return { admitted: false, complete: false, verified };
+          if (used + incoming > maxBytes) {
+            const active = await activeRuntimeIds();
+            const victims = scanned.entries
+              .filter(
+                (entry) =>
+                  entry.identity &&
+                  entry.identity !== activeRuntimeId &&
+                  !active.has(entry.identity),
+              )
+              .sort((left, right) => right.bytes - left.bytes);
+            for (const victim of victims) {
+              if (used + incoming <= maxBytes) break;
+              await withVictimLock(victim.identity, async () => {
+                if (await cache.delete(victim.url).catch(() => false)) {
+                  used -= victim.bytes;
+                  return true;
+                }
+                return false;
+              });
+            }
           }
-        }
-        if (used + incoming > maxBytes) return { admitted: false, complete: false, verified };
-        this.admittedBytes = used;
-        let complete = true;
-        for (const file of missing) {
-          // Integrity/download failures propagate so executable verification
-          // cannot be weakened; only a failed optional cache write degrades.
-          const bytes = await load(file);
-          if (!bytes) {
-            complete = false;
-            continue;
+          if (used + incoming > maxBytes) return { admitted: false, complete: false, verified };
+          this.admittedBytes = used;
+          let complete = true;
+          for (const file of missing) {
+            // Integrity/download failures propagate so executable verification
+            // cannot be weakened; only a failed optional cache write degrades.
+            const bytes = await load(file);
+            if (!bytes) {
+              complete = false;
+              continue;
+            }
+            const url = runtimeAssetUrlFor(activeRuntimeId, file.path);
+            if (await this.putVerified(url, bytes, file)) verified.add(file.path);
+            else complete = false;
           }
-          const url = runtimeAssetUrlFor(activeRuntimeId, file.path);
-          if (await this.putVerified(url, bytes, file)) verified.add(file.path);
-          else complete = false;
+          return { admitted: true, complete, verified };
+        } catch {
+          return { admitted: false, complete: false, verified };
         }
-        return { admitted: true, complete, verified };
-      } catch {
-        return { admitted: false, complete: false, verified };
-      }
-    });
+      }),
+    );
     return result ?? { admitted: false, complete: false, verified: new Set() };
   }
 
   /** Verified cached bytes, repairing a wrong MIME entry or deleting corruption. */
 
   async getVerified(
+    url: string,
+    file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
+  ): Promise<ArrayBuffer | null> {
+    return this.track(this.verifiedBytes(url, file));
+  }
+
+  private async verifiedBytes(
     url: string,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
   ): Promise<ArrayBuffer | null> {
@@ -356,6 +400,14 @@ export class RuntimeAssetCache {
 
   /** Persist only bytes that already passed size and digest verification. */
   async putVerified(
+    url: string,
+    bytes: ArrayBuffer,
+    file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
+  ): Promise<boolean> {
+    return this.track(this.writeVerified(url, bytes, file));
+  }
+
+  private async writeVerified(
     url: string,
     bytes: ArrayBuffer,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
@@ -403,51 +455,53 @@ export class RuntimeAssetCache {
     keep = 2,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
   ): Promise<number> {
-    const result = await withAdmissionLock(async () => {
-      const cache = await this.bucket(false);
-      if (!cache) return 0;
-      try {
-        const scanned = await this.scan(cache);
-        const identities = new Map<
-          string,
-          { urls: Array<{ url: string; bytes: number }>; bytes: number }
-        >();
-        for (const entry of scanned.entries) {
-          if (!entry.identity) continue;
-          const current = identities.get(entry.identity) ?? { urls: [], bytes: 0 };
-          current.urls.push({ url: entry.url, bytes: entry.bytes });
-          current.bytes += entry.bytes;
-          identities.set(entry.identity, current);
-        }
-        const retained = new Set<string>([activeRuntimeId, ...(await activeRuntimeIds())]);
-        let total = identities.get(activeRuntimeId)?.bytes ?? 0;
-        for (const [identity, entry] of identities) {
-          if (retained.has(identity)) continue;
-          if (retained.size >= keep) break;
-          if (total + entry.bytes > maxBytes) continue;
-          retained.add(identity);
-          total += entry.bytes;
-        }
-        let removed = 0;
-        let removedBytes = 0;
-        for (const [identity, entry] of identities) {
-          if (retained.has(identity)) continue;
-          await withVictimLock(identity, async () => {
-            for (const item of entry.urls) {
-              if (await cache.delete(item.url)) {
-                removed += 1;
-                removedBytes += item.bytes;
+    const result = await this.track(
+      withAdmissionLock(async () => {
+        const cache = await this.bucket(false);
+        if (!cache) return 0;
+        try {
+          const scanned = await this.scan(cache);
+          const identities = new Map<
+            string,
+            { urls: Array<{ url: string; bytes: number }>; bytes: number }
+          >();
+          for (const entry of scanned.entries) {
+            if (!entry.identity) continue;
+            const current = identities.get(entry.identity) ?? { urls: [], bytes: 0 };
+            current.urls.push({ url: entry.url, bytes: entry.bytes });
+            current.bytes += entry.bytes;
+            identities.set(entry.identity, current);
+          }
+          const retained = new Set<string>([activeRuntimeId, ...(await activeRuntimeIds())]);
+          let total = identities.get(activeRuntimeId)?.bytes ?? 0;
+          for (const [identity, entry] of identities) {
+            if (retained.has(identity)) continue;
+            if (retained.size >= keep) break;
+            if (total + entry.bytes > maxBytes) continue;
+            retained.add(identity);
+            total += entry.bytes;
+          }
+          let removed = 0;
+          let removedBytes = 0;
+          for (const [identity, entry] of identities) {
+            if (retained.has(identity)) continue;
+            await withVictimLock(identity, async () => {
+              for (const item of entry.urls) {
+                if (await cache.delete(item.url)) {
+                  removed += 1;
+                  removedBytes += item.bytes;
+                }
               }
-            }
-            return true;
-          });
+              return true;
+            });
+          }
+          this.admittedBytes = Math.max(0, (this.admittedBytes ?? 0) - removedBytes);
+          return removed;
+        } catch {
+          return 0;
         }
-        this.admittedBytes = Math.max(0, (this.admittedBytes ?? 0) - removedBytes);
-        return removed;
-      } catch {
-        return 0;
-      }
-    });
+      }),
+    );
     return result ?? 0;
   }
 

@@ -725,12 +725,43 @@ export class BrowserAnalysisRuntime {
     handle?.release();
   }
 
+  /**
+   * Settle both download work and runtime Cache Storage work. The download
+   * manager's idle state does not include pending verification, eviction or
+   * persistent insertion, so the runtime lease must cover both.
+   */
+  private runtimeWorkSettled(): Promise<void> {
+    const downloads = this.downloads.whenIdle();
+    const cache =
+      typeof this.runtimeCache.whenSettled === 'function'
+        ? this.runtimeCache.whenSettled()
+        : Promise.resolve();
+    return Promise.all([
+      downloads.then(
+        () => undefined,
+        () => undefined,
+      ),
+      cache.then(
+        () => undefined,
+        () => undefined,
+      ),
+    ]).then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  /** Runtime Cache Storage work that has not settled yet. */
+  private runtimeCacheOperations(): number {
+    return typeof this.runtimeCache.outstanding === 'number' ? this.runtimeCache.outstanding : 0;
+  }
+
   private releaseActiveRuntimeLease(): void {
     const handle = this.detachActiveRuntimeLease();
     if (!handle) return;
-    // Retired resources may still be in use by transfers or cleanup. The lock
-    // is released when those operations actually settle.
-    void this.downloads.whenIdle().then(
+    // Retired resources may still be in use by transfers, cache verification or
+    // persistent writes. The lock is released when those operations settle.
+    void this.runtimeWorkSettled().then(
       () => this.releaseLeaseHandle(handle),
       () => this.releaseLeaseHandle(handle),
     );
@@ -2285,29 +2316,36 @@ export class BrowserAnalysisRuntime {
           if (this.cleanupBarrier === barrier) this.cleanupBarrier = Promise.resolve();
         }
         const drain = await this.downloads.drain(LIMITS.shutdownTimeoutMs);
-        if (drain.drained) this.releaseLeaseHandle(capturedLease);
-        else
-          void this.downloads.whenIdle().then(
+        const cacheOperations = this.runtimeCacheOperations();
+        if (drain.drained && cacheOperations === 0) {
+          this.releaseLeaseHandle(capturedLease);
+        } else {
+          // Cache Storage verification/writes continue outside the download
+          // manager; retain the exact lease until they genuinely settle.
+          void this.runtimeWorkSettled().then(
             () => this.releaseLeaseHandle(capturedLease),
             () => this.releaseLeaseHandle(capturedLease),
           );
+        }
         outcome = {
-          drained: drain.drained,
+          drained: drain.drained && cacheOperations === 0,
           activeTransfers: drain.activeTransfers,
           reservedBytes: drain.reservedBytes,
           transfers: drain.transfers,
           queued: drain.queued,
           cacheVerifications: drain.cacheVerifications,
+          cacheOperations,
         };
       } catch {
         // Never leak the managed reservation on an unexpected disposal failure,
         // but do not release resources while outstanding work may still use them.
-        void this.downloads.whenIdle().then(
+        void this.runtimeWorkSettled().then(
           () => this.releaseLeaseHandle(capturedLease),
           () => this.releaseLeaseHandle(capturedLease),
         );
         outcome = {
           drained: false,
+          cacheOperations: this.runtimeCacheOperations(),
           ...this.downloads.occupancy,
         };
       }
@@ -2318,7 +2356,7 @@ export class BrowserAnalysisRuntime {
         } else {
           // Non-interruptible work still owns resources: retain admission until
           // it genuinely settles, then release exactly once.
-          void this.downloads.whenIdle().then(
+          void this.runtimeWorkSettled().then(
             () => this.releaseManagedInstance(),
             () => this.releaseManagedInstance(),
           );
