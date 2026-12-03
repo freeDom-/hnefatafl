@@ -221,7 +221,8 @@ export default function Auth({ children }: { children: ReactNode }) {
         }
         // Stay in the pending state until the one startup decision is complete;
         // rendering the login form first exposes a transient wrong entry.
-        const module = await import('./browserAnalysis/sessionInvalidation');
+        const module = await import('./browserAnalysis/sessionInvalidation').catch(() => null);
+        if (!module) return;
         const restored = await module.resolveStartupFailure(
           error,
           () => alive && expected === generation.current && !signingOut.current,
