@@ -112,9 +112,15 @@ Files retain their original names and revisions; superseded runs are not deleted
   [`browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json`](evidence/browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json)
   and
   [`browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json`](evidence/browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json).
-  Actual browser quota exhaustion, the controlled IndexedDB-failure production
-  lifecycle, two-build service-worker upgrade/rollback, live expiry/revocation/
-  suspension, sustained-memory lifecycle and the screenshot matrix remain open.
+  The GG correction serializes genuinely newer denial snapshots, binds recovery
+  presentation to visibility/session generations with monotonic expiry, proves
+  the launcher HTTP listener with a challenge/HMAC, and adds the controlled
+  IndexedDB-failure authorization lifecycle probe (A1, 16/16 checks on
+  `293eca3`):
+  [`browser-analysis-phase6-gg-authorization-lifecycle-293eca3-2026-12-03.json`](evidence/browser-analysis-phase6-gg-authorization-lifecycle-293eca3-2026-12-03.json).
+  Live expiry/revocation/suspension production phases, two-build service-worker
+  upgrade/rollback, actual browser quota and interrupted preparation,
+  sustained-memory lifecycle and the screenshot matrix remain open.
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

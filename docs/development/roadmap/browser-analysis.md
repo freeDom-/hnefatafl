@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | In progress | Implemented; production core and FF corrections validated; residual resilience validation open | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart, the seeded receipt restart regression, the genuine server-receipt and runtime ownership/eviction probes, and the seven-scenario core matrix pass on `37c17f6`; fail-closed authentication invalidation and recovery presentation corrections are covered by focused tests | Actual browser quota exhaustion, controlled IndexedDB-failure production probe, two-build service-worker upgrade/rollback, live expiry/revocation/suspension, sustained-memory lifecycle and UI screenshot acceptance |
+| 6 | Offline readiness and resilience | In progress | Implemented; production core, FF and GG01–GG03 corrections validated; residual resilience validation open | Seven-scenario core matrix, genuine receipt and runtime ownership/eviction pass; the controlled IndexedDB-failure authorization lifecycle probe (A1) passes on `293eca3`; concurrent invalidation, recovery lifecycle and launcher-listener safety corrections are covered by focused tests | Live expiry/revocation/suspension (A2/A3), two-build service-worker upgrade/rollback, actual browser quota/interrupted preparation, sustained-memory lifecycle and UI screenshot acceptance |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -795,18 +795,18 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** Implementation and software validation complete for T01–T11. On
-  clean revision `37c17f6` the seven-scenario core production matrix (Brandubh,
-  Tablut and Copenhagen cold Jarl, cold neural MCTS, origin unreachable, startup
-  denial plus offline restart, seeded receipt restart) passes, the genuine
-  server-receipt lifecycle probe passes 53/53 and the runtime ownership,
-  eviction and concurrent pin-publication probe passes 53/53. The FF corrections
-  add fail-closed authentication invalidation, recovery authorization-pending
-  presentation and stale-result suppression, and validated probe safety. Remaining
-  production probes (actual browser quota exhaustion, controlled IndexedDB-failure
-  lifecycle, two-build service-worker upgrade/rollback, live expiry/revocation/
-  suspension, sustained-memory lifecycle, UI screenshots) and external Phase 7/8
-  gates are still open.
+- **Status:** Implementation and software validation complete for T01–T11. The
+  seven-scenario core production matrix passes (Brandubh/Tablut/Copenhagen cold
+  Jarl, cold neural MCTS, origin unreachable, startup denial plus offline
+  restart, seeded receipt restart), the genuine receipt and runtime
+  ownership/eviction probes pass 53/53, and the controlled IndexedDB-failure
+  authorization lifecycle probe (A1) passes on clean revision `293eca3`. FF adds
+  fail-closed authentication invalidation and recovery presentation binding; GG
+  completes concurrent invalidation semantics, lifecycle-aware recovery
+  presentation and monotonic expiry, and binds the probe handshake to the actual
+  HTTP listener. Remaining: live expiry/revocation/suspension (A2/A3), two-build
+  service-worker upgrade/rollback, actual browser quota/interrupted preparation,
+  sustained-memory lifecycle, UI screenshots and external Phase 7/8 gates.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
@@ -959,6 +959,16 @@ Phase 3 is not complete.
   exhaustion, interrupted-preparation acceptance, two-build upgrades and
   physical devices remain open.
 
+- **GG01–GG05 corrections and remaining production acceptance (2026-12-03):**
+
+  | Item | Correction | Validation | Status |
+  | --- | --- | --- | --- |
+  | GG01 concurrent invalidation | `invalidateAccountAuthorization` and the persisted primitive now serialize genuinely newer denial snapshots behind a running pass instead of coalescing them; an older success clears only its captured snapshot, every newer marker is covered by a committed follow-up pass, and fresh grant issuance waits for unresolved invalidation. Remote invalidations still never recreate evidence. | 6 new deterministic concurrency tests (two authentication callers, integration cleanup, newer scoped denial, failed-then-successful retry, queued-pass await, A→B→A); A1 production probe under real failure. | Implemented and validated. |
+  | GG02 recovery visibility/expiry | Presentation eligibility is bound to session and visibility lifecycle generations; hiding or foreground restoration invalidates pending checks and hides content; expiry is rechecked after asynchronous validation; elapsed monotonic time plus maximum observed wall time preserve the immutable expiry across backward clock changes. | 5 new component tests (hidden pending check, foreground revalidation, superseded check, backward-clock elapsed expiry, replaced session) plus A1 live restore. | Implemented and unit-validated; production A2/A3 phases remain. |
+  | GG03 probe listener safety | Launcher handshake now includes a launcher-only secret and fixture fingerprint; the probe proves the actual HTTP listener with a challenge/HMAC before authentication. Wrong listeners, occupied ports, stale launchers and foreign fixtures are rejected. Adopted profile locks are released without deleting the directory. | Executable safety self-test 26 checks (wrong listener, missing proof material, foreign fixture, adopted-lock release); A1 probe ran through the proven handshake. | Implemented and tested. |
+  | GG04 (prerequisite from FF05) UI/screenshot | Not started. | — | Unperformed; requires the documentation screenshot workflow across themes, locales, breakpoints and scaling. |
+  | GG05 stability observations | The FF Copenhagen probe crashed once in browser/Node during the matrix and passed on the next identical run. The earlier live-telemetry CI failure was sample-attribution scheduling sensitivity. | No application stack evidence or reproducible failure; both reruns passed unchanged. | Recorded, not reproducible; no regression claimed. |
+
 - **FF01–FF06 remaining acceptance corrections (2026-12-03):**
 
   | Item | Correction | Validation | Status |
@@ -983,7 +993,8 @@ Phase 3 is not complete.
   | Seeded outstanding receipt restart (synthetic regression) | 12/12 | core matrix |
   | Genuine server-issued receipt lifecycle | 53/53 | `browser-analysis-phase6-ff-genuine-receipt-37c17f6-2026-12-03.json` |
   | Runtime ownership, eviction and concurrent pin publication | 53/53 | `browser-analysis-phase6-ff-runtime-ownership-37c17f6-2026-12-03.json` |
-  | Controlled IndexedDB-failure authorization lifecycle | Unperformed | Requires an in-browser IndexedDB-failure barrier driving logout, re-login, offline denial and fresh authorization; FF01 unit coverage only. |
+  | Controlled IndexedDB-failure authorization lifecycle (A1) | **Validated 16/16 on `293eca3`** | `browser-analysis-phase6-gg-authorization-lifecycle-293eca3-2026-12-03.json` |
+  | Live expiry/revocation/suspension (A2/A3) | Unperformed | In-page clock shift, worker-boundary search hold and cross-tab revocation are implemented in the component tests; the production probe phases remain. |
   | Actual browser quota exhaustion and interrupted preparation/repair | Unperformed | The two-tab probe demonstrates aggregate application-budget pressure, not storage-quota exhaustion. |
   | Two-build service-worker upgrade and Phase 5 rollback | Unperformed | Requires serving two distinct application builds with their matching workers; existing registration/controller logic is covered by unit tests. |
   | Server-only/disabled retirement, live expiry/revocation/suspension | Unperformed in production | Component/unit coverage exists; production probe remains. |
@@ -1072,13 +1083,13 @@ Phase 3 is not complete.
   and a deleted `pyodide.asm.wasm` (explicit missing-resource failure) passed. An
   earlier attempt failed under unrelated host load; both raw records are in the
   [evidence index](../../evaluation/browser-analysis/README.md).
-- **Still open in Phase 6:** actual browser quota exhaustion and interrupted
-  preparation/repair, a controlled IndexedDB-failure production lifecycle probe,
-  two-build service-worker upgrade/rollback with older tabs, live expiry/revocation
-  and suspension probes, sustained-memory profiling of the new transitions, and the
-  documentation screenshot matrix. The seven-scenario core matrix, genuine receipt
-  and runtime ownership/eviction probes pass on `37c17f6`; aggregate application
-  budget pressure is validated, browser quota exhaustion is not.
+- **Still open in Phase 6:** live expiry/revocation/suspension production phases
+  (A2/A3), actual browser quota exhaustion and interrupted preparation/repair,
+  two-build service-worker upgrade/rollback with older tabs, sustained-memory
+  profiling of the new transitions, and the documentation screenshot matrix. The
+  seven-scenario core matrix, genuine receipt, runtime ownership/eviction and A1
+  authorization-lifecycle probes pass; aggregate application budget pressure is
+  validated, browser quota exhaustion is not.
 - **Open:** actual quota/interrupted-preparation repair, controlled invalidation
   failure in production, two-build upgrade and Phase 5 rollback, live expiry/
   revocation/suspension, sustained-memory lifecycle, and UI screenshots. These

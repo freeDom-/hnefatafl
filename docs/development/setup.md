@@ -95,6 +95,21 @@ BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
   --output /absolute/runtime-ownership-report.json
 ```
 
+The authorization-lifecycle probe drives the production login form, a forced
+IndexedDB invalidation failure, offline denial before fresh authorization and
+restored recovery afterwards:
+
+```sh
+.venv/bin/python scripts/browser_analysis_probe_server.py \
+  --data-dir /absolute/disposable --port 8830 --control-dir /absolute/control-auth \
+  --probe verify_browser_analysis_authorization_lifecycle
+BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
+  node scripts/verify_browser_analysis_authorization_lifecycle.mjs \
+  --base-url http://127.0.0.1:8830 --dist frontend/dist \
+  --data-dir /absolute/disposable --control-dir /absolute/control-auth \
+  --output /absolute/authorization-lifecycle-report.json
+```
+
 Both probes validate the loopback target, the marked disposable fixture and the
 launcher handshake before authentication, require release/barrier files to be
 direct non-symlink children of the probe control directory, and create a uniquely
