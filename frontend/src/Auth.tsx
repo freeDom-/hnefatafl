@@ -40,10 +40,10 @@ const Context = createContext<Authentication>({
 });
 export const useAuth = () => useContext(Context);
 
-// Logout/expiry and a genuine interactive login both commit a fail-closed
-// persisted invalidation before old grants could be restored. The lazy module
-// boundary keeps the persistence implementation out of the initial bundle.
-const offlineAuthorization = (account: string) =>
+// Logout/expiry commits a fail-closed persisted invalidation without loading the
+// persistence implementation into the initial bundle. A previously failed
+// invalidation is retried by the deferred analysis path before a fresh grant.
+const invalidateOfflineAccount = (account: string) =>
   import('./browserAnalysis/sessionInvalidation').then(
     (m) => m.invalidateAccountAuthorization(account),
     () => {},
@@ -98,7 +98,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     if (previousAccount && previousAccount !== session.account.id) {
       // A different account must not inherit the previous account's persisted
       // offline grants even when no browser-analysis runtime exists yet.
-      offlineAuthorization(previousAccount);
+      invalidateOfflineAccount(previousAccount);
     }
     let changed =
       acceptedAccount.current !== null && acceptedAccount.current.id !== session.account.id;
@@ -137,7 +137,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     if (previousAccount) {
       // Logout/denial invalidates persistent offline authorization even when no
       // runtime was created in this tab, and coordinates with other tabs.
-      offlineAuthorization(previousAccount);
+      invalidateOfflineAccount(previousAccount);
     }
     generation.current++;
     acceptedAccount.current = null;
@@ -227,7 +227,6 @@ export default function Auth({ children }: { children: ReactNode }) {
       });
       if (expected !== generation.current) return;
       accept(session, revision);
-      void offlineAuthorization(session.account.id);
       form.reset();
       if (location.pathname === '/login') {
         history.replaceState(

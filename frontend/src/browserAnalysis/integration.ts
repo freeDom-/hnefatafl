@@ -35,6 +35,7 @@ import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirem
 import {
   awaitOfflineInvalidation,
   clearOfflineDenial,
+  reconcileAccountAuthorization,
   denyOfflineRecovery,
   invalidateAccountAuthorization,
   invalidateOfflineSession,
@@ -1666,10 +1667,11 @@ async function issueOfflineGrant(
 ): Promise<{ expiresAt: number } | null> {
   if (!input.accountId) return null;
   if (!(await persistence.available())) return null;
-  // An authentication invalidation may still be committing the epoch advance and
-  // deleting obsolete grants. Issue a fresh grant only after it settles, so a
-  // newly prepared authorization cannot be reported and then immediately removed
-  // by the unresolved prior invalidation.
+  // A previous authentication invalidation may have failed (for example while
+  // IndexedDB was unavailable) or may still be committing. Retry it and wait for
+  // every pass to settle before issuing a fresh grant, so obsolete grants cannot
+  // be restored and a new authorization cannot be removed by the prior work.
+  await reconcileAccountAuthorization(input.accountId);
   await awaitOfflineInvalidation(input.accountId);
   if (input.signal.aborted) return null;
   const epoch = await persistence.accountEpoch(input.accountId);

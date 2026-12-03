@@ -317,6 +317,20 @@ export async function invalidateOfflineSession(
 }
 
 /**
+ * Retry a previously failed authentication invalidation before a fresh grant is
+ * prepared. Only retained global evidence triggers the retry; a successful
+ * logout leaves none. The retry advances the epoch and deletes any surviving
+ * grants before clearing exactly the captured markers, so obsolete grants cannot
+ * become eligible again while a fresh applicable authorization remains possible.
+ */
+export async function reconcileAccountAuthorization(account: string): Promise<number> {
+  if (!account) return 0;
+  const retained = accountDenialEntries(account).some((entry) => !entry.malformed && entry.global);
+  if (!retained) return 0;
+  return invalidateAccountAuthorization(account);
+}
+
+/**
  * Wait until every queued invalidation pass for this account has settled.
  *
  * Fresh offline-grant issuance must not race an unresolved invalidation: a grant

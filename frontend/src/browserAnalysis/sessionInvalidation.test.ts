@@ -13,6 +13,7 @@ import {
   handleAuthenticationFailure,
   awaitOfflineInvalidation,
   invalidateAccountAuthorization,
+  reconcileAccountAuthorization,
   invalidateOfflineSession,
   offlineRecoveryDenied,
   offlineDenialVersion,
@@ -61,9 +62,15 @@ describe('authentication lifecycle fail-closed invalidation', () => {
     expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(true);
     invalidateAccount.mockClear();
     invalidateAccount.mockResolvedValueOnce(9);
-    await expect(invalidateAccountAuthorization('auth-lifecycle-repair')).resolves.toBe(9);
+    await expect(reconcileAccountAuthorization('auth-lifecycle-repair')).resolves.toBe(9);
     expect(invalidateAccount).toHaveBeenCalledWith('auth-lifecycle-repair');
     expect(offlineRecoveryDenied('auth-lifecycle-repair')).toBe(false);
+  });
+
+  it('does not invalidate again when no retained global evidence remains', async () => {
+    invalidateAccount.mockClear();
+    await expect(reconcileAccountAuthorization('auth-lifecycle-clean')).resolves.toBe(0);
+    expect(invalidateAccount).not.toHaveBeenCalled();
   });
 
   it('keeps a concurrent newer denial when an older authentication snapshot clears', async () => {

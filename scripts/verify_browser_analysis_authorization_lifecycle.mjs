@@ -344,17 +344,15 @@ try {
   const afterLogin = await readState(page, accountId);
   report.phases.afterLogin = afterLogin;
   check(
-    'interactive login cleared the retained denial marker only after committing',
-    afterLogin.markers.length === 0,
-    afterLogin.markers,
+    're-authentication preserves fail-closed evidence until fresh preparation reconciles it',
+    afterLogin.markers.length >= 1 && afterLogin.epoch === oldEpoch,
+    afterLogin,
   );
   check(
-    'interactive login advanced the epoch and removed the obsolete grant',
-    afterLogin.epoch > oldEpoch &&
-      afterLogin.grants.every((grant) => !oldGrantKeys.includes(grant.key)),
+    'the obsolete grant is still present but denied after re-authentication',
+    afterLogin.grants.some((grant) => oldGrantKeys.includes(grant.key)),
     { oldEpoch, afterLogin },
   );
-  await addScopedDenial(page, accountId, 'unrelated-obsolete-scope');
 
   log('A1: offline restart before fresh authorization must not restore recovery');
   await context.close();
@@ -385,15 +383,26 @@ try {
   const fresh = await readState(page, accountId);
   report.phases.fresh = fresh;
   check(
+    'fresh preparation reconciles the retained invalidation before issuing a grant',
+    fresh.markers.length === 0 &&
+      fresh.epoch > oldEpoch &&
+      fresh.grants.every((grant) => !oldGrantKeys.includes(grant.key)),
+    { fresh, oldEpoch },
+  );
+  check(
     'fresh applicable authorization persisted an epoch-bound grant with no obsolete-epoch record',
     fresh.grants.length >= 1 &&
       fresh.grants.every((grant) => grant.epoch === fresh.epoch) &&
       fresh.grants.every((grant) => grant.epoch !== oldEpoch) &&
-      fresh.epoch >= afterLogin.epoch,
-    { fresh, oldEpoch, afterLoginEpoch: afterLogin.epoch },
+      fresh.epoch > oldEpoch,
+    { fresh, oldEpoch },
   );
+  await addScopedDenial(page, accountId, 'unrelated-obsolete-scope');
+  await page.reload({ waitUntil: 'load' });
+  await authenticated(page);
+  await openAnalytics(page);
   check(
-    'the unrelated scoped denial remains enforced after fresh authorization',
+    'a later applicable authorization leaves an unrelated scoped denial enforced',
     await scopedDenied(page, accountId, 'unrelated-obsolete-scope'),
   );
   await context.close();
