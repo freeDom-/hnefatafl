@@ -124,7 +124,14 @@ Files retain their original names and revisions; superseded runs are not deleted
   recorded separately from the application build):
   [`browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json`](evidence/browser-analysis-phase6-hh-authorization-lifecycle-6052051-2026-12-03.json).
   II removes the unsafe database-deletion fallback, makes pending invalidation
-  waits cancellable and writes fail-closed authentication evidence eagerly. The
+  waits bounded/cancellable and writes fail-closed authentication evidence
+  eagerly. JJ adds legitimate scoped reauthorization, account-replacement and
+  startup-rejection eager evidence, listener/deadline cleanup, and completes the
+  production authorization lifecycle: A1/A1a/A1c, A1b neural failed-invalidation
+  restart with exact grant/catalogue and offline neural MCTS, A2 expiry during
+  search with an unpublished delayed result and known revocation, and A3
+  hidden/foreground and backward-clock elapsed expiry (57/57 on `56d7064`):
+  [`browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json`](evidence/browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json). The
   lifecycle probe now also validates deferred reconciliation after failed logout
   **and** login invalidation (A1a) and a completely restarted unrelated denied
   replay (A1c): 36/36 checks on `bb9a265` with separate application/probe

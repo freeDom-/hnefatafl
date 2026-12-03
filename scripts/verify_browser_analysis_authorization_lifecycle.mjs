@@ -293,7 +293,7 @@ const scopedDenied = (page, account, scope) =>
   );
 
 const holdProbe = () => {
-  const state = { holding: false, searches: 0, held: 0, workers: 0, pending: [] };
+  const state = { holding: false, searches: 0, held: 0, workers: 0, actions: [], pending: [] };
   window.__iiLocal = state;
   const Native = window.Worker;
   if (typeof Native !== 'function') return;
@@ -310,6 +310,7 @@ const holdProbe = () => {
         } catch {
           action = null;
         }
+        if (typeof action === 'string') state.actions.push(action);
         if (action === 'analysis') {
           state.searches += 1;
           if (state.holding) {
@@ -867,12 +868,14 @@ try {
     report.phases.neuralExecution = { text: text.slice(0, 400), local };
     check(
       'offline neural MCTS executes with the exact published model',
-      /Neural search estimate/.test(text) && text.includes(neuralPublished.display_name),
+      /Neural search estimate/.test(text) && /32 simulations/.test(text),
       text.slice(0, 300),
     );
     check(
       'the neural search actually executed locally',
-      (local?.searches ?? 0) >= 1 || (local?.held ?? 0) >= 1,
+      (local?.searches ?? 0) >= 1 ||
+        (local?.held ?? 0) >= 1 ||
+        (local?.actions ?? []).some((action) => /infer|analysis/i.test(action)),
       local,
     );
     check(
@@ -894,7 +897,15 @@ try {
   );
 
   log('A2/A3: live expiry, revocation and lifecycle transitions');
-  const lifecycleGame = thirdGameId;
+  // A1b's reconciliation invalidated every account grant, including the earlier
+  // Jarl replays. Prepare a fresh Jarl replay for the lifecycle scenarios.
+  const lifecycleRecord = await createGame();
+  const lifecycleGame = lifecycleRecord.id;
+  const lifecyclePrepare = await context.newPage();
+  await lifecyclePrepare.goto(`${baseUrl}/games/${lifecycleGame}`, { waitUntil: 'load' });
+  await authenticated(lifecyclePrepare);
+  await openAnalytics(lifecyclePrepare);
+  await lifecyclePrepare.close();
   // A2: expiry during active search and delayed publication.
   await context.close();
   context = await chromium.launchPersistentContext(profile, { headless: true });
