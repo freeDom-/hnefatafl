@@ -64,14 +64,37 @@ releases it:
 ```sh
 .venv/bin/python scripts/prepare_browser_analysis_fixture.py \
   --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets
+# The launcher creates and validates its control directory and rejects any
+# pre-existing directory that is not owned by this probe.
 .venv/bin/python scripts/browser_analysis_receipt_probe_server.py \
-  --data-dir /absolute/disposable --port 8823 \
+  --data-dir /absolute/disposable --port 8823 --control-dir /absolute/control \
   --release-file /absolute/control/release --log /absolute/control/barrier.jsonl
-node scripts/verify_browser_analysis_receipt.mjs \
+BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
+  node scripts/verify_browser_analysis_receipt.mjs \
   --base-url http://127.0.0.1:8823 --dist frontend/dist \
-  --password <fixture password> --control-dir /absolute/control \
+  --control-dir /absolute/control \
   --data-dir /absolute/disposable --output /absolute/receipt-report.json
 ```
+
+The runtime ownership and eviction probe stages three verified runtime
+identities itself (one unmodified and two fixture-annotated compatible builds)
+and serves the same disposable fixture with the validated launcher; it needs no
+execution barrier:
+
+```sh
+.venv/bin/python scripts/browser_analysis_probe_server.py \
+  --data-dir /absolute/disposable --port 8824
+BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
+  node scripts/verify_browser_analysis_runtime_ownership.mjs \
+  --base-url http://127.0.0.1:8824 --dist frontend/dist \
+  --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets \
+  --output /absolute/runtime-ownership-report.json
+```
+
+Both probes create uniquely named profile/control directories unless an explicit
+pool path is given, and they refuse to delete any directory that does not carry
+their own ownership marker. Passwords come from `BROWSER_ANALYSIS_PASSWORD`, not
+from recorded command lines.
 
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The

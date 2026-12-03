@@ -90,6 +90,18 @@ Files retain their original names and revisions; superseded runs are not deleted
   authoritative completion, then executes equivalent local analysis, and shows
   the inverse local/server exclusion (49/49 checks):
   [`browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json`](evidence/browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json).
+  Runtime leases now also settle pending Cache Storage verification, eviction and
+  writes; the re-measured receipt probe passes 53/53 checks on `267863a`:
+  [`browser-analysis-phase6-ee03-genuine-receipt-267863a-2026-12-03.json`](evidence/browser-analysis-phase6-ee03-genuine-receipt-267863a-2026-12-03.json).
+  The EE02/EE05 two-tab runtime ownership probe passes 53/53 checks on the same
+  build. It protects active victim runtimes under real aggregate Cache Storage
+  pressure, releases the exact lease only after a gated persistent write settles,
+  evicts A and stores a complete verified B with readiness and local execution,
+  retains a second protected runtime, and demonstrates concurrent trusted
+  service-worker pin publication with conflict rejection and digest-correct
+  executable delivery:
+  [`browser-analysis-phase6-ee02-runtime-ownership-267863a-2026-12-03.json`](evidence/browser-analysis-phase6-ee02-runtime-ownership-267863a-2026-12-03.json).
+  Earlier measured-build files are preserved unchanged.
 
 The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-v01-v07-2026-11-30.json`](evidence/browser-analysis-phase6-v01-v07-2026-11-30.json);

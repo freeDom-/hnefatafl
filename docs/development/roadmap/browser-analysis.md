@@ -67,7 +67,7 @@ Phase 3 is not complete.
 | 3C-B | Competitive measurements, performance and stability | Not started | **Partial: software + structural measurements; external gates blocked** | [Phase 3C-B report](../../evaluation/browser-analysis/browser-analysis-phase3c-b.md) | Competitive models, physical devices, verified GPU, full tournaments, memory acceptance |
 | 4 | Production security and runtime integration | Not started | **Implemented; structurally and browser validated; feature disabled by default** | [Phase 4 report](../../evaluation/browser-analysis/browser-analysis-phase4.md), [browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser.json), [neural browser evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase4-browser-neural.json) | Competitive/physical/sustained-memory gates remain external |
 | 5 | Transparent browser-first integration | Not started | **Merged in PR #129; K/L/M/N/O corrections and S01 resolved; external gates open** | [Phase 5 report](../../evaluation/browser-analysis/browser-analysis-phase5.md), [browser integration evidence](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-browser-integration.json), [memory 30 m](../../evaluation/browser-analysis/evidence/browser-analysis-phase5-memory-30m.json.gz) | Sustained-memory step, competitive weights/strength, physical devices, verified GPU, distribution licensing |
-| 6 | Offline readiness and resilience | In progress | Implemented; production core validated; residual resilience validation open | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart, the seeded receipt restart regression and the genuine server-receipt lifecycle probe pass; focused resource/denial tests pass | Multi-tab/quota/eviction, controlled invalidation failure, two-build upgrade/rollback, live-expiry and sustained-memory production probes |
+| 6 | Offline readiness and resilience | In progress | Implemented; production core validated; residual resilience validation open | Persistent runtime/authorization foundation, cold-offline Jarl all rulesets, neural MCTS, complete restart, origin-unreachable recovery, denial/restart, the seeded receipt restart regression, the genuine server-receipt lifecycle probe and the two-tab runtime ownership/eviction and concurrent pin-publication probe pass; focused resource/denial tests pass | General quota-pressure, controlled invalidation failure, two-build upgrade/rollback, live-expiry and sustained-memory production probes |
 | 7 | Production acceptance | Not started | Not started | — | All external gates, controlled rollout, browser-only default decision |
 | 8 | Server analysis decommissioning | Not started | Not started | — | Remove legacy analysis endpoints after Phase 7 acceptance |
 
@@ -799,11 +799,13 @@ Phase 3 is not complete.
   production-browser cold-offline and complete-browser-restart evidence passing
   for Jarl on Brandubh, Tablut and Copenhagen and for neural MCTS with the exact
   authorized structural smoke model at a different historical cursor. The genuine
-  server-receipt lifecycle probe passes end to end on build `18ca1d9` (49/49
-  checks, separate from the seeded receipt restart regression). Remaining
-  production probes (storage pressure, concurrent tabs, service-worker
-  update/rollback, live expired/revoked denial, sustained memory) and external
-  Phase 7/8 gates are still open.
+  server-receipt lifecycle probe passes end to end (49/49 checks on `18ca1d9`,
+  re-measured 53/53 on `267863a`, separate from the seeded receipt restart
+  regression). The two-tab runtime ownership, eviction and concurrent
+  pin-publication probe passes 53/53 checks on `267863a`. Remaining production
+  probes (general quota pressure, controlled invalidation failure, two-build
+  service-worker update/rollback, live expired/revoked denial, sustained memory)
+  and external Phase 7/8 gates are still open.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of
@@ -890,10 +892,10 @@ Phase 3 is not complete.
   | Item | Current state | Evidence / limitation |
   | --- | --- | --- |
   | EE01 denial lifecycle | Remote invalidation consumption no longer writes denial evidence; scoped/global evidence uses collision-safe IDs; recovery and warm continuation reject denied grants. | Scoped/remote denial tests; controlled invalidation-failure production probe open. |
-  | EE02 runtime lease settlement | Lease release follows actual download settlement; captured lease identity prevents obsolete cleanup releasing a newer runtime. | Runtime disposal lease test; real two-tab production probe open. |
+  | EE02 runtime lease settlement | Runtime leases now cover pending Cache Storage verification, eviction and persistent writes in addition to download settlement, and the captured lease identity still prevents obsolete cleanup releasing a newer runtime. | Deterministic runtime/runtime-cache regressions; the two-tab production probe passes 53/53 checks on `267863a`. |
   | EE03 genuine receipt | Implemented and production-validated. The seeded receipt restart regression stays as a separate scenario. The new probe issues a genuine server receipt from a real eligible local failure, persists actual client ownership, observes one real admission, blocks equivalent local work in another tab and after a complete browser restart with the origin unreachable, settles only on authoritative completion, then succeeds locally, and refuses a competing fallback while local work is active. | [`browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json`](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ee03-genuine-receipt-18ca1d9-2026-12-02.json): 49/49 checks on build `18ca1d9`; `fallback_request` 0→1 and receipt sequence 0→1 on admission; zero local searches while outstanding; inverse race added no fallback admission. |
   | EE04 visible recovery | Visible content revalidates on restore/focus/visibility and before admission/result publication. | Component logic; dedicated suspension/bfcache production probe open. |
-  | EE05 resilience matrix | Core 160 checks pass; multi-tab, quota, controlled invalidation failure, two-build upgrade/rollback and sustained memory remain open. | Do not claim unperformed scenarios. |
+  | EE05 resilience matrix | Core 160 checks pass; multi-tab runtime ownership/eviction and concurrent pin publication are now production-validated. General quota pressure, controlled invalidation failure, two-build upgrade/rollback and sustained memory remain open. | Two-tab runtime probe (53/53 on `267863a`); do not claim unperformed scenarios. |
   | EE06 docs/UI | Active statuses corrected; UI screenshot matrix not regenerated in this round. | Remaining UI evidence open. |
 
 - **EE03 genuine server-receipt lifecycle (2026-12-02):**
@@ -923,6 +925,38 @@ Phase 3 is not complete.
   Limitations: the local failure is produced by a deterministic test-only
   WebAssembly-capability barrier in the preparing page, and the admitted
   computation is held by the test launcher rather than by real search duration.
+  Re-measured on `267863a` (53/53): the stricter run also requires a genuine
+  prepared receipt in the inverse race and asserts unchanged fallback-specific
+  admissions.
+
+- **EE02/EE05 runtime ownership, eviction and pin publication (2026-12-03):**
+  `scripts/verify_browser_analysis_runtime_ownership.mjs` drives a disposable
+  fixture served by `scripts/browser_analysis_probe_server.py`. Three genuinely
+  distinct, fully verified runtime identities are staged through the existing
+  runtime tooling (one unmodified and two fixture-annotated compatible builds);
+  identity A is cached completely (48,106,704 bytes) and leases are held by
+  their tabs. Caching the protected base group of C raises protected usage to
+  62,256,198 bytes, so B's 14,149,494-byte base group cannot be admitted while A
+  and C are active: B executes online, persists nothing and writes no runtime
+  readiness record, while A and C keep every entry and A stays executable.
+  After A is retired through `disposeLocalAnalysis`, a real Cache Storage write
+  is held at the `Cache.put` boundary: caller-facing disposal returns in 4 ms,
+  the exact A lease stays held, a competing B preparation waits on the shared
+  admission boundary, and the lease is released 155 ms after the write settles.
+  A retry then evicts A (observed 18 ms after the retry starts), stores B's
+  complete 27-file base set (14,149,494 bytes) with readiness, retains protected
+  C, and executes B locally without a server analysis POST. A separate
+  concurrent pin-publication scenario deletes the pin inventory, publishes
+  compatible A and B inventories from two clients through the real service-worker
+  protocol, verifies both acknowledgements and all 38 entries per runtime,
+  rejects conflicting digest and byte-size claims without changing admitted
+  pins, serves the executable only against the pinned SHA-256, and keeps the
+  active runtime executable. Evidence:
+  [`browser-analysis-phase6-ee02-runtime-ownership-267863a-2026-12-03.json`](../../evaluation/browser-analysis/evidence/browser-analysis-phase6-ee02-runtime-ownership-267863a-2026-12-03.json).
+  Limitations: the fixture uses localhost loopback, headless Chromium and a
+  test-only source annotation for the distinct identities; general storage-quota
+  exhaustion, interrupted-preparation acceptance, two-build upgrades and
+  physical devices remain open.
 
 - **DD01–DD05 final phase-6 corrections (2026-12-01):**
 
