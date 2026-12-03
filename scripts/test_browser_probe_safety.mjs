@@ -5,6 +5,8 @@
  * test suite also spawns it so CI exercises the real Node-only helper.
  */
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -32,13 +34,51 @@ async function fixture(root) {
   return data;
 }
 
+const secret = 'a'.repeat(64);
+let markerText = '';
+
+async function fixtureFingerprint(dataDir) {
+  markerText = await readFile(join(dataDir, '.hnefatafl-fixture.json'), 'utf8');
+  return createHash('sha256')
+    .update(String(dataDir))
+    .update(Buffer.from([0]))
+    .update(markerText)
+    .digest('hex');
+}
+
+function listener({ prove = true } = {}) {
+  const server = createServer((request, response) => {
+    const challenge = request.headers['x-hnefatafl-probe-challenge'];
+    if (prove && typeof challenge === 'string') {
+      response.setHeader(
+        'x-hnefatafl-probe-proof',
+        createHmac('sha256', secret).update(challenge).digest('hex'),
+      );
+      response.setHeader('x-hnefatafl-probe-fixture', fingerprint);
+    }
+    response.end('probe listener');
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+}
+
+let fingerprint = '';
+const servers = [];
+
 async function controlDirectory(root, dataDir, overrides = {}, probe = PROBE) {
-  const control = join(root, `control-${Object.keys(overrides).join('-') || 'plain'}-${Math.random()}`);
+  const control = join(
+    root,
+    `control-${Object.keys(overrides).join('-') || 'plain'}-${Math.random()}`,
+  );
   await mkdir(control);
   await writeFile(
     join(control, '.hnefatafl-browser-probe.json'),
     JSON.stringify({ schema: 1, kind: 'hnefatafl-browser-probe', probe, role: 'control' }),
   );
+  const server = await listener({ prove: overrides.prove !== false });
+  servers.push(server);
+  const port = overrides.port ?? server.address().port;
   await writeFile(
     join(control, 'launcher.json'),
     JSON.stringify({
@@ -46,10 +86,12 @@ async function controlDirectory(root, dataDir, overrides = {}, probe = PROBE) {
       kind: 'hnefatafl-probe-launcher',
       probe,
       host: '127.0.0.1',
-      port: 8823,
+      port,
       dataDir,
       pid: process.pid,
       nonce: 'a'.repeat(32),
+      secret,
+      fixtureFingerprint: fingerprint,
       startedAt: Date.now(),
       holdAdvisor: true,
       ...overrides,
@@ -68,7 +110,10 @@ async function rejects(promise, needle) {
 try {
   const root = await scratch();
   const data = await fixture(root);
+  fingerprint = await fixtureFingerprint(data);
   const control = await controlDirectory(root, data);
+  const port = JSON.parse(await readFile(join(control, 'launcher.json'), 'utf8')).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
 
   // Target restriction and fixture/launcher handshake.
   await rejects(
@@ -82,7 +127,7 @@ try {
   );
   await rejects(
     safety.assertProbeTarget({
-      baseUrl: 'http://user:secret@127.0.0.1:8823',
+      baseUrl: `http://user:secret@127.0.0.1:${port}`,
       dataDir: data,
       controlDir: control,
       probe: PROBE,
@@ -91,7 +136,7 @@ try {
   );
   await rejects(
     safety.assertProbeTarget({
-      baseUrl: 'ftp://127.0.0.1:8823',
+      baseUrl: 'ftp://127.0.0.1:1',
       dataDir: data,
       controlDir: control,
       probe: PROBE,
@@ -102,7 +147,7 @@ try {
   await mkdir(deployed);
   await rejects(
     safety.assertProbeTarget({
-      baseUrl: 'http://127.0.0.1:8823',
+      baseUrl,
       dataDir: deployed,
       controlDir: control,
       probe: PROBE,
@@ -111,7 +156,7 @@ try {
   );
   await rejects(
     safety.assertProbeTarget({
-      baseUrl: 'http://127.0.0.1:8823',
+      baseUrl,
       dataDir: data,
       controlDir: await controlDirectory(root, data, {}, 'another-probe'),
       probe: PROBE,
@@ -119,32 +164,38 @@ try {
     'not owned by probe',
   );
   for (const [overrides, needle] of [
-    [{ port: 9999 }, 'no valid launcher handshake'],
+    [{ port: 9999 }, 'no verified launcher listener'],
     [{ dataDir: join(root, 'elsewhere') }, 'no valid launcher handshake'],
     [{ pid: 0 }, 'no valid launcher handshake'],
     [{ startedAt: 0 }, 'no valid launcher handshake'],
     [{ nonce: 'short' }, 'no valid launcher handshake'],
     [{ pid: 999_999_999 }, 'no longer running'],
+    [{ prove: false }, 'not the disposable launcher'],
+    [{ secret: '' }, 'no listener proof material'],
+    [{ fixtureFingerprint: 'b'.repeat(64) }, 'another fixture'],
   ]) {
+    const caseControl = await controlDirectory(root, data, overrides);
+    const casePort = JSON.parse(await readFile(join(caseControl, 'launcher.json'), 'utf8')).port;
     await rejects(
       safety.assertProbeTarget({
-        baseUrl: 'http://127.0.0.1:8823',
+        baseUrl: `http://127.0.0.1:${casePort}`,
         dataDir: data,
-        controlDir: await controlDirectory(root, data, overrides),
+        controlDir: caseControl,
         probe: PROBE,
       }),
       needle,
     );
   }
   const target = await safety.assertProbeTarget({
-    baseUrl: 'http://127.0.0.1:8823',
+    baseUrl,
     dataDir: data,
     controlDir: control,
     probe: PROBE,
   });
-  assert.equal(target.port, 8823);
+  assert.equal(target.port, port);
   assert.equal(target.fixtureDir, data);
   assert.equal(target.launcher.holdAdvisor, true);
+  assert.equal(target.launcher.fixtureFingerprint, fingerprint);
 
   // Ownership-bound profile directories.
   const handle = await safety.prepareProbeDirectory({
@@ -203,6 +254,25 @@ try {
     }),
     'already in use or stale',
   );
+
+  const adopted = join(root, 'adopted');
+  await mkdir(adopted);
+  await writeFile(
+    join(adopted, '.hnefatafl-browser-probe.json'),
+    JSON.stringify({ schema: 1, kind: 'hnefatafl-browser-probe', probe: PROBE, role: 'profile' }),
+  );
+  await writeFile(join(adopted, 'keep.txt'), 'preserve');
+  const adoptedHandle = await safety.prepareProbeDirectory({
+    requested: adopted,
+    probe: PROBE,
+    role: 'profile',
+    label: 'profile',
+  });
+  assert.equal(adoptedHandle.owned, false);
+  assert.equal(adoptedHandle.locked, true);
+  assert.equal(await safety.removeProbeDirectory(adoptedHandle, PROBE), false);
+  assert.equal(await readFile(join(adopted, 'keep.txt'), 'utf8'), 'preserve');
+  await assert.rejects(lstat(join(adopted, '.probe-lock')));
 
   const changed = await safety.prepareProbeDirectory({
     probe: PROBE,
@@ -269,7 +339,8 @@ try {
     safety.assertDistinctDirectories('/tmp/a', 'profile', '/tmp/b', 'control'),
   );
 
-  console.log(JSON.stringify({ checks: 20, ok: true }));
+  console.log(JSON.stringify({ checks: 26, ok: true }));
 } finally {
+  for (const server of servers) server.close();
   for (const root of roots) await rm(root, { recursive: true, force: true });
 }

@@ -16,6 +16,7 @@
  * - Passwords come from BROWSER_ANALYSIS_PASSWORD so they never appear in
  *   recorded command lines.
  */
+import { createHash, createHmac } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -137,7 +138,7 @@ export async function prepareProbeDirectory({ requested, probe, role, label = ro
       )}\n`,
       'utf8',
     );
-    return { path, owned: true };
+    return { path, owned: true, locked: true };
   };
 
   if (!requested) {
@@ -174,31 +175,94 @@ export async function prepareProbeDirectory({ requested, probe, role, label = ro
       `${JSON.stringify({ schema: 1, kind: PROBE_KIND, probe, pid: process.pid, nonce: nonce(), at: Date.now() })}\n`,
     );
     await handle.close();
-    return { path, owned: false };
+    // Adopted directories are not deleted, but this probe's lock must still be
+    // released at teardown.
+    return { path, owned: false, locked: true };
   }
   // Control directories are created by the launcher and remain owned by it.
   return { path, owned: false };
 }
 
-/** Remove a profile directory only when this probe still owns it. */
+/**
+ * Release this probe's lock and remove the directory only when the probe also
+ * owns it. An adopted profile directory keeps its content but never keeps a
+ * stale lock after teardown.
+ */
 export async function removeProbeDirectory(handle, probe) {
-  if (!handle?.path || !handle.owned) return false;
+  if (!handle?.path) return false;
   const kind = await pathKind(handle.path);
   if (kind !== 'directory') {
+    if (!handle.owned) return false;
     throw new Error(`Refusing to delete ${handle.path}: no longer a plain directory`);
   }
+  const lockPath = join(handle.path, '.probe-lock');
+  if (handle.locked && (await pathKind(lockPath)) !== 'missing') {
+    const lock = await readJson(lockPath);
+    if (lock && lock.pid !== process.pid) {
+      throw new Error(`Refusing to release ${handle.path}: another probe process owns the lock`);
+    }
+    await rm(lockPath, { force: true });
+  }
+  if (!handle.owned) return false;
   const marker = await readJson(join(handle.path, PROBE_MARKER));
   if (!ownedBy(marker, probe)) {
     throw new Error(`Refusing to delete ${handle.path}: ownership marker no longer matches`);
   }
-  const lock = await readJson(join(handle.path, '.probe-lock'));
-  if (lock && lock.pid !== process.pid) {
-    throw new Error(`Refusing to delete ${handle.path}: another probe process owns the lock`);
-  }
-  await rm(join(handle.path, '.probe-lock'), { force: true });
   await rm(join(handle.path, PROBE_MARKER), { force: true });
   await rm(handle.path, { recursive: true, force: true });
   return true;
+}
+
+function fixtureFingerprint(fixtureDir, markerText) {
+  return createHash('sha256')
+    .update(String(fixtureDir))
+    .update(Buffer.from([0]))
+    .update(markerText)
+    .digest('hex');
+}
+
+/**
+ * Prove that the HTTP listener on the target port is the disposable launcher
+ * that wrote this handshake: a fresh challenge must return an HMAC computed
+ * with the launcher-only secret, bound to the same fixture fingerprint.
+ */
+async function assertListenerIdentity(url, launcher, fixtureDir, markerText) {
+  if (
+    typeof launcher.secret !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(launcher.secret) ||
+    typeof launcher.fixtureFingerprint !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(launcher.fixtureFingerprint)
+  ) {
+    throw new Error('Refusing target: the launcher handshake has no listener proof material');
+  }
+  const expectedFixture = fixtureFingerprint(fixtureDir, markerText);
+  if (launcher.fixtureFingerprint !== expectedFixture) {
+    throw new Error('Refusing target: the launcher handshake belongs to another fixture');
+  }
+  const challenge = nonce();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  let response;
+  try {
+    response = await fetch(new URL('/', url).href, {
+      headers: { accept: 'text/html', 'x-hnefatafl-probe-challenge': challenge },
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+  } catch {
+    throw new Error('Refusing target: no verified launcher listener answered on this port');
+  } finally {
+    clearTimeout(timer);
+  }
+  const proof = response.headers.get('x-hnefatafl-probe-proof');
+  const fixture = response.headers.get('x-hnefatafl-probe-fixture');
+  const expectedProof = createHmac('sha256', launcher.secret).update(challenge).digest('hex');
+  if (proof !== expectedProof || fixture !== expectedFixture) {
+    throw new Error(
+      'Refusing target: the HTTP listener is not the disposable launcher that owns this handshake',
+    );
+  }
+  return { fixtureFingerprint: expectedFixture };
 }
 
 /**
@@ -307,6 +371,8 @@ export async function assertProbeTarget({ baseUrl, dataDir, controlDir, probe })
       `Refusing target: the launcher process recorded in ${control} is no longer running`,
     );
   }
+  const markerText = await readFile(join(fixtureDir, FIXTURE_MARKER), 'utf8');
+  const listener = await assertListenerIdentity(url, launcher, fixtureDir, markerText);
   return {
     baseUrl: url.origin,
     port,
@@ -317,6 +383,7 @@ export async function assertProbeTarget({ baseUrl, dataDir, controlDir, probe })
       nonce: launcher.nonce,
       startedAt: launcher.startedAt,
       holdAdvisor: launcher.holdAdvisor === true,
+      fixtureFingerprint: listener.fixtureFingerprint,
     },
   };
 }

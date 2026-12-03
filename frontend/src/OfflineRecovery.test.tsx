@@ -331,3 +331,106 @@ describe('offline recovery result publication identity', () => {
     expect(screen.queryByText('estimate at 2')).toBeNull();
   });
 });
+
+describe('offline recovery lifecycle and monotonic expiry', () => {
+  it('cannot restore protected content from a check that was pending while hidden', async () => {
+    recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
+    render(<OfflineRecovery session={session()} />);
+    await screen.findByTestId('board');
+    const revalidation = deferred<boolean>();
+    recoveryAuthorizationCurrent.mockReturnValueOnce(revalidation.promise);
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    expect(screen.queryByTestId('board')).toBeNull();
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => revalidation.resolve(true));
+    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking offline authorization…');
+  });
+
+  it('requires a fresh successful foreground validation before presenting content', async () => {
+    recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
+    render(<OfflineRecovery session={session()} />);
+    await screen.findByTestId('board');
+    const foreground = deferred<boolean>();
+    recoveryAuthorizationCurrent.mockReturnValueOnce(foreground.promise);
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    // Existing protected content is hidden immediately while the check is pending.
+    expect(screen.queryByTestId('board')).toBeNull();
+    await act(async () => foreground.resolve(true));
+    expect(await screen.findByTestId('board')).toBeVisible();
+  });
+
+  it('ignores an older check that resolves after a newer validation began', async () => {
+    recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
+    render(<OfflineRecovery session={session()} />);
+    await screen.findByTestId('board');
+    const older = deferred<boolean>();
+    const newer = deferred<boolean>();
+    recoveryAuthorizationCurrent.mockReturnValueOnce(older.promise);
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    recoveryAuthorizationCurrent.mockReturnValueOnce(newer.promise);
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    await act(async () => older.resolve(true));
+    expect(screen.queryByTestId('board')).toBeNull();
+    await act(async () => newer.resolve(false));
+    expect(
+      screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
+    ).toBeVisible();
+    expect(screen.queryByTestId('board')).toBeNull();
+  });
+
+  it('enforces elapsed expiry after a backward wall-clock change', async () => {
+    recoveryAuthorizationCurrent.mockResolvedValue(true);
+    const wall = Date.now();
+    const mono = performance.now();
+    vi.spyOn(Date, 'now').mockReturnValue(wall);
+    vi.spyOn(performance, 'now').mockReturnValue(mono);
+    render(
+      <OfflineRecovery session={session({ expiresAt: Math.floor((wall + 60_000) / 1000) })} />,
+    );
+    await screen.findByTestId('board');
+    // The wall clock moves backwards while real elapsed time passes the signed
+    // expiry; the monotonic anchor must still end the authorization.
+    vi.spyOn(Date, 'now').mockReturnValue(wall - 3_600_000);
+    vi.spyOn(performance, 'now').mockReturnValue(mono + 120_000);
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    expect(
+      screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
+    ).toBeVisible();
+    expect(screen.queryByTestId('board')).toBeNull();
+  });
+
+  it('ignores a pending authorization check from a replaced session', async () => {
+    recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
+    const { rerender } = render(<OfflineRecovery session={session()} />);
+    await screen.findByTestId('board');
+    const stale = deferred<boolean>();
+    recoveryAuthorizationCurrent.mockReturnValueOnce(stale.promise);
+    await act(async () => {
+      fireEvent(window, new Event('focus'));
+    });
+    recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
+    rerender(<OfflineRecovery session={session({ preparedCursor: 1, version: 5 })} />);
+    await act(async () => stale.resolve(true));
+    // The replaced session's own check succeeds; the stale one cannot present
+    // the previous session's content.
+    expect(await screen.findByTestId('board')).toBeVisible();
+    expect(screen.getByText('Position 2 of 4')).toBeVisible();
+  });
+});

@@ -11,6 +11,7 @@ import { ApiError } from '../api';
 import {
   ANALYSIS_INVALIDATION_KEY,
   handleAuthenticationFailure,
+  awaitOfflineInvalidation,
   invalidateAccountAuthorization,
   invalidateOfflineSession,
   offlineRecoveryDenied,
@@ -76,6 +77,83 @@ describe('authentication lifecycle fail-closed invalidation', () => {
     await pending;
     expect(offlineRecoveryDenied('auth-lifecycle-race')).toBe(true);
     clearOfflineDenial('auth-lifecycle-race');
+  });
+});
+
+describe('concurrent authentication invalidation semantics', () => {
+  it('covers both markers of two concurrent authentication callers', async () => {
+    let finishFirst!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finishFirst = resolve)),
+    );
+    const first = invalidateAccountAuthorization('gg01-concurrent');
+    const second = invalidateAccountAuthorization('gg01-concurrent');
+    expect(offlineRecoveryDenied('gg01-concurrent')).toBe(true);
+    finishFirst(6);
+    await Promise.all([first, second]);
+    expect(offlineRecoveryDenied('gg01-concurrent')).toBe(false);
+    // A genuinely newer marker is serialized rather than silently coalesced.
+    expect(invalidateAccount.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('coalesces an integration cleanup path that observes the auth marker', async () => {
+    invalidateAccount.mockClear();
+    const authentication = invalidateAccountAuthorization('gg01-shared-event');
+    const integration = invalidateOfflineSession('gg01-shared-event');
+    await Promise.all([authentication, integration]);
+    expect(invalidateAccount).toHaveBeenCalledTimes(1);
+    expect(offlineRecoveryDenied('gg01-shared-event')).toBe(false);
+  });
+
+  it('serializes a newer scoped denial behind an older invalidation', async () => {
+    let finishFirst!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finishFirst = resolve)),
+    );
+    const older = invalidateAccountAuthorization('gg01-newer');
+    denyOfflineRecovery('gg01-newer', 'grant-scope');
+    const newer = invalidateOfflineSession('gg01-newer');
+    finishFirst(3);
+    await Promise.all([older, newer]);
+    expect(offlineRecoveryDenied('gg01-newer', 'grant-scope')).toBe(false);
+  });
+
+  it('keeps a marker after a failed pass and clears it on a successful retry', async () => {
+    invalidateAccount.mockResolvedValueOnce(-1);
+    await expect(invalidateAccountAuthorization('gg01-retry')).resolves.toBe(-1);
+    expect(offlineRecoveryDenied('gg01-retry')).toBe(true);
+    invalidateAccount.mockResolvedValueOnce(8);
+    await expect(invalidateAccountAuthorization('gg01-retry')).resolves.toBe(8);
+    expect(offlineRecoveryDenied('gg01-retry')).toBe(false);
+  });
+
+  it('waits for every queued pass before fresh grant issuance', async () => {
+    let finish!: (epoch: number) => void;
+    invalidateAccount.mockImplementationOnce(
+      () => new Promise<number>((resolve) => (finish = resolve)),
+    );
+    const invalidation = invalidateAccountAuthorization('gg01-await');
+    let settled = false;
+    const awaiting = awaitOfflineInvalidation('gg01-await').then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish(5);
+    await Promise.all([invalidation, awaiting]);
+    expect(settled).toBe(true);
+    expect(offlineRecoveryDenied('gg01-await')).toBe(false);
+  });
+
+  it('clears a retained marker across an A to B to A transition', async () => {
+    invalidateAccount.mockResolvedValueOnce(-1);
+    await invalidateAccountAuthorization('gg01-transition-a');
+    expect(offlineRecoveryDenied('gg01-transition-a')).toBe(true);
+    await invalidateAccountAuthorization('gg01-transition-b');
+    expect(offlineRecoveryDenied('gg01-transition-a')).toBe(true);
+    expect(offlineRecoveryDenied('gg01-transition-b')).toBe(false);
+    await invalidateAccountAuthorization('gg01-transition-a');
+    expect(offlineRecoveryDenied('gg01-transition-a')).toBe(false);
   });
 });
 

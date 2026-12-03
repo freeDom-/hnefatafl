@@ -208,7 +208,14 @@ function tabId(): string {
 
 const TAB_ID = tabId();
 const latestApplied = new Map<string, number>();
-const pendingOrigins = new Map<string, Promise<number>>();
+/**
+ * One committed persisted invalidation per pass. `version` is the denial snapshot
+ * the pass is responsible for clearing; callers whose snapshot is already covered
+ * coalesce, while genuinely newer denial identities are serialized into a
+ * follow-up pass so no marker can outlive a successful invalidation unnoticed.
+ */
+type InvalidationPass = { version: string; promise: Promise<number> };
+const pendingOrigins = new Map<string, InvalidationPass>();
 const subscribers = new Set<(account: string, epoch: number) => void>();
 const seenNonces = new Set<string>();
 const nonceOrder: string[] = [];
@@ -242,23 +249,31 @@ function persistAndBroadcast(account: string, epoch: number): void {
 }
 
 /**
- * Invalidate one account's persisted grants/contexts and notify other tabs.
- * Resolves after the transactional epoch bump and deletes complete. Denial
- * evidence captured by the caller (for example a fail-closed authentication
- * marker) is cleared only after the epoch advance demonstrably committed.
+ * Merge two denial snapshots (sorted identity tokens) conservatively.
+ * `malformed`/`unavailable` snapshots can never authorize a clear.
  */
-export async function invalidateOfflineSession(
+function mergeDenialVersions(first: string, second: string): string {
+  if (first === 'malformed' || second === 'malformed') return 'malformed';
+  if (first === 'unavailable' || second === 'unavailable') return 'unavailable';
+  const tokens = new Set(
+    [...first.split('|'), ...second.split('|')].filter((token) => token.length > 0),
+  );
+  return [...tokens].sort().join('|');
+}
+
+function startInvalidationPass(
   account: string,
-  options: { denialVersion?: string } = {},
-): Promise<number> {
-  if (!account) return 0;
-  const inFlight = pendingOrigins.get(account);
-  if (inFlight) return inFlight;
-  // Only genuinely concurrent cleanup paths for the same logical invalidation
-  // share this promise. A later revocation after this one settles advances the
-  // epoch again instead of being coalesced by an arbitrary time window.
-  const promise = (async () => {
-    const denialVersion = options.denialVersion ?? offlineDenialVersion(account);
+  previous: InvalidationPass | null,
+  version: string,
+): InvalidationPass {
+  const pass: InvalidationPass = { version, promise: Promise.resolve(0) };
+  pass.promise = (async () => {
+    if (previous) await previous.promise.catch(() => 0);
+    // Cover every marker that exists before this transaction commits. A marker
+    // created after this capture belongs to a newer event and is handled by its
+    // own serialized pass, never erased by this older success.
+    const captured = mergeDenialVersions(pass.version, offlineDenialVersion(account));
+    pass.version = captured;
     let epoch = -1;
     try {
       const persistence = new AnalysisPersistence();
@@ -267,15 +282,54 @@ export async function invalidateOfflineSession(
       // Storage unavailable is an optional-readiness failure, not a reason to
       // break logout. No grant can be restored from an unavailable store.
     }
-    if (epoch > 0) clearOfflineDenial(account, undefined, denialVersion);
+    if (epoch > 0) clearOfflineDenial(account, undefined, captured);
     persistAndBroadcast(account, epoch);
     return epoch;
   })();
-  pendingOrigins.set(account, promise);
-  void promise.finally(() => {
-    if (pendingOrigins.get(account) === promise) pendingOrigins.delete(account);
+  pendingOrigins.set(account, pass);
+  void pass.promise.finally(() => {
+    if (pendingOrigins.get(account) === pass) pendingOrigins.delete(account);
   });
-  return promise;
+  return pass;
+}
+
+function enqueueInvalidation(account: string, version: string): Promise<number> {
+  const existing = pendingOrigins.get(account);
+  if (existing && existing.version === version) return existing.promise;
+  // A different snapshot is either a genuinely newer denial or a caller that
+  // observed markers the running pass did not capture. Serialize it after the
+  // current pass instead of coalescing it, and never let the older pass clear it.
+  return startInvalidationPass(account, existing ?? null, version).promise;
+}
+
+/**
+ * Invalidate one account's persisted grants/contexts and notify other tabs.
+ * Resolves after the transactional epoch bump and deletes complete. A caller
+ * whose denial snapshot is already covered by a running pass joins it; a newer
+ * snapshot is serialized so its markers are covered by a committed pass.
+ */
+export async function invalidateOfflineSession(
+  account: string,
+  options: { denialVersion?: string } = {},
+): Promise<number> {
+  if (!account) return 0;
+  return enqueueInvalidation(account, options.denialVersion ?? offlineDenialVersion(account));
+}
+
+/**
+ * Wait until every queued invalidation pass for this account has settled.
+ *
+ * Fresh offline-grant issuance must not race an unresolved invalidation: a grant
+ * committed with a stale epoch could otherwise be deleted immediately after it
+ * was reported as prepared. Bounded so a pathological producer cannot stall
+ * ordinary authentication.
+ */
+export async function awaitOfflineInvalidation(account: string): Promise<void> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const pass = pendingOrigins.get(account);
+    if (!pass) return;
+    await pass.promise.catch(() => 0);
+  }
 }
 
 /**
@@ -290,12 +344,11 @@ export async function invalidateOfflineSession(
  */
 export async function invalidateAccountAuthorization(account: string): Promise<number> {
   if (!account) return 0;
-  const denialVersion = offlineDenialVersion(account);
   denyOfflineRecovery(account);
-  const committed = offlineDenialVersion(account);
-  return invalidateOfflineSession(account, {
-    denialVersion: denialVersion && committed ? committed : denialVersion || committed,
-  });
+  // The marker is durable before the asynchronous transaction. Passing the
+  // post-write snapshot lets a running pass that captured an older snapshot
+  // serialize a follow-up instead of leaving this identity uncleared.
+  return enqueueInvalidation(account, offlineDenialVersion(account));
 }
 
 function acceptInvalidation(message: Partial<Invalidation> | null): void {

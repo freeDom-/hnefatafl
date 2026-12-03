@@ -92,7 +92,14 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   } | null>(null);
   const operationSequence = useRef(0);
   const validation = useRef(0);
+  // Presentation eligibility belongs to one session and lifecycle generation:
+  // hiding the document or restoring a page invalidates older checks.
+  const lifecycle = useRef(0);
   const latestWall = useRef(Date.now());
+  const clockAnchor = useRef({
+    wall: Date.now(),
+    mono: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  });
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const cursorRef = useRef(cursor);
@@ -102,11 +109,19 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   const game = useMemo(() => syntheticGame(session, cursor), [session, cursor]);
   const settings = useMemo(() => syntheticSettings(session), [session]);
 
-  /** Conservative wall time: a backward clock jump cannot extend the expiry. */
+  /**
+   * Conservative authorization time. Alongside the maximum observed wall time
+   * this advances monotonically with elapsed performance time, so a backward
+   * clock change (or a suspended tab whose wall clock was adjusted) cannot pause
+   * or extend the immutable signed expiry.
+   */
   const wallNow = useCallback(() => {
-    const now = Date.now();
-    if (now > latestWall.current) latestWall.current = now;
-    return latestWall.current;
+    const wall = Date.now();
+    const mono = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const advanced = clockAnchor.current.wall + (mono - clockAnchor.current.mono);
+    const effective = Math.max(wall, advanced, latestWall.current);
+    latestWall.current = effective;
+    return effective;
   }, []);
 
   const end = useCallback((reason: 'expired' | 'revoked') => {
@@ -130,8 +145,10 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
     async ({ hide = false }: { hide?: boolean } = {}) => {
       if (terminatedRef.current) return false;
       const request = ++validation.current;
+      const generation = lifecycle.current;
       const ownedSession = session;
-      if (hide) {
+      const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (hide || hidden()) {
         setAuthorized(false);
       }
       const wall = wallNow();
@@ -144,9 +161,21 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
         const current = await module.recoveryAuthorizationCurrent(ownedSession, wall);
         if (
           request !== validation.current ||
+          generation !== lifecycle.current ||
           terminatedRef.current ||
           sessionRef.current !== ownedSession
         ) {
+          return false;
+        }
+        // Recheck after the asynchronous validation: time may have crossed the
+        // immutable expiry or the document may have been hidden meanwhile.
+        const after = wallNow();
+        if (after >= ownedSession.expiresAt * 1000) {
+          end('expired');
+          return false;
+        }
+        if (hidden()) {
+          setAuthorized(false);
           return false;
         }
         if (!current) {
@@ -156,7 +185,13 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
         setAuthorized(true);
         return true;
       } catch {
-        if (request === validation.current && !terminatedRef.current) end('revoked');
+        if (
+          request === validation.current &&
+          generation === lifecycle.current &&
+          !terminatedRef.current
+        ) {
+          end('revoked');
+        }
         return false;
       }
     },
@@ -174,6 +209,13 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
   useEffect(() => {
     // A new or replaced recovery session starts from a hidden, unvalidated
     // state so no result prepared for the previous session can remain visible.
+    lifecycle.current += 1;
+    validation.current += 1;
+    clockAnchor.current = {
+      wall: Date.now(),
+      mono: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    };
+    latestWall.current = clockAnchor.current.wall;
     terminatedRef.current = Date.now() >= session.expiresAt * 1000 ? 'expired' : null;
     setTerminated(terminatedRef.current);
     setAuthorized(false);
@@ -198,7 +240,7 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
     // asynchronous check succeeds. Expiry hides the replay and results; a
     // cross-tab invalidation closes the surface instead of leaving stale
     // protected content on screen.
-    const remaining = session.expiresAt * 1000 - latestWall.current;
+    const remaining = session.expiresAt * 1000 - wallNow();
     const timer =
       remaining > 0
         ? setTimeout(() => end('expired'), Math.min(remaining, 2 ** 31 - 1))
@@ -214,12 +256,23 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
       });
     });
     const hidden = () => {
-      if (document.visibilityState === 'hidden') setAuthorized(false);
+      if (document.visibilityState !== 'hidden') return;
+      // Invalidate pending checks: a delayed success must not restore protected
+      // content while the document is hidden.
+      lifecycle.current += 1;
+      validation.current += 1;
+      setAuthorized(false);
     };
     const revalidate = () => {
-      if (document.visibilityState === 'visible') void authorize();
+      if (document.visibilityState !== 'visible') return;
+      // Foreground restoration requires a fresh validation and hides protected
+      // content until it succeeds.
+      lifecycle.current += 1;
+      setAuthorized(false);
+      void authorize({ hide: true });
     };
     const restored = () => {
+      lifecycle.current += 1;
       setAuthorized(false);
       void authorize({ hide: true });
     };
@@ -236,7 +289,7 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
       window.removeEventListener('focus', revalidate);
       window.removeEventListener('pageshow', restored);
     };
-  }, [authorize, end, session]);
+  }, [authorize, end, session, wallNow]);
 
   const run = useCallback(
     async (target: number) => {
@@ -255,7 +308,8 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
         !currentOperation.controller.signal.aborted &&
         sessionRef.current === currentOperation.session &&
         cursorRef.current === currentOperation.cursor &&
-        !terminatedRef.current;
+        !terminatedRef.current &&
+        (typeof document === 'undefined' || document.visibilityState !== 'hidden');
       setPending(true);
       setError(null);
       setErrorCategory(null);

@@ -8,5 +8,5 @@ it('validates probe ownership, control paths and the fixture handshake', () => {
     [resolve(process.cwd(), '..', 'scripts', 'test_browser_probe_safety.mjs')],
     { encoding: 'utf8' },
   );
-  expect(JSON.parse(output.trim())).toEqual({ checks: 20, ok: true });
+  expect(JSON.parse(output.trim())).toEqual({ checks: 26, ok: true });
 });

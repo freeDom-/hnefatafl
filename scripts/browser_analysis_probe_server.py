@@ -23,8 +23,11 @@ barrier enabled and the same validation.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -197,6 +200,10 @@ def serve(
             "launcher.json",
         }:
             raise LauncherConfigurationError("Control file name is reserved for probe metadata")
+    launcher_secret = secrets.token_hex(32)
+    fixture_fingerprint = hashlib.sha256(
+        str(resolved_data).encode("utf-8") + b"\0" + (resolved_data / FIXTURE_MARKER).read_bytes()
+    ).hexdigest()
     (control / "launcher.json").write_text(
         json.dumps(
             {
@@ -208,6 +215,8 @@ def serve(
                 "dataDir": str(resolved_data),
                 "pid": os.getpid(),
                 "nonce": uuid.uuid4().hex,
+                "secret": launcher_secret,
+                "fixtureFingerprint": fixture_fingerprint,
                 "startedAt": time.time() * 1000,
                 "holdAdvisor": bool(hold_advisor),
             },
@@ -220,6 +229,23 @@ def serve(
     import uvicorn
 
     from hnefatafl.server import app
+
+    @app.middleware("http")
+    async def probe_listener_handshake(request, call_next):
+        """Prove this HTTP listener is the disposable launcher, not a lookalike.
+
+        No route is added: the middleware answers only a caller that presents a
+        challenge, and the proof is an HMAC with a secret that exists solely in
+        the launcher's protected handshake file.
+        """
+        challenge = request.headers.get("x-hnefatafl-probe-challenge")
+        response = await call_next(request)
+        if challenge and 8 <= len(challenge) <= 128:
+            response.headers["x-hnefatafl-probe-proof"] = hmac.new(
+                launcher_secret.encode("utf-8"), challenge.encode("utf-8"), hashlib.sha256
+            ).hexdigest()
+            response.headers["x-hnefatafl-probe-fixture"] = fixture_fingerprint
+        return response
 
     log_lock = threading.Lock()
 

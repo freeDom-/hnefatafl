@@ -254,7 +254,7 @@ async function launch() {
   return context;
 }
 
-let context = await launch();
+let context = null;
 
 function track(page, bucket) {
   const requests = [];
@@ -615,6 +615,7 @@ let gameTwoId = null;
 let onlineMetricsBefore = null;
 
 try {
+  context = await launch();
   log('phase A: authenticate and prepare the eligible replay');
   await login();
   const accountId = session.account.id;

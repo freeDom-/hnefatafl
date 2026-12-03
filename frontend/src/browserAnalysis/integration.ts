@@ -33,6 +33,7 @@ import {
 } from './serviceWorker';
 import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirements';
 import {
+  awaitOfflineInvalidation,
   clearOfflineDenial,
   denyOfflineRecovery,
   invalidateAccountAuthorization,
@@ -1665,6 +1666,12 @@ async function issueOfflineGrant(
 ): Promise<{ expiresAt: number } | null> {
   if (!input.accountId) return null;
   if (!(await persistence.available())) return null;
+  // An authentication invalidation may still be committing the epoch advance and
+  // deleting obsolete grants. Issue a fresh grant only after it settles, so a
+  // newly prepared authorization cannot be reported and then immediately removed
+  // by the unresolved prior invalidation.
+  await awaitOfflineInvalidation(input.accountId);
+  if (input.signal.aborted) return null;
   const epoch = await persistence.accountEpoch(input.accountId);
   const scope = grantKey(
     input.accountId,
