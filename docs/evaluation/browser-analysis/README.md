@@ -264,6 +264,26 @@ follow-ups isolate cache deletion and registration failures from evaluation
 startup retries in the combined run. Server counter records retain absent metrics. Separately
 measured HTTP request and worker-result ledgers establish local execution.
 
+## Phase 6 sustained memory and final production regression
+
+The [policy storage run](evidence/browser-analysis-phase6-mm-policy-c26b84b-2026-12-04.json.gz)
+passed eight checks on clean `c26b84b`. The earlier
+[policy trials](evidence/browser-analysis-phase6-mm-policy-trials-c26b84b-2026-12-04.json.gz)
+record the retirement classification and browser handoff investigation.
+
+The historical `f23d8bb` [10-minute](evidence/browser-analysis-phase6-mm-memory-10m-trial-f23d8bb-2026-12-04.json.gz)
+and [30-minute](evidence/browser-analysis-phase6-mm-memory-30m-trial-f23d8bb-2026-12-04.json.gz)
+trials exceeded both growth limits. The `c26b84b`
+[10-minute trial](evidence/browser-analysis-phase6-mm-memory-10m-trial-c26b84b-2026-12-04.json.gz)
+and [30-minute run](evidence/browser-analysis-phase6-mm-memory-30m-c26b84b-2026-12-04.json.gz)
+each completed their full window and all eight transitions. The probe returned
+exit status 1 when RSS and page heap growth exceeded the existing thresholds.
+
+The [first UI run](evidence/browser-analysis-phase6-mm-ui-trial-c26b84b-2026-12-04.json.gz)
+passed all 48 offline recovery variants. It also exposed the height of account
+controls at large scale on 4K. Follow-up validation measures the loaded header
+and its placeholder while the real deferred chunk is pending.
+
 From a clean source snapshot with its production build and a fresh disposable
 fixture prepared with the pinned runtime and published structural model, run:
 

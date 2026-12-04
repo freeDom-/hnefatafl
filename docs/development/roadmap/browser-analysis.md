@@ -23,13 +23,13 @@ and falls back to the server only under `browser_preferred` and only for
 classified failures. Warm offline Jarl and neural searches were validated in a
 production browser build. Phase 6 adds persistent verified runtime assets, a
 narrow service worker, persistent canonical contexts and server-issued offline
-grants; cold offline/restart acceptance evidence is still open. Browser analysis
-remains opt-in and disabled by default on existing installations.
+grants. Production Chromium evidence covers cold offline Jarl for all three
+rulesets and cold restoration of a published structural neural model. Browser
+analysis remains opt-in and disabled by default on existing installations.
 Competitive-model, playing-strength, physical-device, verified-GPU,
-sustained-memory, cold-offline and distribution-licensing gates remain open;
-neither Phase 5 nor Phase 6 is production acceptance. Phase 3B direct transport,
-inference caching and independent batching remain opt-in; single-tree batching and
-subtree reuse remain deferred.
+sustained-memory and distribution-licensing gates remain open. Phase 3B direct
+transport, inference caching and independent batching remain opt-in. Single-tree
+batching and subtree reuse remain deferred.
 
 ## Status definitions
 
@@ -795,12 +795,12 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
-- **Status:** T01–T11 implementation and software-validation checks passed. The
-  core matrix, receipt and runtime ownership probes, and the historical
-  authorization lifecycle establish the baseline. Package B passes 42/42 worker
-  checks and the residual authorization run passes 38/38 on build B. The
-  [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) records provenance,
-  evidence classes and open packages C and D and the external gates.
+- **Status:** The core matrix, receipt, runtime ownership and authorization
+  probes establish the production baseline. Package B covers the service-worker
+  and residual authorization lifecycle. Package C covers storage pressure,
+  interrupted preparation and durable retirement. The
+  [Phase 6 acceptance matrix](#phase-6-acceptance-matrix) records application
+  revisions, measured Package D outcomes and the remaining acceptance gates.
 - **Delivered:**
   - Verified runtime assets are retained in a dedicated Cache Storage bucket,
     re-verified by size and SHA-256 before reuse, and pruned to a bounded set of

@@ -141,6 +141,29 @@ checks, start the authorization launcher with `--capture-account-mail` and pass
 authorization probe. The loopback fixture captures single-use account mail
 in the control directory. The report records route outcomes and signature digests.
 
+Run the Phase 6 storage-policy, sustained-memory and recovery UI probes against
+one clean staged release. Use a fresh copy of the marked fixture for each run.
+The fixture setup above supplies the pinned assets and a published structural
+Brandubh model. Export `BROWSER_ANALYSIS_PASSWORD` for the disposable account
+and set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` when using system Chromium.
+
+```sh
+export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 NUMEXPR_NUM_THREADS=2
+for group in policy-storage memory-10m memory-30m ui; do
+  cp -a /absolute/disposable /absolute/evidence/fixture-"$group"
+  flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_storage.mjs \
+    --build /absolute/staged-release --groups "$group" \
+    --data-dir /absolute/evidence/fixture-"$group" --asset-cache /absolute/pinned-assets \
+    --output /absolute/evidence/"$group".json --ui-output /absolute/evidence/screenshots
+done
+```
+
+The runner starts and verifies the loopback listener itself. Each memory
+profile records a 60-second warmup followed by its full measurement window.
+Exit status `1` reports a failed check, including a failed measurable memory
+gate. Status `2` reports incomplete acceptance when a remaining metric such as
+live WASM heap capacity is unavailable. The raw report is saved in both cases.
+
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The
 actual-browser suite also stages a second verified runtime and asserts immutable
