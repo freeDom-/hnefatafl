@@ -155,7 +155,7 @@ The V01–V07 software corrections are recorded in
   [`browser-analysis-phase6-offline-2026-11-30.json`](evidence/browser-analysis-phase6-offline-2026-11-30.json);
   the earlier contention failure is preserved in
   [`browser-analysis-phase6-validation-2026-11-30.json`](evidence/browser-analysis-phase6-validation-2026-11-30.json).
-  Browser storage resilience and sustained-memory and UI acceptance remain open.
+  See the [browser storage evidence](#phase-6-browser-storage-resilience) for the later storage and retirement runs.
 
 ## Phase 6 worker lifecycle and residual authorization evidence
 
@@ -212,6 +212,72 @@ after the document returned, and a reused fixture's login rate limit. The final
 runs use authenticated metadata reads, visible replay controls, a recorded UI
 retry when needed, history commit and `pageshow` observations, and fresh
 disposable fixture copies.
+
+## Phase 6 browser storage resilience
+
+The [storage resilience probe](evidence/browser-analysis-phase6-ll-storage-f23d8bb-2026-12-04.json.gz)
+passes 113 checks across the combined run and its isolated follow-ups. It runs the fingerprinted production application at a disposable, HMAC-validated
+loopback listener. It uses Chromium 154.0.8037.57, Playwright 1.64.1, Node
+24.19.0 and Python 3.12.14 on Linux x86-64. The clean application revision is
+`f23d8bba87f2201b30d1312785ee884648a16466`, with fingerprint
+`168a9a265211ae8a3bf9a3df37a226fa59edfb06c19f4858801752db63181fd4`.
+The raw report includes the sources' SHA-256 digests, launcher arguments, actual
+browser process IDs, fixture runtime and model IDs, signed-grant signature
+digests and expiry, epochs, readiness, Cache Storage inventories, lock owners,
+outstanding operations and request outcomes.
+
+| Group | Browser evidence |
+| --- | --- |
+| C1 quota | Chromium's origin quota override produced native `QuotaExceededError` on actual verified runtime `Cache.put` calls. Online local Jarl worked with incomplete offline readiness. The override was 952,653 bytes from 592,653 bytes of recorded origin usage. Eight native writes failed. A genuine grant could persist, with no eligible recovery readiness. Removing the quota restored complete preparation. |
+| C2 persistent writes | Controlled cache insertion, MIME replacement, shell and pin write failures. Actual IndexedDB transactions abort during readiness, context, catalogue and grant writes. Compatible previous bytes survive a failed replacement. Jarl and the published structural model complete locally. |
+| C3 missing resources | Removes mandatory and deferred shell assets, runtime WASM, the ONNX artifact, readiness, context and grant from the real browser profile. Cold recovery blocks incomplete execution. The reconnect repairs compatible resources with the same signed grant and expiry where the grant still exists and applies. |
+| C4 interruption | Browser process replacements interrupt real download, cache, mandatory-inventory, pin, context, catalogue, grant and readiness operations. Durable state rejects incomplete preparation, compatible stored bytes survive, and both local methods execute after repair. |
+| C5 retirement | Native quota pressure during repair, held cache creation and verified writes, queued pin and inventory publication, successful gameplay while retirement waits for settlement, forced deletion and unregistration failures, genuine worker context restarts, retained-controller rejection and rapid reauthorization. |
+
+LL01 uses the existing runtime admission, active runtime and shell admission locks
+through genuine settlement. LL02 records a durable generation before cleanup,
+checks that generation on delivery and readiness, and requires a current online
+build for reactivation. A previously retained controller defers cache cleanup
+while an active runtime still owns resources. If durable policy storage is
+unavailable, the running worker can deny offline delivery in its own context.
+Persistence of that observation across a worker restart depends on a successful
+durable write. Chromium's quota override, controlled write faults and storage
+removals are identified independently in the report.
+
+The [receipt](evidence/browser-analysis-phase6-ll-receipt-87e9ee8-2026-12-04.json.gz) and
+[runtime ownership](evidence/browser-analysis-phase6-ll-runtime-ownership-87e9ee8-2026-12-04.json.gz)
+reruns on `87e9ee8` each pass 53/53. The [worker lifecycle rerun](evidence/browser-analysis-phase6-ll-worker-f23d8bb-2026-12-04.json.gz)
+passes 42/42 with the Phase 6 production build, distinct application A and the
+genuine Phase 5 build. LL04 qualifies the Phase 5 application against compatible
+schema 26 fixture storage with the same browser profile. Complete production
+database rollback evidence remains open.
+
+The preliminary attempts recorded an authenticated metadata redirect, UI evaluation
+cancellation, grant renewal on cold repair, and a reconnect race that could
+recreate a retired registration before its install was rejected. The acceptance
+probe reads authenticated metadata and records bounded UI retries. The application
+revalidates reusable grants and confirms the live deployment before registering
+a replacement worker. Chromium repopulated a removed deferred asset while the
+fixture was reachable. The cold eviction follow-up clears the HTTP cache and
+stops the fixture listener before browser restart. The two retained-controller
+follow-ups isolate cache deletion and registration failures from evaluation
+startup retries in the combined run. Server counter records retain absent metrics. Separately
+measured HTTP request and worker-result ledgers establish local execution.
+
+From a clean source snapshot with its production build and a fresh disposable
+fixture prepared with the pinned runtime and published structural model, run:
+
+```bash
+export PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/chromium
+flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_storage.mjs \
+  --build /tmp/phase6-production \
+  --data-dir /tmp/phase6-disposable-fixture \
+  --output /tmp/phase6-storage.json
+```
+
+Use fresh disposable fixtures for separate follow-ups. Supply the fixture password in `BROWSER_ANALYSIS_PASSWORD`. The probe starts
+and stops its validated listener and removes its owned profile. Use
+`--groups quota,writes,eviction,restart,retirement` for individual selections.
 
 Do not convert a software validation into a competitive or production claim. Read
 the roadmap's status table before assigning further work, and check current pull
