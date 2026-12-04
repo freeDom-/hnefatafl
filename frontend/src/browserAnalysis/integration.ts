@@ -2599,6 +2599,10 @@ export const __testing = {
   contextStats() {
     return { entries: contexts.size, bytes: contextBytes };
   },
+  async storageActivity() {
+    const active = await runtimePromise?.catch(() => null);
+    return active?.storageActivity?.() ?? null;
+  },
   leaseStats() {
     return {
       context: [...contextLeases.values()],

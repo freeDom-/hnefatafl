@@ -762,6 +762,17 @@ export class BrowserAnalysisRuntime {
     return typeof this.runtimeCache.outstanding === 'number' ? this.runtimeCache.outstanding : 0;
   }
 
+  /** Read-only measurements for the sustained production workload. */
+  storageActivity() {
+    return {
+      ...this.downloads.occupancy,
+      cacheOperations: this.runtimeCacheOperations(),
+      managedRuntimeInstances,
+      hasActiveRuntimeLease: this.activeLeaseHeld,
+      loadedNeuralSessions: Number(Boolean(this.neural?.sessionIdentity?.())),
+    };
+  }
+
   private releaseActiveRuntimeLease(): void {
     const handle = this.detachActiveRuntimeLease();
     if (!handle) return;

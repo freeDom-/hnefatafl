@@ -95,6 +95,7 @@ export interface BrowserAnalysisApi {
     contexts: number;
     grants: number;
   }>;
+  storageActivity?(): ReturnType<BrowserAnalysisRuntime['storageActivity']>;
 }
 
 export async function createBrowserAnalysis(
@@ -122,5 +123,6 @@ export async function createBrowserAnalysis(
     modelReady: (model, provider) => runtime.modelReady(model, provider),
     modelAuthorization: (model) => runtime.modelAuthorization(model),
     storageUsage: () => runtime.storageUsage(),
+    storageActivity: () => runtime.storageActivity(),
   };
 }
