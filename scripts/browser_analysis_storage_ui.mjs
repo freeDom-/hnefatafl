@@ -263,92 +263,106 @@ async function verifyRecoveryStates(evidence, api, game, grant) {
 }
 
 async function verifyArenaHeader(evidence, api) {
-  for (const spec of [viewports[0], viewports[3], viewports[5]]) {
-    const page = await api.context().newPage();
-    const row = { viewport: spec.id };
-    evidence.push(row);
-    let cdp;
-    let releaseChunk;
-    try {
-      await configureView(page, "saga-hall", "en", spec);
-      const desktop = spec.width >= 1024;
-      const header = desktop ? ".arena-topbar" : ".site-header";
-      const measure = () =>
-        page.evaluate((header) => {
-          const rect = (selector) =>
-            document.querySelector(selector)?.getBoundingClientRect().toJSON();
-          return {
-            width: innerWidth,
-            scrollWidth: document.documentElement.scrollWidth,
-            header: rect(header),
-            main: rect("main"),
-            rail: rect(".arena-sidebar"),
-            controls: rect(".arena-topbar-controls"),
-            brand: rect(".arena-topbar-brand"),
-            oppositeHeader: Boolean(
-              document.querySelector(
-                header === ".arena-topbar" ? ".site-header" : ".arena-topbar",
+  const liveContext = api.context();
+  const headerContext = await liveContext.browser().newContext({
+    storageState: await liveContext.storageState(),
+    serviceWorkers: "block",
+  });
+  try {
+    for (const spec of [viewports[0], viewports[3], viewports[5]]) {
+      const page = await headerContext.newPage();
+      const row = { viewport: spec.id };
+      evidence.push(row);
+      let releaseChunk;
+      try {
+        await configureView(page, "saga-hall", "en", spec);
+        const desktop = spec.width >= 1024;
+        const header = desktop ? ".arena-topbar" : ".site-header";
+        const measure = () =>
+          page.evaluate((header) => {
+            const rect = (selector) =>
+              document
+                .querySelector(selector)
+                ?.getBoundingClientRect()
+                .toJSON();
+            return {
+              width: innerWidth,
+              scrollWidth: document.documentElement.scrollWidth,
+              header: rect(header),
+              main: rect("main"),
+              rail: rect(".arena-sidebar"),
+              controls: rect(".arena-topbar-controls"),
+              brand: rect(".arena-topbar-brand"),
+              oppositeHeader: Boolean(
+                document.querySelector(
+                  header === ".arena-topbar" ? ".site-header" : ".arena-topbar",
+                ),
               ),
-            ),
-          };
-        }, header);
-      if (spec.id === "desktop") {
-        cdp = await api.context().newCDPSession(page);
-        await cdp.send("Network.setBypassServiceWorker", { bypass: true });
-        await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-        const held = new Promise((release) => {
-          releaseChunk = release;
+            };
+          }, header);
+        if (desktop) {
+          const held = new Promise((release) => {
+            releaseChunk = release;
+          });
+          await page.route(
+            (url) =>
+              url.origin === api.origin &&
+              /^\/assets\/ArenaTopBar-.+\.js$/.test(url.pathname),
+            async (route) => {
+              row.heldChunk = new URL(route.request().url()).pathname;
+              await held;
+              await route.continue().catch(() => undefined);
+            },
+          );
+        }
+        await page.goto(api.origin + "/dashboard", {
+          waitUntil: "domcontentloaded",
         });
-        await page.route("**/assets/ArenaTopBar-*.js", async (route) => {
-          row.heldChunk = new URL(route.request().url()).pathname;
-          await held;
-          await route.continue().catch(() => undefined);
-        });
+        if (releaseChunk) {
+          await page
+            .locator(header + '[aria-hidden="true"]')
+            .waitFor({ timeout: 12_000 });
+          row.placeholderGeometry = await measure();
+          releaseChunk();
+        }
+        await page.locator(header + " .account-trigger").waitFor();
+        row.geometry = await measure();
+        const geometry = row.geometry;
+        const box = geometry.header;
+        const placeholder = row.placeholderGeometry?.header;
+        api.check(
+          spec.id +
+            " keeps the loaded Arena controls within the responsive header",
+          geometry.scrollWidth <= geometry.width + 1 &&
+            !geometry.oppositeHeader &&
+            box.left >= -1 &&
+            box.right <= geometry.width + 1 &&
+            box.height >= 36 &&
+            geometry.main.top >= box.bottom - 1 &&
+            (!releaseChunk ||
+              (row.heldChunk &&
+                placeholder &&
+                Math.abs(placeholder.height - box.height) <= 1 &&
+                Math.abs(placeholder.left - box.left) <= 1 &&
+                Math.abs(placeholder.bottom - box.bottom) <= 1)) &&
+            (!desktop ||
+              (box.left >= geometry.rail.right - 1 &&
+                geometry.main.left >= geometry.rail.right - 1 &&
+                geometry.brand.right <= geometry.controls.left + 1 &&
+                geometry.controls.right <= box.right + 1 &&
+                geometry.controls.top >= box.top - 1 &&
+                geometry.controls.bottom <= box.bottom + 1)),
+        );
+      } catch (error) {
+        row.error = String(error.stack ?? error);
+        api.check(spec.id + " loads the responsive Arena header", false);
+      } finally {
+        releaseChunk?.();
+        await page.close();
       }
-      await page.goto(api.origin + "/dashboard", {
-        waitUntil: "domcontentloaded",
-      });
-      if (releaseChunk) {
-        await page
-          .locator(header + '[aria-hidden="true"]')
-          .waitFor({ timeout: 12_000 });
-        row.placeholderGeometry = await measure();
-        releaseChunk();
-      }
-      await page.locator(header + " .account-trigger").waitFor();
-      row.geometry = await measure();
-      const geometry = row.geometry;
-      const box = geometry.header;
-      const placeholder = row.placeholderGeometry?.header;
-      api.check(
-        spec.id +
-          " keeps the loaded Arena controls within the responsive header",
-        geometry.scrollWidth <= geometry.width + 1 &&
-          !geometry.oppositeHeader &&
-          box.left >= -1 &&
-          box.right <= geometry.width + 1 &&
-          box.height >= 36 &&
-          geometry.main.top >= box.bottom - 1 &&
-          (!releaseChunk ||
-            (row.heldChunk &&
-              placeholder &&
-              Math.abs(placeholder.height - box.height) <= 1 &&
-              Math.abs(placeholder.left - box.left) <= 1 &&
-              Math.abs(placeholder.bottom - box.bottom) <= 1)) &&
-          (!desktop ||
-            (box.left >= geometry.rail.right - 1 &&
-              geometry.main.left >= geometry.rail.right - 1 &&
-              geometry.brand.right <= geometry.controls.left + 1 &&
-              geometry.controls.right <= box.right + 1)),
-      );
-    } catch (error) {
-      row.error = String(error.stack ?? error);
-      api.check(spec.id + " loads the responsive Arena header", false);
-    } finally {
-      releaseChunk?.();
-      await cdp?.detach().catch(() => undefined);
-      await page.close();
     }
+  } finally {
+    await headerContext.close();
   }
 }
 
