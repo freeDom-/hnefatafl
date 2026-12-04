@@ -1,6 +1,13 @@
 /** Read-only observations shared by the production-browser probes. */
-export function observeBrowserAnalysis() {
+export function observeBrowserAnalysis({ maxEvents = 0 } = {}) {
   const events = [];
+  if (maxEvents > 0) {
+    events.push = (...items) => {
+      if (events.length >= maxEvents)
+        events.splice(0, Math.floor(maxEvents / 2));
+      return Array.prototype.push.apply(events, items);
+    };
+  }
   const heldResults = [];
   window.__analysisProbeEvents = events;
   window.__analysisProbeReleaseResults = () => {

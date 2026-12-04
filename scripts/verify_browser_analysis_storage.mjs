@@ -250,7 +250,12 @@ async function launch(offline = false) {
     viewport: { width: 1440, height: 900 },
   });
   processNumber++;
-  await browser.addInitScript(observeBrowserAnalysis);
+  const sustained = options.groups
+    ?.split(",")
+    .some((group) => group.startsWith("memory-"));
+  await browser.addInitScript(observeBrowserAnalysis, {
+    maxEvents: sustained ? 512 : 0,
+  });
   await browser.addInitScript(installFaultControls);
   await browser.setOffline(offline);
   browser.setDefaultTimeout(30_000);
@@ -299,6 +304,7 @@ async function launch(offline = false) {
   browser.on("requestfinished", (request) => {
     const event = requests.get(request);
     if (event) event.finished = true;
+    requests.delete(request);
   });
   browser.on("requestfailed", (request) => {
     const event = requests.get(request);
@@ -306,6 +312,7 @@ async function launch(offline = false) {
       event.failure = request.failure()?.errorText ?? null;
       event.finished = true;
     }
+    requests.delete(request);
   });
 }
 
@@ -593,6 +600,8 @@ function installFaultControls() {
                 : data?.value;
             const result = data?.event ?? message?.event;
             if (result?.kind === "complete") {
+              if (state.neuralResults.length === 256)
+                state.neuralResults.splice(0, 128);
               state.neuralResults.push({
                 script,
                 id: data.id ?? null,
