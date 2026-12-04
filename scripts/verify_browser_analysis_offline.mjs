@@ -44,6 +44,9 @@ if (!password)
 const { chromium } = await import(
   pathToFileURL(resolve("frontend/node_modules/playwright/index.mjs")).href
 );
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined;
+const launchBrowser = () =>
+  chromium.launchPersistentContext(profile, { headless: true, executablePath });
 const manifest = JSON.parse(
   await readFile(resolve(dist, ".vite", "manifest.json"), "utf8"),
 );
@@ -69,6 +72,7 @@ const report = {
   baseUrl,
   build: JSON.parse(await readFile(resolve(dist, "arena-build.json"), "utf8")),
   browser: null,
+  browserExecutable: executablePath ?? null,
   checks: [],
   measurements: {},
   requests: { online: [], offline: [] },
@@ -92,9 +96,7 @@ function record(page, bucket) {
 await rm(profile, { recursive: true, force: true });
 await mkdir(profile, { recursive: true });
 
-let context = await chromium.launchPersistentContext(profile, {
-  headless: true,
-});
+let context = await launchBrowser();
 report.browser = context.browser()?.version() ?? "unknown";
 
 async function login() {
@@ -363,7 +365,10 @@ const prepared = await page.evaluate(
     const runtimeEntries = await Promise.all(
       (await cache.keys()).map(async (request) => {
         const response = await cache.match(request);
-        return Number(response?.headers.get("content-length") ?? 0);
+        return {
+          path: new URL(request.url).pathname,
+          bytes: Number(response?.headers.get("content-length") ?? 0),
+        };
       }),
     );
     const estimate = navigator.storage?.estimate
@@ -388,7 +393,11 @@ const prepared = await page.evaluate(
         urls: entry.urls?.length ?? 0,
         complete: entry.complete,
       })),
-      runtimeCacheBytes: runtimeEntries.reduce((sum, bytes) => sum + bytes, 0),
+      runtimeCacheBytes: runtimeEntries.reduce(
+        (sum, entry) => sum + entry.bytes,
+        0,
+      ),
+      runtimeEntries,
       contextBytes: contexts.reduce(
         (sum, entry) => sum + Number(entry.bytes ?? 0),
         0,
@@ -415,6 +424,7 @@ check(
   prepared.pinnedKeys,
 );
 report.measurements.runtimeCacheBytes = prepared.runtimeCacheBytes;
+report.measurements.runtimeEntries = prepared.runtimeEntries;
 report.measurements.contextBytes = prepared.contextBytes;
 report.measurements.storageQuotaBytes = prepared.quotaBytes;
 report.measurements.storageUsageBytes = prepared.usageBytes;
@@ -533,7 +543,7 @@ if (retirementPending) {
 
 if (authDenied) {
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   await context.route("**/api/auth/me", (route) =>
     route.fulfill({
       status: 401,
@@ -570,7 +580,7 @@ if (authDenied) {
     state,
   );
   await context.close();
-  context = await chromium.launchPersistentContext(profile, { headless: true });
+  context = await launchBrowser();
   await context.setOffline(true);
   const afterDenial = await context.newPage();
   await afterDenial.goto(`${baseUrl}/games/${game.id}`, { waitUntil: "load" });
@@ -593,7 +603,7 @@ await page.waitForTimeout(500);
 await context.close();
 
 // Disable all external network reachability, then restart the same profile.
-context = await chromium.launchPersistentContext(profile, { headless: true });
+context = await launchBrowser();
 context.setDefaultTimeout(120_000);
 if (originUnreachable) {
   // navigator.onLine remains true; only the application origin is unreachable.
@@ -825,7 +835,7 @@ if (originUnreachable) await context.unroute("**/api/**");
 // Reconnect through a genuine browser restart rather than relying on network
 // emulation toggles; the persistent profile retains the session cookie.
 await context.close();
-context = await chromium.launchPersistentContext(profile, { headless: true });
+context = await launchBrowser();
 context.setDefaultTimeout(120_000);
 const onlinePage = await context.newPage();
 await onlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: "load" });
@@ -852,7 +862,7 @@ check(
 
 // Return to a fresh disconnected process for cancellation and corruption probes.
 await context.close();
-context = await chromium.launchPersistentContext(profile, { headless: true });
+context = await launchBrowser();
 context.setDefaultTimeout(120_000);
 await context.setOffline(true);
 offlinePage = record(await context.newPage(), "offline");
