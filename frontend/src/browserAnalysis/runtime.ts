@@ -1246,7 +1246,11 @@ export class BrowserAnalysisRuntime {
       // be promoted once that worker controls the page. Promotion re-confirms
       // every required resource and the readiness write instead of trusting
       // the earlier online-only download.
-      if (!this.offlineRuntime && !this.offlineReadyGroups.has(groupKey)) {
+      if (
+        !this.offlineRuntime &&
+        storageGeneration !== null &&
+        !this.offlineReadyGroups.has(groupKey)
+      ) {
         const files = manifest.files.filter((file) =>
           group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
         );
@@ -1307,6 +1311,26 @@ export class BrowserAnalysisRuntime {
         })),
       );
       this.assertOwned(op, 'Runtime pin publication was superseded');
+      if (publication === 'retired') {
+        throw new BrowserAnalysisError(
+          'disabled',
+          'The deployment retired browser analysis',
+          false,
+        );
+      }
+      if (publication === 'superseded') {
+        throw new BrowserAnalysisError(
+          'runtime-incompatible',
+          'The analysis worker was superseded',
+          false,
+        );
+      }
+      if (publication === 'unavailable') {
+        throw new BrowserAnalysisError(
+          'storage-unavailable',
+          'The delivery worker could not confirm verified online authorization',
+        );
+      }
       if (publication === 'failed') {
         throw new BrowserAnalysisError(
           'runtime-integrity',

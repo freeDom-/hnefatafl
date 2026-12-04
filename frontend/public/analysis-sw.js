@@ -44,6 +44,7 @@ const RUNTIME_LEASE = 'hnefatafl-analysis-active-runtime-v1:';
 const shellReader = { match: (request) => caches.match(request, { cacheName: SHELL_CACHE }) };
 let policyDatabase;
 let retiredHere = false;
+let inactivePolicy;
 let retirement;
 let cleanup;
 let cleanupAttempt = 0;
@@ -106,10 +107,19 @@ async function storagePolicy(change) {
   }
 }
 
-async function isCurrentWorker() {
-  if (retiredHere) return false;
+async function workerPolicy() {
+  if (retiredHere) return 'retired';
+  if (inactivePolicy) return inactivePolicy;
   const policy = await storagePolicy();
-  return !retiredHere && policy?.generation === GENERATION && !policy.retired;
+  if (retiredHere) return 'retired';
+  if (!policy) return 'unavailable';
+  if (policy.generation !== GENERATION) inactivePolicy = 'superseded';
+  else if (policy.retired) inactivePolicy = 'retired';
+  return inactivePolicy ?? 'active';
+}
+
+async function isCurrentWorker() {
+  return (await workerPolicy()) === 'active';
 }
 const APP_ROUTE =
   /^\/(?:games\/|history\/|play|watch\/|online\/games\/|dashboard|offline-recovery)/;
@@ -282,7 +292,50 @@ async function shellStatus() {
   }
 }
 
-async function publishPins(data) {
+/** Confirm network-only delivery directly with the current deployment. */
+async function confirmOnlinePins(data) {
+  try {
+    const options = { credentials: 'same-origin', cache: 'no-store' };
+    const [shell, availability] = await Promise.all([
+      fetch(SHELL, options),
+      fetch('/api/browser-analysis/availability', options),
+    ]);
+    if (!shell.ok || !availability.ok) return 'unavailable';
+    if (isRetiredResponse(shell)) {
+      retireOfflineAnalysis();
+      return 'retired';
+    }
+    if (
+      shell.headers.get(WORKER_POLICY) !== '1' ||
+      !(await shell.text()).includes(`src="/assets/${BUILD}"`)
+    ) {
+      return 'unavailable';
+    }
+    const live = await availability.json();
+    const runtime = live.runtime;
+    if (
+      live.schema !== 1 ||
+      live.enabled !== true ||
+      live.runtime_available !== true ||
+      live.execution?.browser_execution !== true ||
+      runtime?.runtime_id !== data.runtimeId ||
+      !Array.isArray(runtime.files)
+    ) {
+      return 'unavailable';
+    }
+    const manifest = new Map(runtime.files.map((file) => [file.path, file]));
+    return data.files.every(({ path, sha256, bytes }) => {
+      const file = manifest.get(path);
+      return file?.sha256 === sha256 && file.bytes === bytes;
+    })
+      ? 'online-only'
+      : 'failed';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function publishPins(data, policy) {
   if (
     typeof data.runtimeId !== 'string' ||
     !/^[0-9a-f]{16}$/.test(data.runtimeId) ||
@@ -294,9 +347,10 @@ async function publishPins(data) {
     return 'failed';
   }
   const id = data.runtimeId;
-  const existing = await readPins();
+  const existing = policy === 'active' ? await readPins() : null;
   const runtimes = { ...existing?.runtimes, ...transientPins?.runtimes };
-  const files = { ...existing?.runtimes?.[id]?.files, ...runtimes[id]?.files };
+  const files =
+    policy === 'active' ? { ...existing?.runtimes?.[id]?.files, ...runtimes[id]?.files } : {};
   for (const file of data.files) {
     if (
       typeof file?.path !== 'string' ||
@@ -325,10 +379,21 @@ async function publishPins(data) {
   if (contains(existing)) return (await isCurrentWorker()) ? 'published' : 'failed';
   const now = Date.now();
   runtimes[id] = { files, updatedAt: now };
+  if (policy === 'unavailable') {
+    const confirmation = await confirmOnlinePins(data);
+    if (confirmation !== 'online-only') return confirmation;
+    const current = await workerPolicy();
+    if (current === 'retired' || current === 'superseded') return current;
+    runtimes[id].networkAuthorized = true;
+  }
   const bounded = Object.entries(runtimes)
     .sort((left, right) => (right[1].updatedAt || 0) - (left[1].updatedAt || 0))
     .slice(0, 4);
   const inventory = { schema: 2, runtimes: Object.fromEntries(bounded), savedAt: now };
+  if (policy === 'unavailable') {
+    transientPins = inventory;
+    return 'online-only';
+  }
   let saved = false;
   try {
     const cache = await caches.open(SHELL_CACHE);
@@ -412,14 +477,18 @@ self.addEventListener('message', (event) => {
   }
   if (data.type === 'PIN_RUNTIME') {
     event.waitUntil(
-      withShellLock(async () => ((await isCurrentWorker()) ? publishPins(data) : 'failed'))
-        .catch(() => 'failed')
+      withShellLock(async () => {
+        const policy = await workerPolicy();
+        return policy === 'retired' || policy === 'superseded' ? policy : publishPins(data, policy);
+      })
+        .catch(() => 'unavailable')
         .then((result) => {
           port?.postMessage({
             type: 'PIN_RUNTIME_ACK',
             requestId: data.requestId,
             ok: result === 'published' || result === 'online-only',
             persistent: result === 'published',
+            reason: result,
           });
         }),
     );
@@ -452,7 +521,8 @@ async function verifiedRuntimeResponse(request, cached, pin) {
 }
 
 async function runtimeResponse(request) {
-  if (!(await isCurrentWorker())) return fetch(request, { cache: 'no-store' });
+  const policy = await workerPolicy();
+  if (policy === 'retired' || policy === 'superseded') return fetch(request, { cache: 'no-store' });
   const url = new URL(request.url);
   if (!RUNTIME_URL.test(url.pathname) || url.pathname.includes('..')) {
     return new Response('Invalid runtime asset', { status: 503 });
@@ -461,8 +531,12 @@ async function runtimeResponse(request) {
   const runtimeId = relative.split('/')[0];
   const path = relative.slice(runtimeId.length + 1);
   // Only a durable pin can authorize delivery from Cache Storage.
-  const storedPin = pinFor(await readPins(), runtimeId, path);
-  const pin = storedPin || pinFor(transientPins, runtimeId, path);
+  const storedPin = policy === 'active' ? pinFor(await readPins(), runtimeId, path) : null;
+  const livePin = transientPins?.runtimes?.[runtimeId]?.networkAuthorized
+    ? pinFor(transientPins, runtimeId, path)
+    : null;
+  const pin =
+    policy === 'unavailable' ? livePin : storedPin || pinFor(transientPins, runtimeId, path);
   if (!pin) return new Response('Runtime asset is not authorized for delivery', { status: 503 });
   if (storedPin) {
     try {
@@ -479,7 +553,10 @@ async function runtimeResponse(request) {
   if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) {
     throw new Error('Runtime network response does not match its trusted manifest pin');
   }
-  if (!(await isCurrentWorker())) return new Response('Offline analysis retired', { status: 503 });
+  const current = await workerPolicy();
+  if (current !== 'active' && (current !== 'unavailable' || pin !== livePin)) {
+    return new Response('Verified runtime delivery is unavailable', { status: 503 });
+  }
   const headers = new Headers(response.headers);
   headers.set('content-type', runtimeType(url.pathname));
   headers.set('x-hnefatafl-integrity', 'verified');

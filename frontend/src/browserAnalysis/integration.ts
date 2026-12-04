@@ -27,6 +27,7 @@ import {
 import {
   ANALYSIS_BUILD_ID,
   activeAnalysisStorageGeneration,
+  analysisControllerStorageGeneration,
   analysisShellCacheName,
   onAnalysisWorkerRetirement,
   prepareAnalysisShell,
@@ -173,6 +174,7 @@ interface ContextLease {
   policyMode: ExecutionPolicy['mode'];
   offlineSeconds: number;
   runtimeId: string;
+  storageGeneration: number;
   expiresAt: number;
 }
 
@@ -218,6 +220,7 @@ const modelLeases = new Map<
     sha256: string;
     publicationId: string;
     runtimeId: string;
+    storageGeneration: number;
     expiresAt: number;
   }
 >();
@@ -1074,7 +1077,11 @@ function policySignature(policy: ExecutionPolicy): string {
   });
 }
 
-function contextLeaseValid(input: LocalAnalysisInput, runtimeId: string): boolean {
+function contextLeaseValid(
+  input: LocalAnalysisInput,
+  runtimeId: string,
+  storageGeneration: number,
+): boolean {
   const lease = contextLeases.get(scopeKey(input));
   return Boolean(
     lease &&
@@ -1085,6 +1092,7 @@ function contextLeaseValid(input: LocalAnalysisInput, runtimeId: string): boolea
       lease.policyMode === input.policy.mode &&
       lease.offlineSeconds === input.policy.offlineAuthorizationSeconds &&
       lease.runtimeId === runtimeId &&
+      lease.storageGeneration === storageGeneration &&
       now() <= lease.expiresAt,
   );
 }
@@ -1093,6 +1101,7 @@ function modelLeaseValid(
   input: LocalAnalysisInput,
   model: ModelManifest,
   runtimeId: string,
+  storageGeneration: number,
 ): boolean {
   const lease = modelLeases.get(
     `${input.accountId ?? ''}:${model.publicationId}:${model.onnxSha256}`,
@@ -1103,8 +1112,25 @@ function modelLeaseValid(
       lease.sha256 === model.onnxSha256 &&
       lease.publicationId === model.publicationId &&
       lease.runtimeId === runtimeId &&
+      lease.storageGeneration === storageGeneration &&
       now() <= lease.expiresAt,
   );
+}
+
+async function offlineStorageGeneration(expected?: number): Promise<number | null> {
+  const policy = await analysisStoragePolicy();
+  if (!policy) return null;
+  if (policy.retired || (expected !== undefined && expected !== policy.generation)) {
+    void retireRuntime('Offline storage authorization changed');
+    throw failure(
+      'disabled',
+      'The deployment retired this browser analysis authorization',
+      false,
+      policy.retired ? 'offline-storage-retired' : 'offline-storage-superseded',
+      true,
+    );
+  }
+  return policy.generation;
 }
 
 async function ensureModels(
@@ -1909,6 +1935,9 @@ async function localAttempt(
       );
     }
   };
+  const observedOfflineGeneration = offline
+    ? await offlineStorageGeneration(contextLeases.get(scopeKey(input))?.storageGeneration)
+    : null;
   if (!offline && input.accountId) {
     // Retry a previously failed authentication invalidation *before* any fresh
     // account-scoped context, catalogue or grant is captured or persisted. The
@@ -1931,9 +1960,6 @@ async function localAttempt(
   // unavailable; a genuine offline start must wait for it, otherwise preparation
   // proceeds in the background without blocking the request.
   if (offline) {
-    if ((await analysisStoragePolicy())?.retired) {
-      throw failure('disabled', 'The deployment retired browser analysis storage', false);
-    }
     // A cold offline start (including browser-restart recovery) relies on the
     // worker for every runtime asset and for the application shell. Warm offline
     // execution in an already initialized process does not, and must keep
@@ -1959,10 +1985,16 @@ async function localAttempt(
     // no trusted pins for cached executable delivery.
     await prepareAnalysisShell();
   }
-  const storageGeneration =
-    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+  const storageGeneration = offline
+    ? observedOfflineGeneration
+    : typeof navigator !== 'undefined' && 'serviceWorker' in navigator
       ? await activeAnalysisStorageGeneration()
       : undefined;
+  const leaseGeneration =
+    storageGeneration ??
+    (offline ? contextLeases.get(scopeKey(input))?.storageGeneration : undefined) ??
+    analysisControllerStorageGeneration() ??
+    0;
   assertCurrent();
   assertCurrent();
   const stage = (value: LocalAnalysisStage) => input.onStage?.(value);
@@ -2013,7 +2045,7 @@ async function localAttempt(
     const stale =
       onlineValidationRequired ||
       now() - lastOnlineValidationAt > input.policy.offlineAuthorizationSeconds * 1000 ||
-      !contextLeaseValid(input, runtimeId);
+      !contextLeaseValid(input, runtimeId, leaseGeneration);
     if (stale) {
       await api.availability({ signal: input.signal });
       assertCurrent();
@@ -2046,6 +2078,7 @@ async function localAttempt(
         policyMode: input.policy.mode,
         offlineSeconds: input.policy.offlineAuthorizationSeconds,
         runtimeId,
+        storageGeneration: leaseGeneration,
         expiresAt: authorizationStartedAt + input.policy.offlineAuthorizationSeconds * 1000,
       });
       lastOnlineValidationAt = now();
@@ -2155,7 +2188,11 @@ async function localAttempt(
     // Recovery-shell repair is independent of grant issuance. At a bounded
     // online point, reconcile mandatory chunks and the persisted readiness
     // record without extending authorization.
-    if (Date.now() - lastRecoveryRepair > 300_000 && input.accountId) {
+    if (
+      storageGeneration !== null &&
+      Date.now() - lastRecoveryRepair > 300_000 &&
+      input.accountId
+    ) {
       lastRecoveryRepair = Date.now();
       const inventory = await loadRecoveryInventory();
       if (inventory) {
@@ -2207,8 +2244,8 @@ async function localAttempt(
         // unavailable or the grant could not be retained; they never outlive
         // their original online authorization.
         const warm =
-          contextLeaseValid(input, runtimeId) &&
-          (!model || modelLeaseValid(input, model, runtimeId));
+          contextLeaseValid(input, runtimeId, leaseGeneration) &&
+          (!model || modelLeaseValid(input, model, runtimeId, leaseGeneration));
         if (!warm) {
           throw failure(
             'unauthorized',
@@ -2227,6 +2264,7 @@ async function localAttempt(
           policyMode: input.policy.mode,
           offlineSeconds: input.policy.offlineAuthorizationSeconds,
           runtimeId,
+          storageGeneration: leaseGeneration,
           expiresAt: restored.expiresAt * 1000,
         });
         if (model) {
@@ -2235,12 +2273,16 @@ async function localAttempt(
             sha256: model.onnxSha256,
             publicationId: model.publicationId,
             runtimeId,
+            storageGeneration: leaseGeneration,
             expiresAt: restored.expiresAt * 1000,
           });
         }
         trimLeases();
       }
-    } else if (freshAuthorization || (model && !modelLeaseValid(input, model, runtimeId))) {
+    } else if (
+      freshAuthorization ||
+      (model && !modelLeaseValid(input, model, runtimeId, leaseGeneration))
+    ) {
       const issued = await issueOfflineGrant(
         input,
         context,
@@ -2305,6 +2347,7 @@ async function localAttempt(
           policyMode: input.policy.mode,
           offlineSeconds: input.policy.offlineAuthorizationSeconds,
           runtimeId,
+          storageGeneration: leaseGeneration,
           expiresAt: issued.expiresAt * 1000,
         });
         if (model) {
@@ -2313,6 +2356,7 @@ async function localAttempt(
             sha256: model.onnxSha256,
             publicationId: model.publicationId,
             runtimeId,
+            storageGeneration: leaseGeneration,
             expiresAt: issued.expiresAt * 1000,
           });
         }
@@ -2321,23 +2365,6 @@ async function localAttempt(
     }
   }
 
-  if (offline && !contextLeaseValid(input, runtimeId)) {
-    throw failure(
-      'unauthorized',
-      'Offline analysis authorization has expired for this position',
-      false,
-      'offline-authorization-expired',
-    );
-  }
-
-  if (offline && !contextLeaseValid(input, runtimeId)) {
-    throw failure(
-      'unauthorized',
-      'Offline analysis authorization expired before the search started',
-      false,
-      'offline-authorization-expired',
-    );
-  }
   if (authorizationRevision !== authorizationAtStart) {
     throw failure(
       'unauthorized',
@@ -2348,7 +2375,7 @@ async function localAttempt(
     );
   }
   stage('searching');
-  const ran = await exclusiveSearch(() => {
+  const ran = await exclusiveSearch(async () => {
     if (policyRevision !== expectedPolicy) {
       throw failure(
         'disabled',
@@ -2357,6 +2384,18 @@ async function localAttempt(
         'policy-changed',
         true,
       );
+    }
+    if (offline) {
+      await offlineStorageGeneration(leaseGeneration);
+      assertCurrent();
+      if (!contextLeaseValid(input, runtimeId, leaseGeneration)) {
+        throw failure(
+          'unauthorized',
+          'Offline analysis authorization expired before the search started',
+          false,
+          'offline-authorization-expired',
+        );
+      }
     }
     return runWithProvider(
       api,
@@ -2370,6 +2409,7 @@ async function localAttempt(
   assertCurrent();
   const result = ran.result;
   await validateResultIdentity(algorithm, state, result, settings, model, ran.provider);
+  if (offline) await offlineStorageGeneration(leaseGeneration);
   assertCurrent();
   if (model) {
     if (!offline) {
@@ -2387,6 +2427,7 @@ async function localAttempt(
             sha256: model.onnxSha256,
             publicationId: model.publicationId,
             runtimeId,
+            storageGeneration: leaseGeneration,
             expiresAt,
           });
           trimLeases();

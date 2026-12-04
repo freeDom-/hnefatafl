@@ -127,13 +127,15 @@ function workerGeneration(url: URL): number {
 export async function activeAnalysisStorageGeneration(): Promise<number | null> {
   const policy = await analysisStoragePolicy();
   if (!policy || policy.retired) return null;
+  const generation = analysisControllerStorageGeneration();
+  return generation !== null && generation !== policy.generation ? null : policy.generation;
+}
+
+export function analysisControllerStorageGeneration(): number | null {
   const controller = available() ? navigator.serviceWorker.controller : null;
-  if (controller) {
-    const url = new URL(controller.scriptURL, location.href);
-    if (url.pathname === ANALYSIS_SW_URL && workerGeneration(url) !== policy.generation)
-      return null;
-  }
-  return policy.generation;
+  if (!controller) return null;
+  const url = new URL(controller.scriptURL, location.href);
+  return url.pathname === ANALYSIS_SW_URL ? workerGeneration(url) : null;
 }
 
 async function waitForController(ms = CONTROLLER_TIMEOUT_MS): Promise<boolean> {
@@ -271,7 +273,13 @@ export function prepareAnalysisShell(options: { timeoutMs?: number } = {}): Prom
  */
 const PIN_TIMEOUT_MS = 5_000;
 
-export type PinPublication = 'published' | 'online-only' | 'failed';
+export type PinPublication =
+  | 'published'
+  | 'online-only'
+  | 'retired'
+  | 'superseded'
+  | 'unavailable'
+  | 'failed';
 
 /**
  * Publish the verified manifest identity to the controlling worker and wait for
@@ -323,17 +331,24 @@ export async function pinRuntimeAssets(
     const channel = new MessageChannel();
     const timer = setTimeout(() => {
       channel.port1.close();
-      resolve('failed');
+      resolve('unavailable');
     }, PIN_TIMEOUT_MS);
     channel.port1.onmessage = (event) => {
       if (event.data?.type !== 'PIN_RUNTIME_ACK' || event.data?.requestId !== requestId) return;
       clearTimeout(timer);
       channel.port1.close();
-      resolve(
-        event.data.ok === true
-          ? controllerBuild === BUILD_ID && event.data.persistent !== false
+      if (event.data.ok === true) {
+        resolve(
+          controllerBuild === BUILD_ID && event.data.persistent !== false
             ? 'published'
-            : 'online-only'
+            : 'online-only',
+        );
+        return;
+      }
+      const reason = event.data.reason;
+      resolve(
+        reason === 'retired' || reason === 'superseded' || reason === 'unavailable'
+          ? reason
           : 'failed',
       );
     };
@@ -345,7 +360,7 @@ export async function pinRuntimeAssets(
     } catch {
       clearTimeout(timer);
       channel.port1.close();
-      resolve('failed');
+      resolve('unavailable');
     }
   });
 }
