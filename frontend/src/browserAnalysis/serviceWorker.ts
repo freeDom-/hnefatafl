@@ -178,6 +178,23 @@ export function ensureAnalysisServiceWorker(
       }
       const policy = await analysisStoragePolicy();
       if (!policy) return false;
+      if (policy.retired) {
+        // Registering the same scope can cancel pending unregistration even if
+        // its install later fails. Require the current deployment's shell
+        // before asking the browser to reactivate this scope.
+        if (navigator.onLine === false) return false;
+        const response = await fetch('/index.html', {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (
+          !response.ok ||
+          response.headers.get('x-hnefatafl-analysis-worker') !== '1' ||
+          !(await response.text()).includes(`src="/assets/${BUILD_ID}"`)
+        ) {
+          return false;
+        }
+      }
       desiredGeneration = policy.generation + Number(policy.retired);
       const query = new URLSearchParams({ build: BUILD_ID });
       if (desiredGeneration > 0) query.set('generation', String(desiredGeneration));
