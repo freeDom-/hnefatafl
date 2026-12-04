@@ -1932,7 +1932,15 @@ async function holdAdmission(page) {
 
 async function partialRetirement(evidence, failure) {
   const id = await createGame();
-  const warm = await prepareGame(id);
+  const warm = await openGame(id);
+  evidence.preparation = await runLocal(warm, id);
+  if (evidence.preparation.category === "cancelled") {
+    evidence.preparationRetry = await runLocal(warm, id);
+  }
+  assert(
+    (evidence.preparationRetry ?? evidence.preparation).ok,
+    "The production integration must prepare an initial locally analyzed replay",
+  );
   const old = await currentWorker(warm);
   const scope = new URL(old.url()).origin + "/";
   const startingGeneration =
@@ -2456,6 +2464,11 @@ try {
   await launch();
   await login();
   const groups = options.groups?.split(",") ?? [...knownGroups.keys()];
+  knownGroups.set("deletion", [
+    "C5_failed_deletion",
+    "controlled cache deletion failure with a genuine retired-controller restart",
+    (evidence) => partialRetirement(evidence, "delete"),
+  ]);
   knownGroups.set("unregister", [
     "C5_failed_unregistration",
     "controlled unregistration failure with a genuine retired-controller restart",
