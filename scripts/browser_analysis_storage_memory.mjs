@@ -382,16 +382,21 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
         await api.loadHost(page);
         const first = await api.runPrepared(page, inputs.jarl);
         const active = await api.waitForReactivation(page, stored.generation);
+        const controller = await api.loadReactivatedController(
+          page,
+          active.generation,
+        );
         const restored = await run("jarl");
         return {
           ok:
             stored.retired &&
             active.generation > stored.generation &&
-            (first.ok || first.category === "disabled") &&
+            (first.ok || first.code === "disabled") &&
             restored.ok,
           retired: stored,
           activationAttempt: first,
           active,
+          controller,
           restored,
         };
       },

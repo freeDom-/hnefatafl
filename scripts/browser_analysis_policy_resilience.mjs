@@ -31,7 +31,7 @@ function observePolicyReads() {
   };
 }
 
-async function setReadFault(target, fail) {
+export async function setReadFault(target, fail) {
   await target.evaluate(observePolicyReads);
   return target.evaluate((fail) => {
     const stats = globalThis.__policyReadProbe;
@@ -302,32 +302,40 @@ async function durableWarmAuthorization(evidence, api) {
       freshId,
       "reauthorizationAttempt",
     );
-    evidence.reactivated = await api.poll(
-      () => api.storagePolicy(fresh),
-      (record) =>
-        record &&
-        !record.retired &&
-        record.generation > evidence.durable.generation,
-      "genuine reactivated deployment",
+    evidence.reactivated = await api.waitForReactivation(
+      fresh,
+      evidence.durable.generation,
     );
-    await fresh.waitForFunction((generation) => {
-      const script = navigator.serviceWorker.controller?.scriptURL;
-      return (
-        script &&
-        new URL(script).searchParams.get("generation") === String(generation)
-      );
-    }, evidence.reactivated.generation);
-    if (first.ok) evidence.reauthorized = first;
-    else await run(evidence, api, fresh, freshId, "reauthorized");
     await api.context().setOffline(true);
     try {
       evidence.superseded = await api.runPrepared(b, bInput);
     } finally {
       await api.context().setOffline(false);
     }
+    await a.close();
+    await b.close();
+    evidence.controller = await api.loadReactivatedController(
+      fresh,
+      evidence.reactivated.generation,
+    );
+    await run(evidence, api, fresh, freshId, "reauthorized");
+    const state = await api.snapshot(fresh);
+    const newlyIssued = state.stores.grants.find(
+      (row) => row.grant.payload.game_id === freshId,
+    );
+    evidence.freshPreparation = {
+      storageGeneration: newlyIssued?.storageGeneration,
+      readiness: state.stores.readiness,
+    };
     api.check(
       "Genuine reactivation does not authorize an old warm lease in the superseded generation",
-      evidence.reauthorized.ok &&
+      (first.ok || first.code === "disabled") &&
+        evidence.reauthorized.ok &&
+        newlyIssued?.storageGeneration === evidence.reactivated.generation &&
+        prepared(state, api.buildId, newlyIssued?.runtimeId, [
+          "base",
+          "recovery",
+        ]) &&
         evidence.reactivated?.generation > evidence.durable.generation &&
         !evidence.reactivated.retired &&
         !evidence.superseded.ok &&

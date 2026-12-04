@@ -481,6 +481,43 @@ async function ensureController(page) {
   );
 }
 
+async function waitForReactivation(page, retiredGeneration) {
+  return poll(
+    () => storagePolicy(page),
+    (state) => state && !state.retired && state.generation > retiredGeneration,
+    "genuine browser-analysis storage reactivation",
+  );
+}
+
+async function loadReactivatedController(page, generation) {
+  const expected = (script, generation) => {
+    if (!script) return false;
+    const url = new URL(script);
+    return (
+      url.pathname === "/analysis-sw.js" &&
+      Number(url.searchParams.get("generation") ?? 0) === generation
+    );
+  };
+  const controller = () =>
+    page.evaluate(() => navigator.serviceWorker.controller?.scriptURL ?? null);
+  const before = await controller();
+  if (!expected(before, generation)) {
+    const url = page.url();
+    // A client still owned by an unregistered worker may need a new document
+    // before Chromium can assign the installed registration to this scope.
+    await page.goto("about:blank");
+    await page.goto(url);
+  }
+  return {
+    before,
+    after: await poll(
+      controller,
+      (script) => expected(script, generation),
+      "current generation controls a fresh document",
+    ),
+  };
+}
+
 async function selectAnalytics(page) {
   await page.locator(".agent-analysis").waitFor({ state: "attached" });
   const moves = page
@@ -2434,6 +2471,7 @@ async function memoryScenario(evidence, profile) {
           Boolean(document.documentElement.dataset.workspace),
         );
       },
+      loadReactivatedController,
       measure,
       measureCacheWork,
       offlineGame: (id) => offlineGame(id, true, true),
@@ -2451,23 +2489,7 @@ async function memoryScenario(evidence, profile) {
           (state) => state?.retired,
           "genuine server-only storage retirement",
         ),
-      waitForReactivation: async (page, retiredGeneration) => {
-        const active = await poll(
-          () => storagePolicy(page),
-          (state) =>
-            state && !state.retired && state.generation > retiredGeneration,
-          "genuine browser-analysis storage reactivation",
-        );
-        await page.waitForFunction((generation) => {
-          const worker = navigator.serviceWorker.controller;
-          return (
-            worker &&
-            new URL(worker.scriptURL).searchParams.get("generation") ===
-              String(generation)
-          );
-        }, active.generation);
-        return active;
-      },
+      waitForReactivation,
       validate: (sample) => {
         const path = join(root, "spikes/browser_offline/memory_validation.py");
         const { status, stdout, stderr, error } = spawnSync(
@@ -2574,6 +2596,7 @@ try {
         deploy,
         direct,
         ensureController,
+        loadReactivatedController,
         localInput,
         noOptionalServer,
         observeServers,
@@ -2584,6 +2607,7 @@ try {
         runPrepared,
         snapshot,
         storagePolicy,
+        waitForReactivation,
         workerMessage,
       });
     },
