@@ -165,8 +165,12 @@ gate. Status `2` reports incomplete acceptance when a remaining metric such as
 live WASM heap capacity is unavailable. The raw report is saved in both cases.
 
 The seeded receipt restart regression remains available through
-`scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The
-actual-browser suite also stages a second verified runtime and asserts immutable
+`scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The final
+production [core report](../evaluation/browser-analysis/README.md#consolidated-production-checks)
+records the launcher and flags for all seven scenarios. For the cold neural
+scenario, the passing run used bundled Chromium with `--neural` and a fresh
+`--profile` directory created by `mktemp -d` under `/tmp`. The actual-browser
+suite also stages a second verified runtime and asserts immutable
 identity handling during activation. Source-checkout runtime staging requires
 `--development`. Never publish
 private checkpoints from a development tree. The E1 lifecycle sweep is covered by

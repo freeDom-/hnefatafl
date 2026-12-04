@@ -46,6 +46,24 @@ not offer analysis. Local 1v1 alternates two labelled seats and uses the same bo
 [Classic Table](../../assets/game/themes/classic-table-battlefield.jpg). See
 [gameplay](../gameplay.md).
 
+## Offline analysis recovery
+
+Opening a previously prepared game while disconnected can restore its read-only
+replay on the same device. Use **Previous position** and **Next position** to
+browse the replay, **Analyze this position** to evaluate it, and **Cancel
+analysis** to stop the current evaluation.
+
+The recovery page shows when authorization expires. When access ends, reconnect
+and reload to open the game again. If a required resource was
+removed or preparation was interrupted, use **Analytics** online to prepare the
+game before disconnecting again.
+
+![Classic Table offline recovery on desktop](../../assets/game/themes/offline-recovery-classic-desktop.jpg)
+
+[The King’s Table on a phone in German](../../assets/game/themes/offline-recovery-kings-mobile-de.jpg) ·
+[Iron Ash in phone landscape](../../assets/game/themes/offline-recovery-iron-landscape.jpg) ·
+[Saga Hall at large scale on 4K in German](../../assets/game/themes/offline-recovery-saga-4k-de.jpg).
+
 ## Online Play
 
 **Purpose:** authenticated lobby for creating, joining and resuming online games.

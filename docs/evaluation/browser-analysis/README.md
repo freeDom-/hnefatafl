@@ -266,39 +266,222 @@ measured HTTP request and worker-result ledgers establish local execution.
 
 ## Phase 6 sustained memory and final production regression
 
-The [policy storage run](evidence/browser-analysis-phase6-mm-policy-c26b84b-2026-12-04.json.gz)
-passed eight checks on clean `c26b84b`. The earlier
-[policy trials](evidence/browser-analysis-phase6-mm-policy-trials-c26b84b-2026-12-04.json.gz)
-record the retirement classification and browser handoff investigation.
+The sustained profiles and the first UI and policy checks used clean application
+revision `c26b84b36d8dac29fe89c1546f0932d891715476`
+with fingerprint `2123616052e725638827aeb120ca19dcff5b88e15a0fd4babb5e2c3c7adb9b08`.
+The worker SHA-256 is `1cd0837c9a404ab02fe0085ba7c9424295c5e90fcf3767a1353f67c676d086e7`.
+The final production regression uses clean application revision
+`9afe6f96a750375fd614144025e0c37043ef87ab` with fingerprint
+`58ac929803b8fda83d2738fb657c5ba23956978f109aa41a1fbfb7f172626eb9`. The later
+build changes the large-scale header height and the decoration in the suggested
+move text. The memory acceptance figures remain attributed to `c26b84b`.
+Raw reports record the probe source digests and launcher arguments. The
+storage, memory, UI and worker runs used headless Chromium 154.0.8037.57 with
+Playwright 1.64.1, Node 24.19.0 and Python 3.12.14 on Linux x86-64.
+The HMAC-validated loopback launcher used copies of the disposable schema 27
+Phase 6 fixture. The original runtime was `f3ecddcc933ef130`, the staged
+compatible replacement was `55a155d9e28d2f96`, and the structural Brandubh
+publication was `36bf245b9c50534a5cc26411`, with ONNX SHA-256
+`f8af6760257ee7d7f2443fad69eda3e1a976faea488988822441dd3e8b9f8a89`.
+[Fixture and probe commands](../../development/setup.md#browser-analysis-runtime-integration)
 
-The historical `f23d8bb` [10-minute](evidence/browser-analysis-phase6-mm-memory-10m-trial-f23d8bb-2026-12-04.json.gz)
+### Durable storage policy and warm authorization
+
+The [production policy probe](evidence/browser-analysis-phase6-mm-policy-9afe6f9-2026-12-04.json.gz)
+passed 8/8 on the final build and on the earlier
+[`c26b84b` build](evidence/browser-analysis-phase6-mm-policy-c26b84b-2026-12-04.json.gz).
+A controlled IndexedDB policy-read failure in an already-controlled page and
+worker allowed verified Jarl and bound neural
+searches with live deployment authorization. The probe independently checked
+asset size, MIME and SHA-256, rejected a wrong manifest digest, and observed
+zero optional server requests and no durable grants or offline readiness under
+the fault. Healthy storage prepared the verified runtime and recovery again.
+
+Warm authorization remained valid during an optional read failure when no
+retirement was known. Genuine server-only deployment retired generation 0.
+Two warm tabs missed the worker’s retirement notification. The first rejected
+its warm lease against the retired generation, and the second rejected its
+superseded lease after generation 1 took over. A fresh server-issued grant and
+new base and recovery readiness supported local analysis under the current
+controller.
+The [earlier trials](evidence/browser-analysis-phase6-mm-policy-trials-c26b84b-2026-12-04.json.gz)
+retain the controller handoff and evidence-selection failures.
+
+Final cold preparation took 9.79 seconds, with 96 page policy reads and 911
+worker policy reads. The five subsequent neural analyses took 105–141 ms each,
+with 15 page policy reads and zero worker policy reads in total. The raw report
+includes summed request intervals, which can overlap during preparation.
+
+### Sustained resource acceptance
+
+Both runs reserve 60 seconds for warmup. The workload keeps depth 3 Jarl on
+Brandubh, Tablut and Copenhagen and the published structural Brandubh neural
+advisor at 32 MCTS simulations. It exercises warm offline continuation,
+complete browser restart and cold neural restoration, cancellation and
+disposal, runtime replacement, native Chromium quota pressure and exact-grant
+repair, signed expiry, actual logout and reauthorization, and deployment
+retirement and reactivation.
+
+| Metric | 10 minutes | 30 minutes |
+| --- | --- | --- |
+| Measured window and raw trace | [601.779 s](evidence/browser-analysis-phase6-mm-memory-10m-c26b84b-2026-12-04.json.gz) | [1,801.061 s](evidence/browser-analysis-phase6-mm-memory-30m-c26b84b-2026-12-04.json.gz) |
+| RSS baseline → peak and growth limit | 951.11 MB → 1,289.99 MB (+338.88 MB, limit 237.78 MB) | 950.74 MB → 1,313.09 MB (+362.35 MB, limit 237.68 MB) |
+| RSS early → late mean and slope | 953.88 MB → 1,015.60 MB, +18.966 MB/min | 964.77 MB → 963.48 MB, +4.825 MB/min |
+| Page heap baseline → peak and growth limit | 7.76 MB → 12.37 MB (+4.61 MB, limit 1.94 MB) | 7.89 MB → 11.77 MB (+3.88 MB, limit 1.97 MB) |
+| Page heap early → late mean and slope | 7.75 MB → 9.42 MB, +0.254 MB/min | 7.71 MB → 9.37 MB, +0.065 MB/min |
+| RSS sample coverage | 590/600 (98.3%), max gap 11.000 s | 1,789/1,799 (99.4%), max gap 11.000 s |
+| Page heap sample coverage | 590/600 (98.3%), max gap 11.000 s | 1,789/1,799 (99.4%), max gap 11.000 s |
+| Peak persistent storage and analysis workers | 68.41 MB, 3 workers | 68.01 MB, 3 workers |
+| Local Jarl and neural completions | 431 Jarl, 142 neural | 1,445 Jarl, 480 neural |
+| Successful-progress intervals | 264 (minimum 150) | 862 (minimum 450) |
+| Completed lifecycle transitions | 8/8 | 8/8 |
+| Controlled cancellations, unexpected failures, optional server requests | 1, 0, 0 | 1, 0, 0 |
+| WASM heap capacity | Unavailable | Unavailable |
+| Probe exit status | 1 | 1 |
+
+Both full profiles passed computation, transition, sample coverage, disposal and
+absolute resource limits. RSS and JavaScript heap growth exceeded the existing
+limits in both profiles. After disposal, both runs measured zero dedicated
+analysis workers, neural sessions, managed runtime instances, outstanding
+runtime network and cache operations, downloads, reserved download bytes,
+admission locks and active runtime leases. The request ledger retained at most
+8,192 events and counted additional events independently. The 10-minute and
+30-minute runs observed 9,809 and 11,305 requests respectively. Exact scoped
+counters measured zero optional server analysis requests in both profiles.
+
+The first `c26b84b` trial opened another tab after cold recovery. Reusing the
+recovered tab reduced the renderer cohort at the subsequent RSS peaks from four
+to three processes. The final 10-minute RSS peak followed quota repair. The
+30-minute peak followed the signed-expiry transition, with about 929 MiB in
+renderers compared with about 611 MiB at the baseline. Its late mean RSS fell
+back to within 1.3 MB of the early mean. The JavaScript trace shows allocation
+steps and drops around initialization and reacquisition. After the measured
+windows, diagnostic garbage collection reduced the page heap from 10.57 to
+6.46 MB in the 10-minute run and from 11.25 to 6.53 MB in the 30-minute run. The
+measurements show reclaimable JavaScript allocations and transient renderer RSS
+peaks. The traces leave persistent native allocation growth unresolved.
+
+The established limits are 2 GiB browser/process RSS, 384 MiB JavaScript heap,
+96 MiB persistent storage, four analysis workers and growth no larger than the
+greater of 1 MiB or 25% of the first usable measured sample. JavaScript heap
+comes from the page CDP session. RSS sums the real process resident sizes
+returned for the Chromium process cohort. WASM capacity is unavailable through
+the pinned production worker protocols. Acceptance requires at least 80% usable
+observations, a maximum usable gap of one tenth of the window, and successful
+progress in both halves and at least 25% of measured sample intervals. The raw
+sample rows preserve the missing values, process cohorts, outstanding
+operations, leases, cache use and measured progress. The parent enforces
+measurable failures and retains the report. Exit status 2 is reserved for
+unmeasured acceptance after measurable checks have passed.
+
+The preliminary `f23d8bb` [10-minute](evidence/browser-analysis-phase6-mm-memory-10m-trial-f23d8bb-2026-12-04.json.gz)
 and [30-minute](evidence/browser-analysis-phase6-mm-memory-30m-trial-f23d8bb-2026-12-04.json.gz)
-trials exceeded both growth limits. The `c26b84b`
-[10-minute trial](evidence/browser-analysis-phase6-mm-memory-10m-trial-c26b84b-2026-12-04.json.gz)
-and [30-minute run](evidence/browser-analysis-phase6-mm-memory-30m-c26b84b-2026-12-04.json.gz)
-each completed their full window and all eight transitions. The probe returned
-exit status 1 when RSS and page heap growth exceeded the existing thresholds.
+profiles exceeded both growth limits. The 10-minute trial recorded one busy
+search. The 30-minute trial issued one unexpected grant request during repair
+and selected an obsolete runtime's grant for the expiry test. The next
+[c26b84b 10-minute trial](evidence/browser-analysis-phase6-mm-memory-10m-trial-c26b84b-2026-12-04.json.gz)
+completed all eight transitions and exposed both measurable failures through exit
+status 1. Its RSS peak occurred after quota repair, with four renderer processes
+present after cold recovery. Reusing the cold-recovery tab removed the extra
+probe navigation for the final runs. The later exact-grant checks bind game
+version, advisor revision, current runtime and durable generation.
 
-The [first UI run](evidence/browser-analysis-phase6-mm-ui-trial-c26b84b-2026-12-04.json.gz)
-passed all 48 offline recovery variants. It also exposed the height of account
-controls at large scale on 4K. Follow-up validation measures the loaded header
-and its placeholder while the real deferred chunk is pending.
+### Recovery UI and screenshots
 
-From a clean source snapshot with its production build and a fresh disposable
-fixture prepared with the pinned runtime and published structural model, run:
+The [production UI report](evidence/browser-analysis-phase6-mm-ui-9afe6f9-2026-12-04.json.gz)
+passes 69/69 checks on the final build. All 48 combinations cover four themes,
+English and German, and six viewport and density settings. Each case checks
+applied density, a square and responsive board, horizontal containment,
+visible keyboard focus, read-only Enter and Space interaction, live status and
+expiry formatted in `en-GB` or `de-DE` using the shared date formatter.
 
-```bash
-export PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/chromium
-flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_storage.mjs \
-  --build /tmp/phase6-production \
-  --data-dir /tmp/phase6-disposable-fixture \
-  --output /tmp/phase6-storage.json
-```
+Representative cases exercised a held real grant read, signed expiry, actual
+logout, cancellation with a genuine worker result held before publication,
+reconnection, unavailable policy storage, a missing mandatory cache entry,
+interrupted IndexedDB grant preparation, and successful cold repair with the
+origin stopped. The same build is used for the genuine receipt retirement
+pending presentation in the consolidated regression.
 
-Use fresh disposable fixtures for separate follow-ups. Supply the fixture password in `BROWSER_ANALYSIS_PASSWORD`. The probe starts
-and stops its validated listener and removes its owned profile. Use
-`--groups quota,writes,eviction,restart,retirement` for individual selections.
+The [earlier UI trial](evidence/browser-analysis-phase6-mm-ui-trial-c26b84b-2026-12-04.json.gz)
+had passed its 48 recovery variants and exposed a 70 px control group in a
+60 px header at large scale on 4K. On the final build, the application served
+its real deferred top-bar chunk after a controlled hold in fresh authenticated
+pages. The placeholder and loaded header measured 60 px on desktop and 96 px
+on 4K at large scale. The 4K controls measured 12.5–82.5 px within that header.
 
-Do not convert a software validation into a competitive or production claim. Read
-the roadmap's status table before assigning further work, and check current pull
-request/merge state because it is a point-in-time record.
+The shared documentation capture workflow produced four JPEGs. Visual review
+confirmed the localized replay, read-only board, move suggestion and expiry on
+Classic Table desktop, the King’s Table German phone, Iron Ash landscape and
+Saga Hall German 4K. The captures use Chromium viewport emulation. The raw
+report records each screenshot's SHA-256. [Interface guide and screenshots](../../game/interface/arena.md#offline-analysis-recovery)
+
+### Consolidated production checks
+
+The production core, genuine receipt and runtime ownership probes used bundled
+Chromium 156.0.8078.4. The authorization and worker probes used system Chromium
+154.0.8037.57. The [core report](evidence/browser-analysis-phase6-mm-core-9afe6f9-2026-12-04.json.gz)
+records seven fresh fixture runs and the earlier neural attempts on the same
+application build.
+
+| Scenario | Checks |
+| --- | ---: |
+| Brandubh cold offline Jarl | 27/27 |
+| Tablut cold offline Jarl | 27/27 |
+| Copenhagen cold offline Jarl | 27/27 |
+| Cold offline neural MCTS | 28/28 |
+| Origin-unreachable recovery | 27/27 |
+| Startup denial and restart | 12/12 |
+| Seeded outstanding receipt through restart | 12/12 |
+| **Total** | **160/160** |
+
+| Related production regression | Checks and record |
+| --- | --- |
+| Genuine receipt admission, exclusion and retirement-pending UI | [53/53](evidence/browser-analysis-phase6-mm-receipt-9afe6f9-2026-12-04.json.gz) |
+| Runtime ownership, concurrent pins and storage admission | [53/53](evidence/browser-analysis-phase6-mm-runtime-ownership-9afe6f9-2026-12-04.json.gz) |
+| Standalone residual authorization | [38/38](evidence/browser-analysis-phase6-mm-residual-authorization-9afe6f9-2026-12-04.json.gz) |
+| Extended authorization lifecycle | [63/66 recorded, stopped early](evidence/browser-analysis-phase6-mm-authorization-9afe6f9-2026-12-04.json.gz) |
+| Two-build worker lifecycle, cross-version browser rollback and retirement | [42/42](evidence/browser-analysis-phase6-mm-worker-9afe6f9-2026-12-04.json.gz) |
+| Verified online storage-policy failure and missed durable retirement | [8/8](evidence/browser-analysis-phase6-mm-policy-9afe6f9-2026-12-04.json.gz) |
+| Retained controller through cache deletion and registration failures | [4/4](evidence/browser-analysis-phase6-mm-retained-controller-9afe6f9-2026-12-04.json.gz) |
+
+The first neural attempt stopped when the test-only notification sender
+navigated to the root while disconnected. Later runs reused a same-origin
+replay page that had loaded offline and required a published neural estimate
+and persisted readiness. On both tested Chromium versions, the workspace
+profiles completed online neural analysis but retained only the smaller runtime
+files. The settled-replay trace recorded native `NetworkError` on writes of
+both ONNX Runtime WASM files. A fresh profile under `/tmp` on Chromium
+156.0.8078.4 stored both files, retained 48,102,237 bytes of verified runtime
+assets, and completed cold neural MCTS in 4.873 seconds. The core report
+retains each tested configuration and its outcome.
+
+The standalone authorization run verified genuine logout and reauthorization,
+signed expiry during real work and initialization, Chromium back-forward cache
+restoration, and deferred account forms. The extended run included the older
+controlled IndexedDB invalidation cases. Both cases observed injected write
+failures and retained denial markers. Their old-epoch assertions failed.
+The Jarl epoch advanced from 16 to 22 and the neural epoch from 33 to 42 while
+the barrier was active. Both cases subsequently reconciled, prepared fresh
+grants, and recovered local analysis offline, including 32-simulation neural
+MCTS. The fixture's genuine login rate limit stopped the combined run during
+the later exact-scope scenario. The historical [57/57 lifecycle run](evidence/browser-analysis-phase6-jj-authorization-lifecycle-56d7064-2026-12-03.json)
+and the [earlier final-build attempts](evidence/browser-analysis-phase6-mm-authorization-trial-9afe6f9-2026-12-04.json.gz)
+retain their separate outcomes.
+
+The worker probe used A `bb9a265`, B `9afe6f9` and the genuine Phase 5 build
+`2571a14`. It verified authenticated gameplay and local analysis during the
+transition. Phase 5 uses a compatible schema 26 fixture and the same browser
+profile, and the Phase 6 snapshots use schema 27 fixture data. A full production
+database rollback remains unverified.
+
+Initial JavaScript is **594,882 raw / 189,825 gzip bytes**. Initial CSS is
+**115,626 raw / 24,152 gzip bytes**. The build remains within the existing
+600,000 / 200,000 byte JavaScript and 150,000 / 35,000 byte CSS limits. The
+bundle manifest confirms deferred runtime, recovery, account forms and the
+Arena top bar. The five required Verify jobs appear on [PR #135](https://github.com/freeDom-/hnefatafl/pull/135/checks).
+
+Keep Phase 6 open. The sustained browser RSS and JavaScript heap growth gates
+failed, live WASM capacity was unavailable, and the extended authorization run
+did not complete. Physical devices, OS-level suspension, verified GPU execution,
+competitive-model strength, redistribution licensing, Copenhagen depth-5 and K10
+owner approval remain open.
