@@ -221,9 +221,47 @@ if (neural) {
     "neural analytics settings are saved",
     settingsResponse.status() === 200,
   );
+  // Prepare a settled replay. A gameplay reply on the mounted page changes the
+  // version and can cancel the first model and runtime preparation in flight.
+  if (!game.winner && game.players[game.turn]?.kind === "ai") {
+    const reply = await context.request.post(
+      `${baseUrl}/api/games/${game.id}/ai-move`,
+      {
+        data: { version: game.version },
+        headers,
+      },
+    );
+    if (!reply.ok())
+      throw new Error(`Gameplay reply failed: ${reply.status()}`);
+    game = await reply.json();
+    report.measurements.gameVersionBeforePreparation = game.version;
+  }
 }
 
 const page = record(await context.newPage(), "online");
+if (neural) {
+  await page.addInitScript(() => {
+    const put = Cache.prototype.put;
+    const operations = (globalThis.__coreNeuralCacheWrites = []);
+    Cache.prototype.put = async function (request, response) {
+      const path = new URL(
+        request instanceof Request ? request.url : request,
+        location.href,
+      ).pathname;
+      if (!/\/ort\/[^/]+\.wasm$/.test(path))
+        return put.call(this, request, response);
+      const operation = { path, status: "pending" };
+      if (operations.length < 16) operations.push(operation);
+      try {
+        await put.call(this, request, response);
+        operation.status = "stored";
+      } catch (error) {
+        operation.status = error.name;
+        throw error;
+      }
+    };
+  });
+}
 page.on("console", (message) => {
   if (process.env.P6_DEBUG)
     console.error("console:", message.type(), message.text());
@@ -425,6 +463,11 @@ check(
 );
 report.measurements.runtimeCacheBytes = prepared.runtimeCacheBytes;
 report.measurements.runtimeEntries = prepared.runtimeEntries;
+if (neural) {
+  report.measurements.neuralCacheWrites = await page.evaluate(
+    () => globalThis.__coreNeuralCacheWrites,
+  );
+}
 report.measurements.contextBytes = prepared.contextBytes;
 report.measurements.storageQuotaBytes = prepared.quotaBytes;
 report.measurements.storageUsageBytes = prepared.usageBytes;

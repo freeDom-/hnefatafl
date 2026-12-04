@@ -190,6 +190,14 @@ async function createGame() {
     headers: headers(),
   });
   require_('replay has a second authorized position', moved.status() === 200, await moved.text());
+  const replay = await moved.json();
+  if (!replay.winner && replay.players[replay.turn]?.kind === 'ai') {
+    const reply = await context.request.post(`${baseUrl}/api/games/${game.id}/ai-move`, {
+      data: { version: replay.version },
+      headers: headers(),
+    });
+    if (!reply.ok()) throw new Error(`Gameplay reply failed: ${reply.status()}`);
+  }
   const saved = await context.request.put(`${baseUrl}/api/games/${game.id}/analytics`, {
     data: {
       advisor: {
@@ -203,7 +211,7 @@ async function createGame() {
     headers: headers(),
   });
   require_('Jarl analytics settings are saved', saved.status() === 200, await saved.text());
-  // Let the disposable game's gameplay AI evaluation settle.
+  // Wait for the settled replay before mounting the production analysis UI.
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const current = await getJson(`/api/games/${game.id}`);
     const metrics = await getJson('/api/analysis/metrics');
