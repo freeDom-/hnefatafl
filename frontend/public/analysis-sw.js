@@ -629,6 +629,7 @@ async function networkFirst(request) {
         await withShellLock(async () => {
           if (!(await isCurrentWorker())) return;
           const cache = await caches.open(SHELL_CACHE);
+          if (!(await isCurrentWorker())) return;
           await admitAndStoreLocked(cache, SHELL_CACHE, request, response.clone(), bytes);
         });
       } catch {

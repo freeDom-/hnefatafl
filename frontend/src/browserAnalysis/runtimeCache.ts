@@ -47,6 +47,7 @@ export interface CacheStorageLike {
   open(name: string): Promise<CacheLike>;
   delete(name: string): Promise<boolean>;
   keys(): Promise<readonly string[]>;
+  match?(request: string, options: { cacheName: string }): Promise<Response | undefined>;
 }
 
 export interface CacheLike {
@@ -273,11 +274,15 @@ export class RuntimeAssetCache {
   }
 
   private async expectedFilesPresent(runtimeId: string, files: RuntimeFile[]): Promise<boolean> {
-    const cache = await this.bucket(false);
-    if (!cache) return false;
+    const storage = this.caches;
+    if (!storage) return false;
+    const cache = storage.match ? null : await this.bucket(false);
     try {
       for (const file of files) {
-        const response = await cache.match(runtimeAssetUrlFor(runtimeId, file.path));
+        const url = runtimeAssetUrlFor(runtimeId, file.path);
+        const response = storage.match
+          ? await storage.match(url, { cacheName: this.cacheName })
+          : await cache?.match(url);
         if (!response) return false;
         const raw = response.headers.get('x-hnefatafl-bytes');
         if (raw !== null) {

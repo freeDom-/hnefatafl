@@ -1711,6 +1711,10 @@ async function issueOfflineGrant(
     );
     if (!present) return null;
   }
+  // A fresh online context can repair storage without extending an applicable
+  // authorization. Revalidate the retained signature against that context.
+  const retained = await restoreOfflineGrant(input, context, runtimeId, revision, model);
+  if (retained) return retained;
   const denialVersion = offlineDenialVersion(input.accountId, scope);
   let stored;
   try {
