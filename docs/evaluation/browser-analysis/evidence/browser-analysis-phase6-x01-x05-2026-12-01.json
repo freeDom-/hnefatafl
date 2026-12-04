@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-01",
+  "scope": "Phase 6 integration corrections X01-X05",
+  "revision": {
+    "tested_commit": "0069bee5 (source working tree; committed in the X01-X05 correction commit)",
+    "clean": false,
+    "build_fingerprint": "0069bee59a8e9f49b0cea52ff6e35eddcb1cad3a8847c7ee57f8fc2ab00a9c02",
+    "application_build": "phase6-x05",
+    "runtime_identity": "manifest-pinned browser-analysis runtime, 2026-11-30 build",
+    "model_identity": "structural smoke model, unchanged"
+  },
+  "bundle_minified_raw_bytes": 599926,
+  "bundle_gzip_bytes": 191089,
+  "css_raw_bytes": 113117,
+  "results": [
+    {
+      "probe": "brandubh cold offline and complete restart",
+      "status": "pass",
+      "checks": 27,
+      "build_fingerprint": "0069bee59a8e9f49b0cea52ff6e35eddcb1cad3a8847c7ee57f8fc2ab00a9c02",
+      "notes": "Jarl, historical cursor, cold runtime and restart passed. No API response during offline work."
+    },
+    {
+      "probe": "outstanding server receipt blocks local analysis after restart",
+      "status": "pass",
+      "checks": 12,
+      "build_fingerprint": "0069bee59a8e9f49b0cea52ff6e35eddcb1cad3a8847c7ee57f8fc2ab00a9c02",
+      "notes": "Persisted receipt remains authoritative after complete browser restart."
+    },
+    {
+      "probe": "origin unreachable while navigator.onLine is true",
+      "status": "fail",
+      "build_fingerprint": "0069bee59a8e9f49b0cea52ff6e35eddcb1cad3a8847c7ee57f8fc2ab00a9c02",
+      "notes": "Direct loadOfflineRecovery returns the eligible session, and the startup helper observes a current transport failure and a valid session, but the rendered application still exposes the login surface. Browser-process entry selection remains open; URL and session-storage shortcuts were removed."
+    },
+    {
+      "probe": "startup denial and offline restart",
+      "status": "not completed",
+      "notes": "The probe was interrupted by the shared host restarting. Earlier W02 evidence passed on build 8c2a30dc; this revision's rerun is unverified."
+    }
+  ],
+  "implemented_corrections": {
+    "X01": "Fallback admission holds the per-position lock across the durable receipt reservation; invalid or inaccessible persistence fails closed instead of proving absence; non-blocking acquisition uses supported Web Locks semantics.",
+    "X02": "Online query and session-storage shortcuts removed. Startup transport classification is limited to network/status-0/bounded abort, explicit 401/403 invalidates, malformed/HTTP errors do not, and deferred recovery rechecks the session generation before applying state. Entry selection remains unresolved in the browser as recorded above.",
+    "X03": "Not completed in this correction.",
+    "X04": "Not completed in this correction.",
+    "X05": "Brandubh cold/restart and receipt probes rerun on the final build; two-build, quota, eviction, sustained-memory, UI and denied-restart evidence remain open."
+  },
+  "limitations": [
+    "No claim is made for Tablut, Copenhagen, neural MCTS or origin-unreachable entry on this exact build; their prior passing runs are preserved on build 5844c4d3.",
+    "Concurrent multi-tab production ownership and denied-startup restart were not rerun after the shared host restart.",
+    "X03 and X04 source corrections and production upgrade/rollback remain outstanding.",
+    "Structural smoke models are not competitive-model acceptance."
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-01",
+  "scope": "Phase 6 Y01-Y07 corrections",
+  "source_revision": "2c9204b88409b2cdaa44206af07d384a681159ff plus the Y01-Y07 correction changes in the same commit",
+  "build": {
+    "fingerprint": "c2a9e321168a79f46a5b0fae4911bbd0f0ee825c2475ac346d2494928b99094b",
+    "javascript_raw": 599961,
+    "javascript_gzip": 191088,
+    "css_raw": 115563,
+    "budget": "passes unchanged",
+    "css_gzip": 24116
+  },
+  "software_validation": [
+    {
+      "check": "startup pending state does not expose login before the recovery decision",
+      "status": "pass",
+      "test": "frontend/src/AuthRecovery.test.tsx"
+    },
+    {
+      "check": "definitive no-recovery decision shows ordinary login only afterwards",
+      "status": "pass",
+      "test": "frontend/src/AuthRecovery.test.tsx"
+    },
+    {
+      "check": "retirement ownership, durable conflicts, capacity, stale settlement and cancellation",
+      "status": "pass",
+      "tests": 43,
+      "test": "frontend/src/analysisRetirements.test.ts"
+    },
+    {
+      "check": "runtime cache byte accounting and service-worker inventory limits",
+      "status": "pass",
+      "test": "frontend/src/browserAnalysis/runtimeCache.test.ts; type checks"
+    },
+    {
+      "check": "deferred ArenaTopBar has a stable desktop placeholder; hover does not shift Saga controls",
+      "status": "pass",
+      "test": "frontend/src/ArenaShell.tsx; Playwright arena-final classic-table 1920 and Saga tests"
+    }
+  ],
+  "production_validation": {
+    "status": "not completed on this revision",
+    "blocker": "The shared host restarted and the disposable backend database, persistent Chromium profile, browser runtime and structural model were lost. Reconstructing and activating the complete fixture was not possible within this correction.",
+    "unverified": [
+      "origin-unreachable entry with a real prepared grant and complete browser restart",
+      "cold Jarl Brandubh, Tablut and Copenhagen",
+      "cold neural MCTS",
+      "startup denial followed by offline restart",
+      "concurrent multi-tab ownership",
+      "two-build upgrade and rollback",
+      "quota exhaustion, browser eviction and concurrent pin inventories",
+      "UI themes, localization, scales and screenshots"
+    ]
+  },
+  "root_cause_y01": "The startup catch set loading=false in a finally block while recovery was still asynchronously loading. React first rendered the ordinary login form; the probe observed that h1 before the recovery state applied. The startup effect now waits for the single recovery decision and keeps the pending surface until it completes.",
+  "limitations": [
+    "Software tests prove the lifecycle and rendering order, not a production-browser recovery entry.",
+    "No Y-build production result is claimed. Earlier X-build Brandubh 27/27 and receipt 12/12 evidence remains valid only for that build.",
+    "Y02/Y04 cross-version, quota and eviction behavior is not production-validated.",
+    "Y03 still does not provide atomic server-capable ownership without Web Locks; such environments fail safely.",
+    "Structural smoke models remain non-competitive."
+  ]
+}

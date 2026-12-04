@@ -74,6 +74,13 @@ const LEGACY_PRE_ADMISSION_CODES = new Set([
   'analysis_rate_capacity',
 ]);
 
+/**
+ * Failures reported after work was admitted. They never prove that no
+ * computation started and therefore never authorise replacement work or restore
+ * an explicit retry intent. A synchronous wait timeout may still be running.
+ */
+const POST_ADMISSION_CODES = new Set(['analysis_wait_timeout', 'analysis_interrupted']);
+
 function confirmedPreAdmissionRejection(error: unknown): boolean {
   const status = (error as { status?: number })?.status;
   const code = (error as { code?: string })?.code;
@@ -516,7 +523,13 @@ export function useGameAnalysis(
           return;
         }
         const status = (error as { status?: number })?.status;
-        const temporary = status === 503 || status === 429;
+        // A waiting timeout (504) means admitted work may still be running; keep
+        // bounded observation but never treat it as fresh admission evidence.
+        const temporary =
+          status === 503 ||
+          status === 504 ||
+          status === 429 ||
+          POST_ADMISSION_CODES.has(code ?? '');
         const retry = temporary && failures < 8 && Date.now() + 1000 < retryDeadline;
         if (!retry) {
           setRequest((previous) => ({

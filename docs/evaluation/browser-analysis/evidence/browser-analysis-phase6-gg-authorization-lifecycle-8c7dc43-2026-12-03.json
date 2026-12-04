@@ -1,0 +1,265 @@
+{
+  "schema": 1,
+  "scenario": "authorization lifecycle: failed invalidation, reauthorization and recovery (A1)",
+  "baseUrl": "http://127.0.0.1:8840",
+  "dataDir": "/tmp/gg-auth-data",
+  "target": {
+    "port": 8840,
+    "fixtureDir": "/tmp/gg-auth-data",
+    "launcher": {
+      "pid": 109421,
+      "nonce": "531cff33a5a542d6aed78a5f4b9d283d",
+      "startedAt": 1796295694641.4976,
+      "holdAdvisor": false,
+      "fixtureFingerprint": "28c8a1768a38931e41e9cc6cf22a587689230814a4e6bcf1d9e3660264ebfd14"
+    }
+  },
+  "build": {
+    "schema": 1,
+    "revision": "8c7dc43a455ecbb7135d216275b7ce99ae683726",
+    "dirty": false,
+    "git": true,
+    "fingerprint": "7488e245d818c6e5f4949c53689b8760683d2982e0ec7f19ec11d0dd1da42740",
+    "builtAt": "2026-12-03T11:01:29.655Z"
+  },
+  "environment": {
+    "node": "v22.23.4",
+    "platform": "linux-x64",
+    "chromium": "156.0.8078.4"
+  },
+  "phases": {
+    "prepared": {
+      "epoch": 0,
+      "grants": [
+        {
+          "account": "8a2142fcab0b410087beb08abf888980",
+          "epoch": 0,
+          "key": "8a2142fcab0b410087beb08a"
+        }
+      ],
+      "markers": []
+    },
+    "failedInvalidation": {
+      "injected": 1
+    },
+    "afterFailure": {
+      "epoch": 0,
+      "grants": [
+        {
+          "account": "8a2142fcab0b410087beb08abf888980",
+          "epoch": 0,
+          "key": "8a2142fcab0b410087beb08a"
+        }
+      ],
+      "markers": [
+        "hnefatafl-analysis-denial-v1:8a2142fcab0b410087beb08abf888980:global:567c9872-8c75-4205-a9b6-87b7e9c0e78c"
+      ]
+    },
+    "afterLogin": {
+      "epoch": 0,
+      "grants": [
+        {
+          "account": "8a2142fcab0b410087beb08abf888980",
+          "epoch": 0,
+          "key": "8a2142fcab0b410087beb08a"
+        }
+      ],
+      "markers": [
+        "hnefatafl-analysis-denial-v1:8a2142fcab0b410087beb08abf888980:global:567c9872-8c75-4205-a9b6-87b7e9c0e78c"
+      ]
+    },
+    "offlineBeforeFresh": {
+      "heading": "HNEFATAFL"
+    },
+    "fresh": {
+      "epoch": 1,
+      "grants": [
+        {
+          "account": "8a2142fcab0b410087beb08abf888980",
+          "epoch": 1,
+          "key": "8a2142fcab0b410087beb08a"
+        }
+      ],
+      "markers": []
+    },
+    "offlineFresh": {
+      "heading": "Offline analysis recovery"
+    }
+  },
+  "checks": [
+    {
+      "name": "account game is created",
+      "ok": true,
+      "detail": "{\"id\":\"f970fafbdd7c4f9bb6a93181a8fc79a5\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"8a2142fcab0b410087beb08abf888980\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":727564755,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":727564755,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-03T11:03:00.068974+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":3,\"target\":4},{\"source\":3,\"target\":5},{\"source\":10,\"target\":9},{\"source\":10,\"target\":8},{\"source\":10,\"target\":7},{\"source\":10,\"target\":11},{\"source\":10,\"target\":12},{\"source\":10,\"target\":13},{\"source\":21,\"target\":14},{\"source\":21,\"target\":7},{\"source\":21,\"target\":28},{\"source\":21,\"target\":35},{\"source\":22,\"target\":15},{\"source\":22,\"target\":8},{\"source\":22,\"target\":1},{\"source\":22,\"target\":29},{\"source\":22,\"target\":36},{\"source\":22,\"target\":43},{\"source\":26,\"target\":19},{\"source\":26,\"target\":12},{\"source\":26,\"target\":5},{\"source\":26,\"target\":33},{\"source\":26,\"target\":40},{\"source\":26,\"target\":47},{\"source\":27,\"target\":20},{\"source\":27,\"target\":13},{\"source\":27,\"target\":34},{\"source\":27,\"target\":41},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":45,\"target\":44},{\"source\":45,\"target\":43},{\"source\":45,\"target\":46},{\"source\":45,\"target\":47}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "replay has a second authorized position",
+      "ok": true,
+      "detail": "{\"id\":\"f970fafbdd7c4f9bb6a93181a8fc79a5\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"8a2142fcab0b410087beb08abf888980\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":727564755,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":727564755,\"moves\":[{\"source\":3,\"target\":2,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d7 → c7\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-03T11:03:00.068974+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":17,\"target\":16},{\"source\":17,\"target\":15},{\"source\":17,\"target\":14},{\"source\":17,\"target\":18},{\"source\":17,\"target\":19},{\"source\":17,\"target\":20},{\"source\":23,\"target\":16},{\"source\":23,\"target\":9},{\"source\":23,\"target\":30},{\"source\":23,\"target\":37},{\"source\":23,\"target\":44},{\"source\":25,\"target\":18},{\"source\":25,\"target\":11},{\"source\":25,\"target\":4},{\"source\":25,\"target\":32},{\"source\":25,\"target\":39},{\"source\":25,\"target\":46},{\"source\":31,\"target\":30},{\"source\":31,\"target\":29},{\"source\":31,\"target\":28},{\"source\":31,\"target\":32},{\"source\":31,\"target\":33},{\"source\":31,\"target\":34}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "Jarl analytics settings are saved",
+      "ok": true,
+      "detail": "{\"advisor\":{\"name\":\"Jarl advisor\",\"kind\":\"ai\",\"profile_id\":\"alpha_beta\",\"profile_name\":\"Jarl\",\"config\":{\"algorithm\":\"alpha_beta\",\"seed\":727564755,\"time_limit\":1.0,\"evaluation\":\"heuristic\",\"heuristic\":\"shield_maiden\",\"depth\":3},\"rune\":\"ᚦ\"},\"time_limit\":5.0,\"show_win_chances\":true,\"revision\":1,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}"
+    },
+    {
+      "name": "a valid offline grant and canonical context were persisted",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "8a2142fcab0b410087beb08abf888980",
+            "epoch": 0,
+            "key": "8a2142fcab0b410087beb08a"
+          }
+        ],
+        "markers": []
+      }
+    },
+    {
+      "name": "the deterministic IndexedDB barrier fired",
+      "ok": true,
+      "detail": {
+        "injected": 1
+      }
+    },
+    {
+      "name": "the fail-closed denial marker survives the failed logout invalidation",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "8a2142fcab0b410087beb08abf888980",
+            "epoch": 0,
+            "key": "8a2142fcab0b410087beb08a"
+          }
+        ],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:8a2142fcab0b410087beb08abf888980:global:567c9872-8c75-4205-a9b6-87b7e9c0e78c"
+        ]
+      }
+    },
+    {
+      "name": "the obsolete offline grant and epoch remain persisted after the failed logout",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "8a2142fcab0b410087beb08abf888980",
+            "epoch": 0,
+            "key": "8a2142fcab0b410087beb08a"
+          }
+        ],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:8a2142fcab0b410087beb08abf888980:global:567c9872-8c75-4205-a9b6-87b7e9c0e78c"
+        ]
+      }
+    },
+    {
+      "name": "re-authentication preserves fail-closed evidence until fresh preparation reconciles it",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "8a2142fcab0b410087beb08abf888980",
+            "epoch": 0,
+            "key": "8a2142fcab0b410087beb08a"
+          }
+        ],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:8a2142fcab0b410087beb08abf888980:global:567c9872-8c75-4205-a9b6-87b7e9c0e78c"
+        ]
+      }
+    },
+    {
+      "name": "the obsolete grant is still present but denied after re-authentication",
+      "ok": true,
+      "detail": {
+        "oldEpoch": 0,
+        "afterLogin": {
+          "epoch": 0,
+          "grants": [
+            {
+              "account": "8a2142fcab0b410087beb08abf888980",
+              "epoch": 0,
+              "key": "8a2142fcab0b410087beb08a"
+            }
+          ],
+          "markers": [
+            "hnefatafl-analysis-denial-v1:8a2142fcab0b410087beb08abf888980:global:567c9872-8c75-4205-a9b6-87b7e9c0e78c"
+          ]
+        }
+      }
+    },
+    {
+      "name": "no obsolete offline authorization is restored before fresh preparation",
+      "ok": true,
+      "detail": "HNEFATAFL"
+    },
+    {
+      "name": "fresh preparation reconciles the retained invalidation before issuing a grant",
+      "ok": true,
+      "detail": {
+        "fresh": {
+          "epoch": 1,
+          "grants": [
+            {
+              "account": "8a2142fcab0b410087beb08abf888980",
+              "epoch": 1,
+              "key": "8a2142fcab0b410087beb08a"
+            }
+          ],
+          "markers": []
+        },
+        "oldEpoch": 0
+      }
+    },
+    {
+      "name": "fresh applicable authorization persisted an epoch-bound grant with no obsolete-epoch record",
+      "ok": true,
+      "detail": {
+        "fresh": {
+          "epoch": 1,
+          "grants": [
+            {
+              "account": "8a2142fcab0b410087beb08abf888980",
+              "epoch": 1,
+              "key": "8a2142fcab0b410087beb08a"
+            }
+          ],
+          "markers": []
+        },
+        "oldEpoch": 0
+      }
+    },
+    {
+      "name": "a later applicable authorization leaves an unrelated scoped denial enforced",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "the newly prepared authorization restores the offline recovery surface",
+      "ok": true,
+      "detail": "Offline analysis recovery"
+    },
+    {
+      "name": "recovery analysis succeeds with the fresh authorization",
+      "ok": true,
+      "detail": "Winning chances\n\nFor the current player: Attackers\n\nMove advisor\nJarl advisor\n52.9%\nHeuristic estimate · depth 3 / 3\n\n↗\nSuggested move: d6 → d5\n\nAgent estimates; draws count as half. These are not calibrated winning probabilities."
+    },
+    {
+      "name": "the fresh offline analysis needed no successful API response",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "measurements": {
+    "preparationMs": 5498,
+    "freshPreparationMs": 7094
+  },
+  "command": "node /root/.local/share/pi-worktrees/20261129005530/browser-analysis-p6-worktree-20261129/scripts/verify_browser_analysis_authorization_lifecycle.mjs --base-url http://127.0.0.1:8840 --dist frontend/dist --data-dir /tmp/gg-auth-data --control-dir /tmp/gg-auth-control --output /tmp/gg-auth-report-final.json"
+}

@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "kind": "phase6-v01-v07-software-corrections",
+  "recorded_at": "2026-11-30T23:00:00Z",
+  "probe_revision": "3b824b7d696fb92e78560c8a0c4f2098a25c3abb",
+  "probe_worktree_dirty": true,
+  "build": {
+    "fingerprint": "0624688a292356cf1bfa77bf4334a75288720eb16140512a189f3ff5688de607",
+    "javascript_raw_bytes": 599990,
+    "javascript_gzip_bytes": 191031,
+    "css_raw_bytes": 115551,
+    "css_gzip_bytes": 24114,
+    "javascript_raw_budget": 600000,
+    "javascript_gzip_budget": 200000,
+    "note": "budgets unchanged; 10 raw bytes remain"
+  },
+  "software_corrections": {
+    "V01": "durable local-execution claim under the shared retirement lock; conflicting fallback admission rejected; claim expiry is never retirement; persisted record identity validated against the storage key",
+    "V02": "single ingestion/dedup path delivers each accepted invalidation to every subscriber; consuming does not rebroadcast; distinct later revocations are not time-coalesced; context reads enforce the account epoch; startup explicit denial clears cached offline identity",
+    "V03": "desired build-specific registration/update is requested even when an older owned registration exists; update success means expected controller control; waiting activation is not forced for older tabs",
+    "V04": "recovery readiness stores mandatory warmed URLs and rechecks them; shell cache has an aggregate byte budget; readiness is not recorded on failed imports/writes",
+    "V05": "service-worker pin read-modify-write is serialized; conflicting immutable pins are rejected; validation and post-write acknowledgment are bounded"
+  },
+  "validation": {
+    "software": "TypeScript and 1,941 frontend tests passed before the final V edits; targeted invalidation/retirement/Auth tests pass after the edits; full suite and CI to be confirmed on the pushed head",
+    "production_rerun": "not completed",
+    "blocker": "the shared validation host's filesystem stopped completing Python interpreter startup (python3 -c and the FastAPI import hung for >90 s; Node and already-running processes still worked), so the backend and production-browser probes could not be restarted for this pass",
+    "previous_production_evidence": "browser-analysis-phase6-u01-u10-2026-11-30.json (build 5f82e4dd...) remains the latest production-browser cold-offline/restart result"
+  },
+  "not_claimed": [
+    "V01 seeded outstanding-receipt restart production probe (still not reproduced)",
+    "V02 startup explicit denial followed by offline restart in production",
+    "V03 two-build worker update/rollback with older tabs",
+    "V04 real quota/eviction and interrupted upgrade recovery",
+    "V05 deterministic concurrent pin publication in a production worker",
+    "V06 recovery when the origin is unreachable while navigator.onLine is true",
+    "V07 expiry/revocation during preparation, sustained-memory transitions, screenshots"
+  ],
+  "remaining_limitations": [
+    "origin unreachable while navigator.onLine is true still falls back to login",
+    "seeded outstanding-receipt probe did not reproduce after restart",
+    "two-build update/rollback, live expiry/revocation restart, quota/eviction and sustained-memory gates remain open"
+  ]
+}

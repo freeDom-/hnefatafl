@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "date": "2026-12-01",
+  "scope": "Phase 6 EE01-EE06 targeted acceptance corrections",
+  "build_fingerprint": "46cc949343c12feb129d62d305ee7875fd2facc987f572dc2c9e78107c6994ec",
+  "build": {
+    "javascript_raw": 599926,
+    "javascript_gzip": 191075,
+    "css_raw": 115563
+  },
+  "runtime": {
+    "runtime_id": "6a47df4522aa6003",
+    "model": "structural smoke 4x0, 32 MCTS iterations"
+  },
+  "probes": [
+    {
+      "name": "Brandubh cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Tablut cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Copenhagen cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Cold neural MCTS",
+      "checks": 28,
+      "passed": 28
+    },
+    {
+      "name": "Origin unreachable",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Startup denial + offline restart",
+      "checks": 12,
+      "passed": 12
+    },
+    {
+      "name": "Outstanding receipt after restart",
+      "checks": 12,
+      "passed": 12
+    }
+  ],
+  "implemented": {
+    "EE01": "Denial markers use identity-unique storage keys; empty snapshots clear nothing, malformed/unavailable snapshots clear nothing, and clearance removes only exact captured tokens. Concurrent writes cannot be deleted by older clearance.",
+    "EE02": "Exceptional disposal now retains the captured lease until downloads settle, matching ordinary incomplete-drain disposal.",
+    "EE04": "Visible recovery revalidates signed authorization/epoch/denial state on restore, focus, visibility, before admission and before result publication."
+  },
+  "validation": {
+    "focused": "220 focused tests pass including empty-snapshot, malformed-evidence and lease-drain regressions",
+    "production": "160 core checks pass on the recorded build",
+    "not_completed": [
+      "Genuine server-issued receipt production lifecycle",
+      "Real two-tab runtime admission/eviction",
+      "Quota/eviction, interrupted preparation, controlled invalidation failure",
+      "Two-build worker upgrade/rollback and Phase 5 rollback",
+      "Sustained-memory and full UI screenshot matrix"
+    ],
+    "provenance": {
+      "revision": "d67cb7c8ac82d951d86e0787e1769f9e6529f97c",
+      "dirty": false,
+      "fingerprint": "46cc949343c12feb129d62d305ee7875fd2facc987f572dc2c9e78107c6994ec"
+    }
+  },
+  "limitations": [
+    "EE03 and most EE05 production resilience scenarios remain open.",
+    "No claim is made for unperformed storage, multi-tab or deployment-lifecycle probes.",
+    "Structural smoke model is not competitive-model acceptance."
+  ],
+  "source_revision": "d67cb7c8ac82d951d86e0787e1769f9e6529f97c"
+}

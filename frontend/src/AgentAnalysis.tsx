@@ -64,6 +64,9 @@ export default function AgentAnalysis({
     integrity: t('Analysis resources failed a safety check.'),
     offline: t('This position is not available offline yet.'),
     unauthorized: t('Analysis authorization is no longer valid.'),
+    'retirement-pending': t(
+      'A previous server analysis may still be running. Reconnect or retry shortly.',
+    ),
     cancelled: t('Analysis was cancelled.'),
     'policy-changed': t('Analysis settings changed. Retry to use the updated policy.'),
     'revision-stale': t('Analysis settings changed. Retry to use the updated policy.'),
@@ -242,7 +245,6 @@ export default function AgentAnalysis({
       </>
       {report?.hint && (
         <p className="analysis-hint">
-          <span aria-hidden="true">↗</span>
           {t('Suggested move: {from} → {to}', {
             from: coordinate(report.hint.move.source, game.size),
             to: coordinate(report.hint.move.target, game.size),

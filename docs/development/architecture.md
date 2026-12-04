@@ -17,7 +17,7 @@ authoritative engine serves local play, online games, analysis, training and rep
 | [SQLite storage](database/README.md) | Accounts, games, result/rating ledgers, progression, tournaments, jobs/models metadata |
 | React client | Arena/Workshop UI, board rendering, replay, forms, themes and accessibility |
 | Remote worker | Outbound CLI supervising training jobs and AI Testing comparisons under leases |
-| Browser analysis runtime | Opt-in pinned Pyodide/ORT Web execution of the shared engine/search (not a second rules engine) |
+| Browser analysis runtime | Opt-in pinned Pyodide/ORT Web execution of the shared engine/search (not a second rules engine); Phase 6 adds verified persistent runtime assets, narrow service-worker delivery and server-issued offline grants |
 
 ## Boundaries
 
