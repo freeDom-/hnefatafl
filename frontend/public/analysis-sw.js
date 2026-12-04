@@ -37,14 +37,79 @@ const SHELL_META = '/__analysis_shell_policy__';
 const PINS = '/__analysis_runtime_pins__';
 const MANDATORY = '/__analysis_mandatory__';
 const WORKER_POLICY = 'x-hnefatafl-analysis-worker';
-let pinQueue = Promise.resolve();
+const GENERATION = Number(new URL(self.location.href).searchParams.get('generation') ?? 0);
+const STORAGE_POLICY_KEY = 'storage-policy';
+const RUNTIME_ADMISSION = 'hnefatafl-analysis-runtime-admission-v1';
+const RUNTIME_LEASE = 'hnefatafl-analysis-active-runtime-v1:';
+const shellReader = { match: (request) => caches.match(request, { cacheName: SHELL_CACHE }) };
+let policyDatabase;
+let retiredHere = false;
 let retirement;
+let cleanup;
+let cleanupAttempt = 0;
+let transientPins;
 
-/** Serialize pin read-modify-write so concurrent acknowledgments cannot overwrite. */
-function withPinLock(task) {
-  const run = pinQueue.then(task, task);
-  pinQueue = run.catch(() => undefined);
-  return run;
+// This classic worker and storage.ts share the analysis database and policy record.
+function openPolicyDatabase() {
+  policyDatabase ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('hnefatafl-browser-analysis', 2);
+    request.onupgradeneeded = () => {
+      for (const name of ['artifacts', 'metadata', 'contexts', 'grants']) {
+        if (!request.result.objectStoreNames.contains(name)) {
+          request.result.createObjectStore(name, { keyPath: 'key' });
+        }
+      }
+    };
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => {
+        database.close();
+        policyDatabase = undefined;
+      };
+      resolve(database);
+    };
+    request.onerror = request.onblocked = () => reject(new Error('Analysis storage unavailable'));
+  }).catch((error) => {
+    policyDatabase = undefined;
+    throw error;
+  });
+  return policyDatabase;
+}
+
+async function storagePolicy(change) {
+  try {
+    const database = await openPolicyDatabase();
+    return await new Promise((resolve, reject) => {
+      const tx = database.transaction('metadata', change ? 'readwrite' : 'readonly');
+      const store = tx.objectStore('metadata');
+      const request = store.get(STORAGE_POLICY_KEY);
+      let policy;
+      request.onsuccess = () => {
+        const stored = request.result ?? { generation: 0, retired: false };
+        if (
+          !Number.isSafeInteger(stored.generation) ||
+          stored.generation < 0 ||
+          typeof stored.retired !== 'boolean'
+        ) {
+          tx.abort();
+          return;
+        }
+        const updated = change?.(stored);
+        if (updated) store.put({ key: STORAGE_POLICY_KEY, ...updated });
+        policy = updated ?? stored;
+      };
+      tx.oncomplete = () => resolve(policy);
+      tx.onabort = tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function isCurrentWorker() {
+  if (retiredHere) return false;
+  const policy = await storagePolicy();
+  return !retiredHere && policy?.generation === GENERATION && !policy.retired;
 }
 const APP_ROUTE =
   /^\/(?:games\/|history\/|play|watch\/|online\/games\/|dashboard|offline-recovery)/;
@@ -88,20 +153,9 @@ async function readJson(cache, key) {
   }
 }
 
-async function writeJson(cache, key, value) {
-  await cache.put(
-    key,
-    new Response(JSON.stringify(value), {
-      status: 200,
-      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
-    }),
-  );
-}
-
 async function readPins() {
   try {
-    const cache = await caches.open(SHELL_CACHE);
-    const value = await readJson(cache, PINS);
+    const value = await readJson(shellReader, PINS);
     return value && value.schema === 2 && value.runtimes && typeof value.runtimes === 'object'
       ? value
       : null;
@@ -126,51 +180,68 @@ async function sha256Hex(bytes) {
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
-      try {
-        const response = await fetch(SHELL, { credentials: 'same-origin', cache: 'no-store' });
-        if (!response.ok) throw new Error('Mandatory application shell response failed');
-        if (response.headers.get(WORKER_POLICY) !== '1')
-          throw new Error('The deployment does not support offline analysis');
-        // A shell without a security policy must not become an offline HTML
-        // response; installation fails closed and is retried by the browser.
-        const headers = {};
-        for (const name of SECURITY_HEADERS) {
-          const value = response.headers.get(name);
-          if (value) headers[name] = value;
-        }
-        if (!headers['content-security-policy'])
-          throw new Error('Mandatory application shell has no CSP');
-        const body = await response.clone().text();
-        if (!body.includes(`src="/assets/${BUILD}"`))
-          throw new Error('The application shell belongs to another build');
-        const cache = await caches.open(SHELL_CACHE);
-        const shellCopy = response.clone();
-        const shellBytes = (await shellCopy.arrayBuffer()).byteLength;
-        if (!(await storeShellResponse(cache, SHELL_CACHE, SHELL, response, shellBytes))) {
-          throw new Error('Mandatory shell exceeds the cache budget');
-        }
-        await writeJsonAdmitted(cache, SHELL_META, { schema: 1, headers, savedAt: Date.now() });
-        const urls = new Set();
-        const pattern = /(?:src|href)="(\/assets\/[^"]+)"/g;
-        let match;
-        while ((match = pattern.exec(body)) !== null) urls.add(match[1]);
-        await Promise.all(
-          [...urls].map(async (url) => {
-            const asset = await fetch(url, { credentials: 'same-origin' });
-            if (!asset.ok) throw new Error(`Mandatory shell asset failed: ${url}`);
-            const copy = asset.clone();
-            const bytes = (await copy.arrayBuffer()).byteLength;
-            if (!(await storeShellResponse(cache, SHELL_CACHE, url, asset, bytes))) {
-              throw new Error(`Mandatory shell asset exceeded the cache budget: ${url}`);
-            }
-          }),
-        );
-      } catch (error) {
-        // A missing shell, CSP or metadata is an unresolved mandatory
-        // preparation failure. Fail installation so the browser retries instead
-        // of publishing a worker that cannot meet the offline contract.
-        throw error;
+      const response = await fetch(SHELL, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok || response.headers.get(WORKER_POLICY) !== '1') {
+        throw new Error('The deployment does not support offline analysis');
       }
+      const headers = {};
+      for (const name of SECURITY_HEADERS) {
+        const value = response.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      if (!headers['content-security-policy'])
+        throw new Error('Mandatory application shell has no CSP');
+      const body = await response.clone().text();
+      if (!body.includes(`src="/assets/${BUILD}"`))
+        throw new Error('The application shell belongs to another build');
+      const urls = new Set(
+        Array.from(body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g), (match) => match[1]),
+      );
+      const assets = await Promise.all(
+        Array.from(urls, async (url) => {
+          const asset = await fetch(url, { credentials: 'same-origin' });
+          if (!asset.ok) throw new Error(`Mandatory shell asset failed: ${url}`);
+          return [url, asset, (await asset.clone().arrayBuffer()).byteLength];
+        }),
+      );
+      let reactivated = false;
+      const installed = await withShellLock(async () => {
+        const policy = await storagePolicy();
+        if (!policy) return false;
+        const reactivating = policy.retired && policy.generation + 1 === GENERATION;
+        if (!reactivating && (policy.retired || policy.generation !== GENERATION)) return false;
+        if (reactivating) await caches.delete(SHELL_CACHE);
+        const cache = await caches.open(SHELL_CACHE);
+        const shellBytes = (await response.clone().arrayBuffer()).byteLength;
+        if (!(await admitAndStoreLocked(cache, SHELL_CACHE, SHELL, response, shellBytes))) {
+          return false;
+        }
+        if (
+          !(await writeShellInventory(cache, SHELL_META, {
+            schema: 1,
+            headers,
+            savedAt: Date.now(),
+          }))
+        ) {
+          return false;
+        }
+        for (const [url, asset, bytes] of assets) {
+          if (!(await admitAndStoreLocked(cache, SHELL_CACHE, url, asset, bytes))) return false;
+        }
+        if (reactivating) {
+          const updated = await storagePolicy((current) =>
+            current.retired && current.generation === policy.generation
+              ? { generation: GENERATION, retired: false }
+              : null,
+          );
+          reactivated = updated?.generation === GENERATION && !updated.retired;
+          return reactivated;
+        }
+        return isCurrentWorker();
+      });
+      if (!installed) throw new Error('Mandatory application shell was not admitted');
+      // An active, authorized build still follows the normal waiting-worker lifecycle.
+      if (reactivated) await self.skipWaiting();
     })(),
   );
 });
@@ -178,262 +249,237 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const names = await caches.keys();
-      const shells = names.filter((name) => name.startsWith('hnefatafl-analysis-shell-'));
-      // Keep a bounded number of recent shell inventories so older tabs that are
-      // still controlled by a previous build can finish. Never delete the active
-      // runtime cache here.
-      const stale = shells
-        .filter((name) => name !== SHELL_CACHE)
-        .slice(0, Math.max(0, shells.length - 3));
-      await Promise.all(stale.map((name) => caches.delete(name)));
-      await self.clients.claim();
+      const current = await withShellLock(async () => {
+        if (!(await isCurrentWorker())) return false;
+        const shells = (await caches.keys().catch(() => [])).filter((name) =>
+          name.startsWith('hnefatafl-analysis-shell-'),
+        );
+        // Retain recent shell inventories for old, still controlled documents.
+        const stale = shells
+          .filter((name) => name !== SHELL_CACHE)
+          .slice(0, Math.max(0, shells.length - 3));
+        await Promise.allSettled(stale.map((name) => caches.delete(name)));
+        return isCurrentWorker();
+      });
+      if (current) await self.clients.claim();
     })(),
   );
 });
 
 async function shellStatus() {
+  if (!(await isCurrentWorker())) return false;
   try {
-    const cache = await caches.open(SHELL_CACHE);
-    const shell = await cache.match(SHELL);
-    const meta = await readJson(cache, SHELL_META);
+    const shell = await shellReader.match(SHELL);
+    const meta = await readJson(shellReader, SHELL_META);
     return Boolean(
-      shell && meta && meta.schema === 1 && meta.headers && meta.headers['content-security-policy'],
+      shell &&
+        meta?.schema === 1 &&
+        meta.headers?.['content-security-policy'] &&
+        (await isCurrentWorker()),
     );
   } catch {
     return false;
   }
 }
 
+async function publishPins(data) {
+  if (
+    typeof data.runtimeId !== 'string' ||
+    !/^[0-9a-f]{16}$/.test(data.runtimeId) ||
+    data.build !== BUILD ||
+    !Array.isArray(data.files) ||
+    data.files.length < 1 ||
+    data.files.length > 512
+  ) {
+    return 'failed';
+  }
+  const id = data.runtimeId;
+  const existing = await readPins();
+  const runtimes = { ...existing?.runtimes, ...transientPins?.runtimes };
+  const files = { ...existing?.runtimes?.[id]?.files, ...runtimes[id]?.files };
+  for (const file of data.files) {
+    if (
+      typeof file?.path !== 'string' ||
+      !/^[A-Za-z0-9._/-]+$/.test(file.path) ||
+      file.path.includes('..') ||
+      typeof file.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(file.sha256) ||
+      !Number.isSafeInteger(file.bytes) ||
+      file.bytes < 0 ||
+      file.bytes > 256 * 1024 * 1024
+    ) {
+      return 'failed';
+    }
+    const previous = files[file.path];
+    if (previous && (previous.sha256 !== file.sha256 || previous.bytes !== file.bytes)) {
+      return 'failed';
+    }
+    files[file.path] = { sha256: file.sha256, bytes: file.bytes };
+  }
+  if (Object.keys(files).length > 512) return 'failed';
+  const contains = (list) =>
+    data.files.every((file) => {
+      const pin = pinFor(list, id, file.path);
+      return pin?.sha256 === file.sha256 && pin?.bytes === file.bytes;
+    });
+  if (contains(existing)) return (await isCurrentWorker()) ? 'published' : 'failed';
+  const now = Date.now();
+  runtimes[id] = { files, updatedAt: now };
+  const bounded = Object.entries(runtimes)
+    .sort((left, right) => (right[1].updatedAt || 0) - (left[1].updatedAt || 0))
+    .slice(0, 4);
+  const inventory = { schema: 2, runtimes: Object.fromEntries(bounded), savedAt: now };
+  let saved = false;
+  try {
+    const cache = await caches.open(SHELL_CACHE);
+    saved = await writeShellInventory(cache, PINS, inventory);
+  } catch {
+    // Verified network delivery is still available while storage is full.
+  }
+  if (!(await isCurrentWorker())) return 'failed';
+  if (saved && contains(await readPins())) {
+    transientPins = undefined;
+    return (await isCurrentWorker()) ? 'published' : 'failed';
+  }
+  transientPins = inventory;
+  return 'online-only';
+}
+
+async function publishMandatory(data) {
+  const requested = data.urls;
+  if (
+    !Array.isArray(requested) ||
+    requested.length < 1 ||
+    requested.length > SHELL_MAX_ENTRIES ||
+    requested.some(
+      (url) => typeof url !== 'string' || !url.startsWith('/assets/') || url.includes('..'),
+    )
+  ) {
+    return false;
+  }
+  let total = 0;
+  for (const url of requested) {
+    const response = await shellReader.match(url);
+    if (!response) return false;
+    total += (await response.arrayBuffer()).byteLength;
+  }
+  if (total > SHELL_MAX_BYTES || !(await isCurrentWorker())) return false;
+  const cache = await caches.open(SHELL_CACHE);
+  const saved = await writeShellInventory(cache, MANDATORY, {
+    schema: 1,
+    build: BUILD,
+    urls: requested,
+    savedAt: Date.now(),
+  });
+  if (!saved) return false;
+  const confirmed = await readJson(shellReader, MANDATORY);
+  return (
+    confirmed?.build === BUILD &&
+    confirmed.urls?.length === requested.length &&
+    requested.every((url) => confirmed.urls.includes(url)) &&
+    (await isCurrentWorker())
+  );
+}
+
 self.addEventListener('message', (event) => {
-  if (retirement) return;
   const data = event.data || {};
-  if (data.type === 'SKIP_WAITING') self.skipWaiting();
+  const port = event.ports?.[0];
+  if (data.type === 'RETIRE_IF_DISABLED') {
+    event.waitUntil(
+      (async () => {
+        if (retiredHere) retireOfflineAnalysis();
+        else if (await isCurrentWorker()) {
+          const response = await fetch(SHELL, { credentials: 'same-origin', cache: 'no-store' });
+          if (isRetiredResponse(response)) retireOfflineAnalysis();
+        }
+        await cleanupRetiredStorage();
+      })().catch(() => undefined),
+    );
+  }
+  if (data.type === 'REAP_RETIRED_STORAGE') {
+    event.waitUntil(cleanupRetiredStorage(true));
+  }
+  if (data.type === 'SKIP_WAITING') {
+    event.waitUntil(isCurrentWorker().then((current) => current && self.skipWaiting()));
+  }
   if (data.type === 'SHELL_STATUS_REQUEST') {
-    const port = event.ports && event.ports[0];
     event.waitUntil(
       shellStatus().then((ready) => {
-        if (port) port.postMessage({ type: 'SHELL_STATUS', ready });
+        port?.postMessage({ type: 'SHELL_STATUS', ready });
+        if (!ready) return cleanupRetiredStorage();
       }),
     );
   }
   if (data.type === 'PIN_RUNTIME') {
-    const port = event.ports && event.ports[0];
     event.waitUntil(
-      withPinLock(async () => {
-        let ok = false;
-        try {
-          if (
-            typeof data.runtimeId !== 'string' ||
-            !/^[0-9a-f]{16}$/.test(data.runtimeId) ||
-            data.build !== BUILD
-          ) {
-            throw new Error('Pin publication identity is invalid');
-          }
-          const cache = await caches.open(SHELL_CACHE);
-          const existing = await readPins();
-          const runtimes = existing && existing.runtimes ? { ...existing.runtimes } : {};
-          const files = { ...(runtimes[data.runtimeId]?.files || {}) };
-          const requested = Array.isArray(data.files) ? data.files : [];
-          if (requested.length < 1 || requested.length > 512)
-            throw new Error('Pin request is empty or oversized');
-          let changed = false;
-          for (const file of requested) {
-            if (
-              typeof file.path !== 'string' ||
-              !/^[A-Za-z0-9._/-]+$/.test(file.path) ||
-              file.path.includes('..') ||
-              typeof file.sha256 !== 'string' ||
-              !/^[0-9a-f]{64}$/.test(file.sha256) ||
-              !Number.isSafeInteger(file.bytes) ||
-              file.bytes < 0 ||
-              file.bytes > 256 * 1024 * 1024
-            ) {
-              // A malformed entry rejects the whole publication; never accept a
-              // silently partial inventory.
-              throw new Error('Invalid runtime pin entry');
-            }
-            const previous = files[file.path];
-            if (previous && (previous.sha256 !== file.sha256 || previous.bytes !== file.bytes)) {
-              // An immutable runtime/path identity cannot change in place.
-              throw new Error('Conflicting immutable runtime pin');
-            }
-            if (!previous) {
-              files[file.path] = { sha256: file.sha256, bytes: file.bytes };
-              changed = true;
-            }
-          }
-          if (Object.keys(files).length > 0 && Object.keys(files).length <= 512) {
-            runtimes[data.runtimeId] = { files, updatedAt: Date.now() };
-            const retained = Object.entries(runtimes)
-              .sort((left, right) => (right[1].updatedAt || 0) - (left[1].updatedAt || 0))
-              .slice(0, 4);
-            const bounded = {};
-            for (const [identity, entry] of retained) bounded[identity] = entry;
-            if (changed || !existing) {
-              await writeJsonAdmitted(cache, PINS, {
-                schema: 2,
-                runtimes: bounded,
-                savedAt: Date.now(),
-              });
-            }
-            // Acknowledge only after every requested immutable entry is durably
-            // present and identical in the merged inventory.
-            const confirmed = await readPins();
-            const confirmedFiles = confirmed?.runtimes?.[data.runtimeId]?.files ?? null;
-            ok =
-              Boolean(confirmedFiles) &&
-              requested.every((file) => {
-                const pin = confirmedFiles[file.path];
-                return Boolean(pin && pin.sha256 === file.sha256 && pin.bytes === file.bytes);
-              });
-          }
-        } catch {
-          ok = false;
-        }
-        if (port) port.postMessage({ type: 'PIN_RUNTIME_ACK', requestId: data.requestId, ok });
-      }),
+      withShellLock(async () => ((await isCurrentWorker()) ? publishPins(data) : 'failed'))
+        .catch(() => 'failed')
+        .then((result) => {
+          port?.postMessage({
+            type: 'PIN_RUNTIME_ACK',
+            requestId: data.requestId,
+            ok: result === 'published' || result === 'online-only',
+            persistent: result === 'published',
+          });
+        }),
     );
   }
   if (data.type === 'SET_MANDATORY' && data.build === BUILD) {
-    const port = event.ports && event.ports[0];
     event.waitUntil(
-      (async () => {
-        let ok = false;
-        try {
-          const requested = Array.isArray(data.urls) ? data.urls : [];
-          if (
-            requested.length < 1 ||
-            requested.length > 256 ||
-            requested.some(
-              (url) => typeof url !== 'string' || !url.startsWith('/assets/') || url.includes('..'),
-            )
-          ) {
-            throw new Error('Mandatory inventory is empty, oversized or invalid');
-          }
-          const cache = await caches.open(SHELL_CACHE);
-          await withShellLock(async () => {
-            let total = 0;
-            for (const url of requested) {
-              const response = await cache.match(url);
-              if (!response) throw new Error('Mandatory resource is missing from the shell cache');
-              total += (await response.arrayBuffer()).byteLength;
-            }
-            if (requested.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES) {
-              throw new Error('Mandatory inventory exceeds the shell budget');
-            }
-            const value = {
-              schema: 1,
-              build: BUILD,
-              urls: requested,
-              savedAt: Date.now(),
-            };
-            const body = JSON.stringify(value);
-            const bytes = new TextEncoder().encode(body).byteLength;
-            const response = new Response(body, {
-              status: 200,
-              headers: {
-                'content-type': 'application/json',
-                'x-hnefatafl-bytes': String(bytes),
-              },
-            });
-            if (!(await admitAndStoreLocked(cache, SHELL_CACHE, MANDATORY, response, bytes))) {
-              throw new Error('Mandatory metadata exceeds the shell budget');
-            }
-          });
-          const saved = await readJson(cache, MANDATORY);
-          ok =
-            saved?.build === BUILD &&
-            Array.isArray(saved.urls) &&
-            saved.urls.length === requested.length &&
-            requested.every((url) => saved.urls.includes(url));
-        } catch {
-          ok = false;
-        }
-        if (port) port.postMessage({ type: 'SET_MANDATORY_ACK', requestId: data.requestId, ok });
-      })(),
-    );
-  }
-  if (data.type === 'CLEAR_ANALYSIS_CACHES') {
-    event.waitUntil(
-      (async () => {
-        await caches.delete(SHELL_CACHE);
-        await caches.delete(RUNTIME_CACHE);
-      })(),
+      withShellLock(async () => (await isCurrentWorker()) && publishMandatory(data))
+        .catch(() => false)
+        .then((ok) =>
+          port?.postMessage({ type: 'SET_MANDATORY_ACK', requestId: data.requestId, ok }),
+        ),
     );
   }
 });
 
 /** Verify bytes before handing them to a parser, worker or WebAssembly loader. */
-async function verifiedRuntimeResponse(request, cached, pins) {
+async function verifiedRuntimeResponse(request, cached, pin) {
   const url = new URL(request.url);
-  if (!RUNTIME_URL.test(url.pathname) || url.pathname.includes('..')) return null;
-  const relative = url.pathname.slice('/browser-analysis/runtime/'.length);
-  const runtime = relative.split('/')[0];
-  const path = relative.slice(runtime.length + 1);
-  // Delivery identity comes from the trusted manifest inventory published by the
-  // application. A digest stored in the cached response is not an independent
-  // trust anchor, so a missing or wrong pin is rejected even if the bytes match
-  // their own self-described digest.
-  const pin = pinFor(pins, runtime, path);
-  if (!pin) return null;
   const bytes = await cached.clone().arrayBuffer();
-  if (bytes.byteLength !== pin.bytes) {
-    await (await caches.open(RUNTIME_CACHE)).delete(request);
-    return null;
-  }
-  if ((await sha256Hex(bytes)) !== pin.sha256) {
-    await (await caches.open(RUNTIME_CACHE)).delete(request);
-    return null;
-  }
+  if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) return null;
   const expectedType = runtimeType(url.pathname);
   const storedType = cached.headers.get('content-type') || '';
   const headers = new Headers(cached.headers);
   headers.set('content-type', expectedType);
-  // A cached executable resource must have passed the checks above; never
-  // deliver it as an opaque download type or with an HTML sniffing type.
-  if (isExecutable(url.pathname) && storedType !== expectedType) {
-    if (storedType && storedType !== 'application/octet-stream') {
-      headers.set('x-hnefatafl-mime-repaired', '1');
-    }
+  if (isExecutable(url.pathname) && storedType && storedType !== expectedType) {
+    if (storedType !== 'application/octet-stream') headers.set('x-hnefatafl-mime-repaired', '1');
   }
   headers.set('x-hnefatafl-integrity', 'verified');
   return new Response(bytes, { status: 200, headers });
 }
 
 async function runtimeResponse(request) {
+  if (!(await isCurrentWorker())) return fetch(request, { cache: 'no-store' });
   const url = new URL(request.url);
+  if (!RUNTIME_URL.test(url.pathname) || url.pathname.includes('..')) {
+    return new Response('Invalid runtime asset', { status: 503 });
+  }
   const relative = url.pathname.slice('/browser-analysis/runtime/'.length);
   const runtimeId = relative.split('/')[0];
   const path = relative.slice(runtimeId.length + 1);
-  let pins = null;
-  try {
-    pins = await readPins();
-  } catch {
-    pins = null;
-  }
-  const pin = pinFor(pins, runtimeId, path);
-  // No trusted manifest identity: never deliver executable bytes, even if the
-  // origin network or HTTP cache still has them.
-  if (!pin) {
-    return new Response('Runtime asset is not authorized for delivery', { status: 503 });
-  }
-  try {
-    const cache = await caches.open(RUNTIME_CACHE);
-    const cached = await cache.match(request);
-    if (cached) {
-      const verified = await verifiedRuntimeResponse(request, cached, pins);
-      if (verified) return verified;
+  // Only a durable pin can authorize delivery from Cache Storage.
+  const storedPin = pinFor(await readPins(), runtimeId, path);
+  const pin = storedPin || pinFor(transientPins, runtimeId, path);
+  if (!pin) return new Response('Runtime asset is not authorized for delivery', { status: 503 });
+  if (storedPin) {
+    try {
+      const cached = await caches.match(request, { cacheName: RUNTIME_CACHE });
+      const verified = cached && (await verifiedRuntimeResponse(request, cached, storedPin));
+      if (verified && (await isCurrentWorker())) return verified;
+    } catch {
+      /* Storage unavailable: fall through to a verified network transfer. */
     }
-  } catch {
-    /* Storage unavailable: fall through to a verified network transfer. */
   }
-  const response = await fetch(request);
+  const response = storedPin ? await fetch(request) : await fetch(request, { cache: 'no-store' });
   if (!response.ok) return response;
   const bytes = await response.arrayBuffer();
   if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) {
     throw new Error('Runtime network response does not match its trusted manifest pin');
   }
+  if (!(await isCurrentWorker())) return new Response('Offline analysis retired', { status: 503 });
   const headers = new Headers(response.headers);
   headers.set('content-type', runtimeType(url.pathname));
   headers.set('x-hnefatafl-integrity', 'verified');
@@ -557,129 +603,150 @@ async function storeShellResponse(cache, cacheName, request, response, bytes) {
   return withShellLock(() => admitAndStoreLocked(cache, cacheName, request, response, bytes));
 }
 
-async function writeJsonAdmitted(cache, key, value) {
+function writeShellInventory(cache, key, value) {
   const body = JSON.stringify(value);
+  const bytes = new TextEncoder().encode(body).byteLength;
   const response = new Response(body, {
     status: 200,
     headers: {
       'content-type': 'application/json',
-      'x-hnefatafl-bytes': String(new TextEncoder().encode(body).byteLength),
+      'x-hnefatafl-bytes': String(bytes),
     },
   });
-  const bytes = new TextEncoder().encode(body).byteLength;
-  return storeShellResponse(cache, SHELL_CACHE, key, response, bytes);
+  return admitAndStoreLocked(cache, SHELL_CACHE, key, response, bytes);
 }
 
-async function trimShellCache(cache, cacheName) {
-  try {
-    const requests = await cache.keys();
-    const sizes = shellSizeMetadata.get(cacheName) ?? new Map();
-    const protectedKeys = new Set([
-      new URL(SHELL, self.location.origin).href,
-      new URL(SHELL_META, self.location.origin).href,
-      new URL(PINS, self.location.origin).href,
-      new URL(MANDATORY, self.location.origin).href,
-    ]);
-    try {
-      const mandatory = await readJson(cache, MANDATORY);
-      for (const url of mandatory?.urls ?? []) {
-        if (typeof url === 'string') protectedKeys.add(new URL(url, self.location.origin).href);
-      }
-    } catch {
-      /* Optional inventory. */
-    }
-    const evictable = requests.filter((request) => !protectedKeys.has(request.url));
-    let total = 0;
-    for (const request of requests) {
-      let bytes = sizes.get(request.url);
-      if (bytes === undefined) {
-        const response = await cache.match(request.url);
-        // Once per worker lifetime, reconcile legacy entries from the actual
-        // stored body; subsequent inserts use the retained size metadata.
-        bytes = response ? (await response.arrayBuffer()).byteLength : 0;
-        sizes.set(request.url, bytes);
-      }
-      total += bytes;
-    }
-    shellSizeMetadata.set(cacheName, sizes);
-    while (
-      evictable.length > 0 &&
-      (evictable.length > SHELL_MAX_ENTRIES || total > SHELL_MAX_BYTES)
-    ) {
-      const victim = evictable.shift();
-      await cache.delete(victim).catch(() => undefined);
-      total -= sizes.get(victim.url) ?? 0;
-      sizes.delete(victim.url);
-    }
-  } catch {
-    /* Optional storage. */
-  }
+async function writeJsonAdmitted(cache, key, value) {
+  return withShellLock(() => writeShellInventory(cache, key, value));
 }
 
-async function networkFirst(request, cacheName) {
+async function networkFirst(request) {
   try {
     const response = await fetch(request);
-    if (!retirement && response.ok && response.status === 200) {
+    if (response.status === 200 && (await isCurrentWorker())) {
       try {
-        const cache = await caches.open(cacheName);
-        const copy = response.clone();
-        const bytes = (await copy.arrayBuffer()).byteLength;
-        await storeShellResponse(cache, cacheName, request, response.clone(), bytes);
+        const bytes = (await response.clone().arrayBuffer()).byteLength;
+        await withShellLock(async () => {
+          if (!(await isCurrentWorker())) return;
+          const cache = await caches.open(SHELL_CACHE);
+          await admitAndStoreLocked(cache, SHELL_CACHE, request, response.clone(), bytes);
+        });
       } catch {
         /* Optional storage. */
       }
     }
     return response;
   } catch (error) {
-    if (retirement) throw error;
-    try {
-      const cache = await caches.open(cacheName);
-      const cached = await cache.match(request);
-      if (cached) return cached;
-    } catch {
-      /* Storage unavailable. */
+    if (await isCurrentWorker()) {
+      try {
+        const cached = await shellReader.match(request);
+        if (cached && (await isCurrentWorker())) return cached;
+      } catch {
+        /* Storage unavailable. */
+      }
     }
     throw error;
   }
 }
 
+function isRetiredResponse(response) {
+  return (
+    response.ok &&
+    response.headers.get('content-type')?.startsWith('text/html') &&
+    response.headers.get(WORKER_POLICY) !== '1'
+  );
+}
+
 function retireOfflineAnalysis() {
-  retirement ??= (async () => {
-    await self.registration.unregister().catch(() => undefined);
-    const names = await caches.keys();
-    await Promise.all(
-      names
-        .filter((name) => name.startsWith('hnefatafl-analysis-shell-') || name === RUNTIME_CACHE)
-        .map((name) => caches.delete(name)),
+  if (retirement) return;
+  const firstObservation = !retiredHere;
+  retiredHere = true;
+  transientPins = undefined;
+  // Logical retirement commits separately from cache admission and unregistration.
+  retirement = storagePolicy((current) =>
+    current.generation === GENERATION && !current.retired
+      ? { generation: GENERATION, retired: true }
+      : null,
+  ).then((policy) => {
+    if (!policy) retirement = undefined;
+    return policy;
+  });
+  if (firstObservation) {
+    void self.clients
+      .matchAll({ type: 'window' })
+      .then((clients) => {
+        for (const client of clients) client.postMessage({ type: 'ANALYSIS_RETIRED' });
+      })
+      .catch(() => undefined);
+  }
+}
+
+function cleanupRetiredStorage(force = false) {
+  if (cleanup) return force ? cleanup.then(() => cleanupRetiredStorage(true)) : cleanup;
+  cleanup = (async () => {
+    const policy = (await retirement) ?? (await storagePolicy());
+    if (policy?.generation !== GENERATION || !policy.retired) return;
+    if (!force && Date.now() - cleanupAttempt < 5000) return;
+    cleanupAttempt = Date.now();
+    const locks = self.navigator?.locks;
+    if (!locks?.query) return;
+    // Keep the existing admission order. Runtime transfers can call the worker
+    // while holding runtime admission; cache deliveries never acquire these locks.
+    await locks.request(RUNTIME_ADMISSION, () =>
+      withShellLock(async () => {
+        const stored = await storagePolicy();
+        if (stored?.generation !== GENERATION || !stored.retired) return;
+        const names = await caches.keys();
+        const removed = await Promise.allSettled(
+          names
+            .filter((name) => name.startsWith('hnefatafl-analysis-shell-'))
+            .map((name) => caches.delete(name)),
+        );
+        if (removed.some((result) => result.status !== 'fulfilled' || !result.value)) return;
+        if (names.includes(RUNTIME_CACHE)) {
+          const state = await locks.query();
+          if (state.held?.some(({ name }) => name.startsWith(RUNTIME_LEASE))) return;
+          if (!(await caches.delete(RUNTIME_CACHE))) return;
+        }
+        // A genuine reinstall can already be queued for this scope.
+        // Leave that registration to its new worker.
+        const otherWorker = [
+          self.registration.installing,
+          self.registration.waiting,
+          self.registration.active,
+        ].some((worker) => {
+          if (!worker) return false;
+          const url = new URL(worker.scriptURL);
+          return (
+            url.pathname !== '/analysis-sw.js' ||
+            Number(url.searchParams.get('generation') ?? 0) > GENERATION
+          );
+        });
+        if (!otherWorker) await self.registration.unregister();
+      }),
     );
-  })().catch(() => undefined);
+  })()
+    .catch(() => undefined)
+    .finally(() => {
+      cleanup = undefined;
+    });
+  return cleanup;
 }
 
 async function navigationResponse(request) {
   try {
     const response = await fetch(request);
     const path = new URL(request.url).pathname;
-    if (
-      response.ok &&
-      response.headers.get('content-type')?.startsWith('text/html') &&
-      (APP_ROUTE.test(path) || ACCOUNT_ROUTE.test(path)) &&
-      response.headers.get(WORKER_POLICY) !== '1'
-    ) {
-      // An online shell from a legacy or retired deployment cannot use this
-      // worker's recovery graph or pin protocol. Hand subsequent requests back
-      // to the origin even if this document retains its controller until reload.
+    if ((APP_ROUTE.test(path) || ACCOUNT_ROUTE.test(path)) && isRetiredResponse(response)) {
       retireOfflineAnalysis();
     }
     return response;
   } catch (error) {
-    if (retirement) throw error;
-    try {
-      const url = new URL(request.url);
-      if (APP_ROUTE.test(url.pathname)) {
-        const cache = await caches.open(SHELL_CACHE);
-        const cached = await cache.match(SHELL);
-        const meta = await readJson(cache, SHELL_META);
-        if (cached && meta && meta.schema === 1 && meta.headers) {
+    if (APP_ROUTE.test(new URL(request.url).pathname) && (await isCurrentWorker())) {
+      try {
+        const cached = await shellReader.match(SHELL);
+        const meta = await readJson(shellReader, SHELL_META);
+        if (cached && meta?.schema === 1 && meta.headers) {
           const headers = new Headers();
           for (const name of SECURITY_HEADERS) {
             if (typeof meta.headers[name] === 'string') headers.set(name, meta.headers[name]);
@@ -687,18 +754,18 @@ async function navigationResponse(request) {
           headers.set('content-type', 'text/html; charset=utf-8');
           headers.set('cache-control', 'no-store');
           headers.set('x-hnefatafl-offline-recovery', '1');
-          return new Response(await cached.text(), { status: 200, headers });
+          const body = await cached.text();
+          if (await isCurrentWorker()) return new Response(body, { status: 200, headers });
         }
+      } catch {
+        /* Fall through to the genuine network failure. */
       }
-    } catch {
-      /* Fall through to the genuine network failure. */
     }
     throw error;
   }
 }
 
 self.addEventListener('fetch', (event) => {
-  if (retirement) return;
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
@@ -713,14 +780,14 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(response);
     event.waitUntil(
       response.then(
-        () => retirement,
-        () => undefined,
+        () => cleanupRetiredStorage(),
+        () => cleanupRetiredStorage(),
       ),
     );
     return;
   }
   if (ASSET.test(url.pathname)) {
-    event.respondWith(networkFirst(request, SHELL_CACHE));
+    event.respondWith(networkFirst(request));
   }
 });
 

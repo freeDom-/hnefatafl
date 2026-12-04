@@ -21,7 +21,13 @@
  * database. Admission (usage check, eviction and insertion) is one transaction.
  */
 import type { Availability } from './contracts';
-import { openAnalysisDatabase, requestResult, waitForTransaction } from './storage';
+import {
+  ANALYSIS_STORAGE_POLICY_KEY,
+  openAnalysisDatabase,
+  readStoragePolicy,
+  requestResult,
+  waitForTransaction,
+} from './storage';
 
 export const CONTEXT_PERSIST_LIMIT = 64;
 export const CONTEXT_PERSIST_BYTES = 8 * 1024 * 1024;
@@ -65,6 +71,7 @@ export interface PersistedGrant {
   issuedAt: number;
   expiresAt: number;
   epoch: number;
+  storageGeneration?: number;
   savedAt: number;
 }
 
@@ -100,6 +107,7 @@ interface ReadinessRecord {
   complete: boolean;
   files: number;
   urls?: string[];
+  storageGeneration?: number;
   verifiedAt: number;
 }
 
@@ -170,19 +178,6 @@ export class AnalysisPersistence {
   /** True only when a usable persistent database was opened. */
   async available(): Promise<boolean> {
     return (await this.db()) !== null;
-  }
-
-  private async put(store: string, value: unknown): Promise<boolean> {
-    const db = await this.db();
-    if (!db) return false;
-    try {
-      const tx = db.transaction(store, 'readwrite');
-      tx.objectStore(store).put(value);
-      await waitForTransaction(tx);
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   private async get<T>(store: string, key: string): Promise<T | null> {
@@ -440,19 +435,38 @@ export class AnalysisPersistence {
     complete: boolean,
     urls?: string[],
     buildId = '',
+    storageGeneration?: number | null,
   ): Promise<boolean> {
-    if (!complete) return false;
+    if (!complete || storageGeneration === null) return false;
     if (urls && urls.length > RECOVERY_INVENTORY_LIMIT) return false;
-    return this.put(METADATA, {
-      key: this.readinessKey(runtimeId, group, buildId),
-      runtimeId,
-      buildId,
-      group,
-      complete: true,
-      files,
-      urls,
-      verifiedAt: this.clock(),
-    } satisfies ReadinessRecord);
+    const db = await this.db();
+    if (!db) return false;
+    try {
+      const tx = db.transaction(METADATA, 'readwrite');
+      const store = tx.objectStore(METADATA);
+      const policy = await readStoragePolicy(store);
+      if (
+        policy.retired ||
+        (storageGeneration !== undefined && policy.generation !== storageGeneration)
+      ) {
+        return false;
+      }
+      store.put({
+        key: this.readinessKey(runtimeId, group, buildId),
+        runtimeId,
+        buildId,
+        group,
+        complete: true,
+        files,
+        urls,
+        storageGeneration: policy.generation,
+        verifiedAt: this.clock(),
+      } satisfies ReadinessRecord);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async loadRuntimeReadiness(
@@ -460,16 +474,26 @@ export class AnalysisPersistence {
     group: 'base' | 'neural' | 'recovery',
     buildId = '',
   ): Promise<ReadinessRecord | null> {
-    const record = await this.get<ReadinessRecord>(
-      METADATA,
-      this.readinessKey(runtimeId, group, buildId),
-    );
-    return record &&
-      record.complete === true &&
-      record.runtimeId === runtimeId &&
-      record.buildId === buildId
-      ? record
-      : null;
+    const db = await this.db();
+    if (!db) return null;
+    try {
+      const store = db.transaction(METADATA).objectStore(METADATA);
+      const [policy, record] = await Promise.all([
+        readStoragePolicy(store),
+        requestResult<ReadinessRecord | undefined>(
+          store.get(this.readinessKey(runtimeId, group, buildId)),
+        ),
+      ]);
+      return !policy.retired &&
+        record?.complete === true &&
+        (record.storageGeneration ?? 0) === policy.generation &&
+        record.runtimeId === runtimeId &&
+        record.buildId === buildId
+        ? record
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   // -------------------------------------------------------------------- contexts
@@ -574,14 +598,25 @@ export class AnalysisPersistence {
   // ---------------------------------------------------------------------- grants
   async saveGrant(
     record: Omit<PersistedGrant, 'savedAt' | 'epoch'>,
-    options: { expectedEpoch?: number; protect?: ReadonlySet<string> } = {},
+    options: {
+      expectedEpoch?: number;
+      protect?: ReadonlySet<string>;
+      storageGeneration?: number | null;
+    } = {},
   ): Promise<boolean> {
     const bytes = bytesOf(record.grant);
-    if (bytes > GRANT_PERSIST_BYTES) return false;
+    if (bytes > GRANT_PERSIST_BYTES || options.storageGeneration === null) return false;
     const db = await this.db();
     if (!db) return false;
     try {
       const tx = db.transaction([GRANTS, METADATA], 'readwrite');
+      const policy = await readStoragePolicy(tx.objectStore(METADATA));
+      if (
+        policy.retired ||
+        (options.storageGeneration !== undefined && policy.generation !== options.storageGeneration)
+      ) {
+        return false;
+      }
       const epoch = await this.currentEpoch(tx, record.account);
       if (options.expectedEpoch !== undefined && epoch !== options.expectedEpoch) {
         tx.abort();
@@ -609,6 +644,7 @@ export class AnalysisPersistence {
       store.put({
         ...record,
         epoch,
+        storageGeneration: policy.generation,
         savedAt: this.clock(),
       } satisfies PersistedGrant);
       await waitForTransaction(tx);
@@ -619,10 +655,7 @@ export class AnalysisPersistence {
   }
 
   async loadGrant(key: string, account: string): Promise<PersistedGrant | null> {
-    const record = await this.get<PersistedGrant>(GRANTS, key);
-    if (!record || record.account !== account) return null;
-    const epoch = await this.accountEpoch(account);
-    return record.epoch === epoch ? record : null;
+    return (await this.currentGrants(account, key))[0] ?? null;
   }
 
   /** Every persisted grant, newest first, without requiring a session owner. */
@@ -633,10 +666,34 @@ export class AnalysisPersistence {
   }
 
   async listGrants(account: string): Promise<PersistedGrant[]> {
-    const epoch = await this.accountEpoch(account);
-    return (await this.all<PersistedGrant>(GRANTS)).filter(
-      (record) => record.account === account && record.epoch === epoch,
-    );
+    return this.currentGrants(account);
+  }
+
+  private async currentGrants(account: string, key?: string): Promise<PersistedGrant[]> {
+    const db = await this.db();
+    if (!db) return [];
+    try {
+      const tx = db.transaction([GRANTS, METADATA]);
+      const store = tx.objectStore(GRANTS);
+      const [policy, epoch, records] = await Promise.all([
+        readStoragePolicy(tx.objectStore(METADATA)),
+        this.currentEpoch(tx, account),
+        key
+          ? requestResult<PersistedGrant | undefined>(store.get(key)).then((record) =>
+              record ? [record] : [],
+            )
+          : requestResult<PersistedGrant[]>(store.getAll()),
+      ]);
+      if (policy.retired) return [];
+      return records.filter(
+        (record) =>
+          record.account === account &&
+          record.epoch === epoch &&
+          (record.storageGeneration ?? 0) === policy.generation,
+      );
+    } catch {
+      return [];
+    }
   }
 
   async deleteGrant(key: string): Promise<void> {
@@ -693,7 +750,18 @@ export class AnalysisPersistence {
   }
 
   async clearAll(): Promise<void> {
-    for (const store of ALL_STORES) await this.clear(store);
+    const db = await this.db();
+    if (!db) return;
+    try {
+      const tx = db.transaction([...ALL_STORES], 'readwrite');
+      const metadata = tx.objectStore(METADATA);
+      const policy = await requestResult(metadata.get(ANALYSIS_STORAGE_POLICY_KEY));
+      for (const name of ALL_STORES) tx.objectStore(name).clear();
+      if (policy) metadata.put(policy);
+      await waitForTransaction(tx);
+    } catch {
+      // Optional storage.
+    }
   }
 
   async storageUsage(): Promise<{

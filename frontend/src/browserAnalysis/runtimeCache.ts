@@ -17,7 +17,7 @@
  * Unavailable, full or evicted storage degrades to a verified network transfer.
  */
 import { BrowserAnalysisError, type RuntimeFile } from './contracts';
-import { sha256Hex, type DigestFn } from './storage';
+import { analysisStoragePolicy, sha256Hex, type DigestFn } from './storage';
 
 export const ANALYSIS_RUNTIME_CACHE = 'hnefatafl-analysis-runtime-v1';
 export const ANALYSIS_RUNTIME_PREFIX = '/browser-analysis/runtime/';
@@ -302,18 +302,29 @@ export class RuntimeAssetCache {
     files: RuntimeFile[],
     load: (file: RuntimeFile) => Promise<ArrayBuffer | null>,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
+    storageGeneration?: number | null,
   ): Promise<{ admitted: boolean; complete: boolean; verified: Set<string> }> {
     const result = await this.track(
       withAdmissionLock(async () => {
         const verified = new Set<string>();
+        const current = async () => {
+          if (storageGeneration === undefined) return true;
+          if (storageGeneration === null) return false;
+          const policy = await analysisStoragePolicy();
+          return policy?.generation === storageGeneration && !policy.retired;
+        };
+        const unavailable = { admitted: false, complete: false, verified };
+        if (!(await current())) return unavailable;
         const cache = await this.bucket(true);
-        if (!cache) return { admitted: false, complete: false, verified };
+        if (!cache || !(await current())) return unavailable;
         try {
           const scanned = await this.scan(cache);
           let used = scanned.total;
           const missing: RuntimeFile[] = [];
           for (const file of files) {
-            if (await this.getVerified(runtimeAssetUrlFor(activeRuntimeId, file.path), file)) {
+            if (
+              await this.verifiedBytes(cache, runtimeAssetUrlFor(activeRuntimeId, file.path), file)
+            ) {
               verified.add(file.path);
             } else {
               missing.push(file);
@@ -348,16 +359,18 @@ export class RuntimeAssetCache {
           for (const file of missing) {
             // Integrity/download failures propagate so executable verification
             // cannot be weakened; only a failed optional cache write degrades.
+            if (!(await current())) return unavailable;
             const bytes = await load(file);
             if (!bytes) {
               complete = false;
               continue;
             }
             const url = runtimeAssetUrlFor(activeRuntimeId, file.path);
-            if (await this.putVerified(url, bytes, file)) verified.add(file.path);
+            if (!(await current())) return unavailable;
+            if (await this.writeVerified(cache, url, bytes, file)) verified.add(file.path);
             else complete = false;
           }
-          return { admitted: true, complete, verified };
+          return { admitted: true, complete: complete && (await current()), verified };
         } catch {
           return { admitted: false, complete: false, verified };
         }
@@ -372,15 +385,19 @@ export class RuntimeAssetCache {
     url: string,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
   ): Promise<ArrayBuffer | null> {
-    return this.track(this.verifiedBytes(url, file));
+    return this.track(
+      (async () => {
+        const cache = await this.bucket(false);
+        return cache ? this.verifiedBytes(cache, url, file) : null;
+      })(),
+    );
   }
 
   private async verifiedBytes(
+    cache: CacheLike,
     url: string,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
   ): Promise<ArrayBuffer | null> {
-    const cache = await this.bucket(false);
-    if (!cache) return null;
     try {
       const response = await cache.match(url);
       if (!response) return null;
@@ -404,16 +421,20 @@ export class RuntimeAssetCache {
     bytes: ArrayBuffer,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
   ): Promise<boolean> {
-    return this.track(this.writeVerified(url, bytes, file));
+    return this.track(
+      (async () => {
+        const cache = await this.bucket(true);
+        return cache ? this.writeVerified(cache, url, bytes, file) : false;
+      })(),
+    );
   }
 
   private async writeVerified(
+    cache: CacheLike,
     url: string,
     bytes: ArrayBuffer,
     file: Pick<RuntimeFile, 'bytes' | 'sha256'>,
   ): Promise<boolean> {
-    const cache = await this.bucket(true);
-    if (!cache) return false;
     if (bytes.byteLength !== file.bytes || (await this.digestFn(bytes)) !== file.sha256) {
       return false;
     }
@@ -454,9 +475,19 @@ export class RuntimeAssetCache {
     activeRuntimeId: string,
     keep = 2,
     maxBytes = ANALYSIS_RUNTIME_TOTAL_BYTES,
+    storageGeneration?: number | null,
   ): Promise<number> {
     const result = await this.track(
       withAdmissionLock(async () => {
+        if (storageGeneration !== undefined) {
+          const policy = await analysisStoragePolicy();
+          if (
+            storageGeneration === null ||
+            policy?.generation !== storageGeneration ||
+            policy.retired
+          )
+            return 0;
+        }
         const cache = await this.bucket(false);
         if (!cache) return 0;
         try {

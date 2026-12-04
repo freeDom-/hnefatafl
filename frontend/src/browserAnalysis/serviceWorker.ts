@@ -13,6 +13,8 @@
  * worker is activated automatically only when it is the first controller;
  * updates wait instead of replacing resources an older tab may still be using.
  */
+import { analysisStoragePolicy } from './storage';
+
 export const ANALYSIS_SW_URL = '/analysis-sw.js';
 export const ANALYSIS_SHELL_CACHE = 'hnefatafl-analysis-shell-v2';
 export const ANALYSIS_RUNTIME_CACHE_NAME = 'hnefatafl-analysis-runtime-v1';
@@ -24,6 +26,8 @@ const SHELL_TIMEOUT_MS = 15_000;
 
 let registration: Promise<boolean> | null = null;
 let shellReady: Promise<boolean> | null = null;
+let desiredGeneration = 0;
+let retiredController: ServiceWorker | null = null;
 
 /** Immutable application build identity from the content-hashed entry script. */
 export const ANALYSIS_BUILD_ID = (() => {
@@ -62,6 +66,7 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     // A controller/build change invalidates previously confirmed readiness.
     registration = null;
     shellReady = null;
+    retiredController = null;
   });
 }
 
@@ -106,10 +111,29 @@ function controlled(): boolean {
     if (url.pathname !== ANALYSIS_SW_URL) return false;
     // An older build's worker must not be treated as the current build's
     // delivery boundary. Older tabs keep using it; this page waits/reloads.
-    return url.searchParams.get('build') === BUILD_ID;
+    return (
+      url.searchParams.get('build') === BUILD_ID && workerGeneration(url) === desiredGeneration
+    );
   } catch {
     return false;
   }
+}
+
+function workerGeneration(url: URL): number {
+  return Number(url.searchParams.get('generation') ?? 0);
+}
+
+/** Capture the generation this caller can use before it starts preparing resources. */
+export async function activeAnalysisStorageGeneration(): Promise<number | null> {
+  const policy = await analysisStoragePolicy();
+  if (!policy || policy.retired) return null;
+  const controller = available() ? navigator.serviceWorker.controller : null;
+  if (controller) {
+    const url = new URL(controller.scriptURL, location.href);
+    if (url.pathname === ANALYSIS_SW_URL && workerGeneration(url) !== policy.generation)
+      return null;
+  }
+  return policy.generation;
 }
 
 async function waitForController(ms = CONTROLLER_TIMEOUT_MS): Promise<boolean> {
@@ -152,15 +176,14 @@ export function ensureAnalysisServiceWorker(
         // offline preparation.
         return false;
       }
-      const desired = `${ANALYSIS_SW_URL}?build=${encodeURIComponent(BUILD_ID)}`;
-      const activeBuild = (() => {
-        try {
-          return new URL(worker?.active?.scriptURL ?? '', location.href).searchParams.get('build');
-        } catch {
-          return null;
-        }
-      })();
-      if (!worker || activeBuild !== BUILD_ID) {
+      const policy = await analysisStoragePolicy();
+      if (!policy) return false;
+      desiredGeneration = policy.generation + Number(policy.retired);
+      const query = new URLSearchParams({ build: BUILD_ID });
+      if (desiredGeneration > 0) query.set('generation', String(desiredGeneration));
+      const desired = `${ANALYSIS_SW_URL}?${query}`;
+      const active = worker?.active ? new URL(worker.active.scriptURL) : null;
+      if (!active || active.pathname + active.search !== desired) {
         // Ownership of the feature is separate from ownership of this exact
         // build. Register the desired build so an old active worker is updated;
         // the waiting worker is not forced to activate while older tabs exist.
@@ -172,7 +195,8 @@ export function ensureAnalysisServiceWorker(
       // Only a genuine first installation (no active worker at all) may activate
       // immediately. An update is left waiting even in a new tab, because other
       // tabs may still be running the previous build/resources.
-      if (!worker.active && worker.waiting) worker.waiting.postMessage({ type: 'SKIP_WAITING' });
+      if (worker && !worker.active && worker.waiting)
+        worker.waiting.postMessage({ type: 'SKIP_WAITING' });
       if (
         !(await withTimeout(
           navigator.serviceWorker.ready.then(() => true),
@@ -290,7 +314,7 @@ export async function pinRuntimeAssets(
       channel.port1.close();
       resolve(
         event.data.ok === true
-          ? controllerBuild === BUILD_ID
+          ? controllerBuild === BUILD_ID && event.data.persistent !== false
             ? 'published'
             : 'online-only'
           : 'failed',
@@ -379,32 +403,43 @@ export function setMandatoryRecoveryAssets(buildId: string, urls: string[]): Pro
 export async function retireAnalysisServiceWorker(): Promise<void> {
   registration = null;
   shellReady = null;
-  try {
-    if (typeof caches !== 'undefined') {
-      // Policy retirement removes this feature's shell inventories and verified
-      // runtime bytes so a disabled/server-only deployment cannot retain
-      // obsolete offline execution infrastructure indefinitely.
-      const names = await caches.keys();
-      await Promise.all(
-        names
-          .filter(
-            (name) =>
-              name.startsWith('hnefatafl-analysis-shell-') || name === ANALYSIS_RUNTIME_CACHE_NAME,
-          )
-          .map((name) => caches.delete(name)),
-      );
-    }
-  } catch {
-    // Optional browser storage.
-  }
   if (!available()) return;
   try {
-    // Never unregister an unrelated root registration.
     const worker = await ownRegistration();
-    await worker?.unregister();
+    const controller = navigator.serviceWorker.controller;
+    const target =
+      controller && new URL(controller.scriptURL).pathname === ANALYSIS_SW_URL
+        ? controller
+        : (worker?.active ?? worker?.waiting ?? worker?.installing);
+    target?.postMessage({ type: 'RETIRE_IF_DISABLED' });
   } catch {
-    // A failed retirement must not break the application; the worker only serves
-    // allowlisted analysis resources and a cached shell.
+    // The worker can also observe the deployment policy on its own navigation.
+  }
+}
+
+export function onAnalysisWorkerRetirement(retire: () => void): void {
+  if (!available()) return;
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    const controller = navigator.serviceWorker.controller;
+    if (
+      controller &&
+      event.source === controller &&
+      new URL(controller.scriptURL).pathname === ANALYSIS_SW_URL &&
+      event.data?.type === 'ANALYSIS_RETIRED'
+    ) {
+      registration = null;
+      shellReady = null;
+      retiredController = controller;
+      retire();
+    }
+  });
+}
+
+export function notifyAnalysisRuntimeSettled(): void {
+  try {
+    retiredController?.postMessage({ type: 'REAP_RETIRED_STORAGE' });
+  } catch {
+    // The old registration may already have been reclaimed.
   }
 }
 
@@ -412,4 +447,6 @@ export async function retireAnalysisServiceWorker(): Promise<void> {
 export function __resetServiceWorkerState(): void {
   registration = null;
   shellReady = null;
+  desiredGeneration = 0;
+  retiredController = null;
 }

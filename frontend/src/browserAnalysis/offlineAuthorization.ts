@@ -83,6 +83,7 @@ export interface OfflineAuthorizationRequest {
   seed?: number | null;
   advisor?: unknown;
   epoch?: number;
+  storageGeneration?: number | null;
   model?: ModelManifest | null;
 }
 
@@ -505,7 +506,10 @@ export async function requestOfflineGrant(
     issuedAt: payload.issued_at as number,
     expiresAt: payload.expires_at as number,
   };
-  return (await persistence.saveGrant(stored, { expectedEpoch: epoch }))
+  return (await persistence.saveGrant(stored, {
+    expectedEpoch: epoch,
+    storageGeneration: request.storageGeneration,
+  }))
     ? { ...stored, epoch, savedAt: Date.now() }
     : null;
 }

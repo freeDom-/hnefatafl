@@ -52,7 +52,13 @@ import {
 import { ArtifactCache, openArtifactStore, sha256Hex, type DigestFn } from './storage';
 import { AnalysisPersistence } from './persistence';
 import { ACTIVE_RUNTIME_LOCK_PREFIX, RuntimeAssetCache, missingOfflineAsset } from './runtimeCache';
-import { ANALYSIS_BUILD_ID, analysisControllerBuild, pinRuntimeAssets } from './serviceWorker';
+import {
+  ANALYSIS_BUILD_ID,
+  activeAnalysisStorageGeneration,
+  analysisControllerBuild,
+  notifyAnalysisRuntimeSettled,
+  pinRuntimeAssets,
+} from './serviceWorker';
 
 type AnyRecord = Record<string, any>;
 
@@ -806,6 +812,7 @@ export class BrowserAnalysisRuntime {
             await gate;
           },
         )
+        .then(notifyAnalysisRuntimeSettled)
         .catch((error) => {
           resolve(
             signal.aborted || (error as { name?: string })?.name === 'AbortError'
@@ -1171,6 +1178,7 @@ export class BrowserAnalysisRuntime {
     manifest: NonNullable<BrowserAnalysisRuntime['manifest']>,
     op: Operation,
     files: RuntimeFile[],
+    storageGeneration: number | null | undefined,
   ): Promise<{ admitted: boolean; complete: boolean; verified: Set<string> }> {
     const load = async (file: RuntimeFile) => {
       this.assertOwned(op, 'Runtime download was superseded');
@@ -1189,7 +1197,7 @@ export class BrowserAnalysisRuntime {
       this.assertOwned(op, 'Runtime download was superseded');
       return result.bytes;
     };
-    return this.runtimeCache.prepare(manifest.runtimeId, files, load);
+    return this.runtimeCache.prepare(manifest.runtimeId, files, load, undefined, storageGeneration);
   }
 
   private async verifyRuntimeAssets(
@@ -1198,6 +1206,11 @@ export class BrowserAnalysisRuntime {
   ): Promise<void> {
     const manifest = this.manifest;
     if (!manifest) throw new BrowserAnalysisError('runtime-missing', 'Runtime manifest is missing');
+    const storageGeneration =
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? await activeAnalysisStorageGeneration()
+        : undefined;
+    this.assertOwned(op);
     const groupKey = `${manifest.runtimeId}:${group}`;
     if (this.offlineReadyGroups.has(groupKey)) {
       const controllerBuild = analysisControllerBuild();
@@ -1236,7 +1249,7 @@ export class BrowserAnalysisRuntime {
         );
         this.assertOwned(op, 'Runtime pin promotion was superseded');
         if (publication === 'published') {
-          const prepared = await this.prepareRuntimeGroup(manifest, op, files);
+          const prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
           let complete =
             prepared.admitted &&
             prepared.complete &&
@@ -1249,6 +1262,7 @@ export class BrowserAnalysisRuntime {
               true,
               undefined,
               ANALYSIS_BUILD_ID,
+              storageGeneration,
             );
             this.assertOwned(op, 'Runtime readiness promotion was superseded');
           }
@@ -1295,7 +1309,7 @@ export class BrowserAnalysisRuntime {
     const files = manifest.files.filter((file) =>
       group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
     );
-    const prepared = await this.prepareRuntimeGroup(manifest, op, files);
+    const prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
     if (!prepared.admitted && !this.offlineRuntime) {
       // Optional persistence is unavailable. Ordinary verified online execution
       // still downloads and checks every required resource.
@@ -1325,7 +1339,7 @@ export class BrowserAnalysisRuntime {
     if (!this.activeLeaseHeld && !this.offlineRuntime) complete = false;
     if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
     if (typeof this.runtimeCache.retainIdentities === 'function') {
-      await this.runtimeCache.retainIdentities(manifest.runtimeId, 2);
+      await this.runtimeCache.retainIdentities(manifest.runtimeId, 2, undefined, storageGeneration);
     }
     this.assertOwned(op, 'Runtime retention was superseded');
     if (!complete || !pinsPublished) {
@@ -1341,6 +1355,7 @@ export class BrowserAnalysisRuntime {
         true,
         undefined,
         ANALYSIS_BUILD_ID,
+        storageGeneration,
       );
       this.assertOwned(op, 'Runtime readiness publication was superseded');
     }

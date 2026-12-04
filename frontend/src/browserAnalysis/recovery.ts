@@ -68,6 +68,7 @@ export interface RecoverySession {
   runtimeId: string;
   model: ModelManifest | null;
   epoch: number;
+  storageGeneration?: number;
   issuedAt: number;
   expiresAt: number;
 }
@@ -219,9 +220,9 @@ async function verifiedSession(
       // Readiness is rechecked in the exact compatible shell cache; an evicted
       // mandatory chunk invalidates the claim instead of failing later.
       try {
-        const shell = await caches.open(analysisShellCacheName(ANALYSIS_BUILD_ID));
+        const cacheName = analysisShellCacheName(ANALYSIS_BUILD_ID);
         for (const url of readiness.urls) {
-          if (!(await shell.match(url))) return null;
+          if (!(await caches.match(url, { cacheName }))) return null;
         }
       } catch {
         return null;
@@ -246,6 +247,7 @@ async function verifiedSession(
     runtimeId: grant.runtimeId,
     model,
     epoch: grant.epoch,
+    storageGeneration: grant.storageGeneration,
     issuedAt: Number(payload.issued_at),
     expiresAt: Number(payload.expires_at),
   };
@@ -345,7 +347,11 @@ export async function recoveryAuthorizationCurrent(
   const { offlineRecoveryDenied } = await import('./sessionInvalidation');
   if (offlineRecoveryDenied(session.accountId, key)) return false;
   const stored = await persistence.loadGrant(key, session.accountId);
-  return Boolean(stored && stored.epoch === epoch);
+  return Boolean(
+    stored &&
+      stored.epoch === epoch &&
+      (stored.storageGeneration ?? 0) === (session.storageGeneration ?? 0),
+  );
 }
 
 /** Projection used when the deferred integration is constructed from recovery. */

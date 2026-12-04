@@ -26,11 +26,14 @@ import {
 } from './offlineAuthorization';
 import {
   ANALYSIS_BUILD_ID,
+  activeAnalysisStorageGeneration,
   analysisShellCacheName,
+  onAnalysisWorkerRetirement,
   prepareAnalysisShell,
   retireAnalysisServiceWorker,
   setMandatoryRecoveryAssets,
 } from './serviceWorker';
+import { analysisStoragePolicy } from './storage';
 import { releaseLocalExecution, reserveLocalExecution } from '../analysisRetirements';
 import {
   awaitOfflineInvalidation,
@@ -290,6 +293,10 @@ function retireRuntime(reason: string): Promise<void> {
     void reason;
   });
 }
+
+onAnalysisWorkerRetirement(() => {
+  void retireRuntime('The deployment retired browser analysis storage');
+});
 
 function exclusiveSearch<T>(task: () => Promise<T>, signal: AbortSignal): Promise<T> {
   const run = searchQueue
@@ -1644,12 +1651,12 @@ async function warmOfflineAssets(urls: string[]): Promise<boolean> {
   }
   if (!ready) return false;
   try {
-    const shell = await caches.open(analysisShellCacheName(ANALYSIS_BUILD_ID));
+    const cacheName = analysisShellCacheName(ANALYSIS_BUILD_ID);
     const fetched = await Promise.all(
       urls.map(async (path) => {
         try {
           const response = await fetch(path, { cache: 'reload' });
-          return response.ok && Boolean(await shell.match(path));
+          return response.ok && Boolean(await caches.match(path, { cacheName }));
         } catch {
           return false;
         }
@@ -1667,8 +1674,9 @@ async function issueOfflineGrant(
   runtimeId: string,
   revision: number,
   model: ModelManifest | null,
+  storageGeneration: number | null | undefined,
 ): Promise<{ expiresAt: number } | null> {
-  if (!input.accountId) return null;
+  if (!input.accountId || storageGeneration === null) return null;
   if (!(await persistence.available())) return null;
   if ((await awaitOfflineInvalidation(input.accountId, input.signal)) !== 'settled') return null;
   const scope = grantKey(
@@ -1717,6 +1725,7 @@ async function issueOfflineGrant(
         runtimeId,
         model,
         epoch,
+        storageGeneration,
       },
       input.signal,
       persistence,
@@ -1918,6 +1927,9 @@ async function localAttempt(
   // unavailable; a genuine offline start must wait for it, otherwise preparation
   // proceeds in the background without blocking the request.
   if (offline) {
+    if ((await analysisStoragePolicy())?.retired) {
+      throw failure('disabled', 'The deployment retired browser analysis storage', false);
+    }
     // A cold offline start (including browser-restart recovery) relies on the
     // worker for every runtime asset and for the application shell. Warm offline
     // execution in an already initialized process does not, and must keep
@@ -1943,6 +1955,11 @@ async function localAttempt(
     // no trusted pins for cached executable delivery.
     await prepareAnalysisShell();
   }
+  const storageGeneration =
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? await activeAnalysisStorageGeneration()
+      : undefined;
+  assertCurrent();
   assertCurrent();
   const stage = (value: LocalAnalysisStage) => input.onStage?.(value);
   stage('preparing');
@@ -2158,6 +2175,7 @@ async function localAttempt(
           graphReady,
           inventory.urls,
           ANALYSIS_BUILD_ID,
+          storageGeneration,
         );
         assertCurrent();
       }
@@ -2219,7 +2237,14 @@ async function localAttempt(
         trimLeases();
       }
     } else if (freshAuthorization || (model && !modelLeaseValid(input, model, runtimeId))) {
-      const issued = await issueOfflineGrant(input, context, runtimeId, revision, model);
+      const issued = await issueOfflineGrant(
+        input,
+        context,
+        runtimeId,
+        revision,
+        model,
+        storageGeneration,
+      );
       if (issued) {
         // Warm the deferred recovery chunks while online so a complete browser
         // restart can load them from the service-worker shell/asset cache. This
@@ -2255,6 +2280,7 @@ async function localAttempt(
           graphLoaded,
           inventory?.urls,
           ANALYSIS_BUILD_ID,
+          storageGeneration,
         );
         api.noteOnlineAuthorization(
           input.accountId,

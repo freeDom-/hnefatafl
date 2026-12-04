@@ -62,6 +62,47 @@ const ALL_STORES = ['artifacts', 'metadata', 'contexts', 'grants'] as const;
 export const ANALYSIS_DB_NAME = DB_NAME;
 export const ANALYSIS_DB_VERSION = DB_VERSION;
 export const ANALYSIS_STORES = ALL_STORES;
+export const ANALYSIS_STORAGE_POLICY_KEY = 'storage-policy';
+
+export interface AnalysisStoragePolicy {
+  generation: number;
+  retired: boolean;
+}
+
+let policyDatabase: Promise<IDBDatabase> | null = null;
+
+/** Storage created before policy retirement belongs to generation zero. */
+export async function readStoragePolicy(store: IDBObjectStore): Promise<AnalysisStoragePolicy> {
+  const record = await requestResult<AnalysisStoragePolicy | undefined>(
+    store.get(ANALYSIS_STORAGE_POLICY_KEY),
+  );
+  if (!record) return { generation: 0, retired: false };
+  if (
+    !Number.isSafeInteger(record.generation) ||
+    record.generation < 0 ||
+    typeof record.retired !== 'boolean'
+  ) {
+    throw new Error('Invalid browser-analysis storage policy');
+  }
+  return record;
+}
+
+export async function analysisStoragePolicy(): Promise<AnalysisStoragePolicy | null> {
+  try {
+    policyDatabase ??= openAnalysisDatabase().then((database) => {
+      database.addEventListener('versionchange', () => {
+        database.close();
+        policyDatabase = null;
+      });
+      return database;
+    });
+    const database = await policyDatabase;
+    return await readStoragePolicy(database.transaction('metadata').objectStore('metadata'));
+  } catch {
+    policyDatabase = null;
+    return null;
+  }
+}
 
 /** Open the one browser-analysis database and create every current store. */
 export async function openAnalysisDatabase(): Promise<IDBDatabase> {
