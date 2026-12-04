@@ -1361,6 +1361,19 @@ async function missingResources(evidence) {
       );
       await page.close();
       page = null;
+      if (spec.cache) {
+        // Chromium can refill an evicted immutable chunk from its HTTP cache.
+        // Clear that independent store in the disposable profile before restart.
+        const observer = await browser.newPage();
+        const cdp = await browser.newCDPSession(observer);
+        try {
+          await cdp.send("Network.clearBrowserCache");
+          row.httpCacheCleared = true;
+        } finally {
+          await cdp.detach();
+          await observer.close();
+        }
+      }
       await observeServers(row, async () => {
         row.interrupted = await offlineGame(id);
       });
