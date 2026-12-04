@@ -1,0 +1,2090 @@
+/** Storage faults against a fingerprinted production build at a disposable loopback origin. */
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { chromium } from "../frontend/node_modules/playwright/index.mjs";
+import { fingerprintDirectory } from "../frontend/benchmarks/buildRevision.mjs";
+import {
+  assertDistinctDirectories,
+  assertProbeTarget,
+  prepareProbeDirectory,
+  probePassword,
+  rejectUnknownArguments,
+  removeProbeDirectory,
+} from "./browser_probe_safety.mjs";
+import {
+  inspectAnalysisCaches,
+  inspectAnalysisState,
+  inspectServiceWorkers,
+  observeBrowserAnalysis,
+} from "./browser_analysis_probe_observation.mjs";
+
+const PROBE = "verify_browser_analysis_storage";
+const root = fileURLToPath(new URL("../", import.meta.url));
+rejectUnknownArguments(["build", "data-dir", "output", "port", "groups"]);
+const options = Object.fromEntries(
+  process.argv.slice(2).reduce((pairs, argument, index, arguments_) => {
+    if (index % 2 === 0) pairs.push([argument.slice(2), arguments_[index + 1]]);
+    return pairs;
+  }, []),
+);
+assert(options["data-dir"] && options.output, "Supply --data-dir and --output");
+const release = resolve(options.build ?? root);
+const dataDir = resolve(options["data-dir"]);
+const output = resolve(options.output);
+const port = Number(options.port ?? "8837");
+assert(
+  Number.isInteger(port) && port > 1024 && port < 65536,
+  "Use an unreserved loopback port",
+);
+const origin = "http://127.0.0.1:" + port;
+const python = join(root, ".venv/bin/python");
+const password = probePassword();
+const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
+const digest = (data) => createHash("sha256").update(data).digest("hex");
+const dist = join(release, "frontend/dist");
+const build = await readJson(join(dist, "arena-build.json"));
+assert(
+  build.git && build.dirty === false && /^[0-9a-f]{40}$/.test(build.revision),
+);
+assert.equal(
+  await fingerprintDirectory(dist, {
+    exclude: ["arena-build.json", "analysis-recovery.json"],
+  }),
+  build.fingerprint,
+);
+const inventory = await readJson(join(dist, "analysis-recovery.json"));
+const manifest = await readJson(join(dist, ".vite/manifest.json"));
+assert.equal("assets/" + inventory.buildId, manifest["index.html"].file);
+const integrationPath =
+  "/" + manifest["src/browserAnalysis/integration.ts"].file;
+const recoveryChunk = "/" + manifest["src/OfflineRecoveryEntry.tsx"].file;
+const shell = "hnefatafl-analysis-shell-" + inventory.buildId;
+const runtime = "hnefatafl-analysis-runtime-v1";
+const pins = "/__analysis_runtime_pins__";
+const mandatory = "/__analysis_mandatory__";
+const runtimeWasm = "/runtime/pyodide.asm.wasm";
+const analysisRequest = /^\/api\/(?:games|history\/online)\/[^/]+\/analysis$/;
+const sources = {};
+for (const name of [
+  PROBE + ".mjs",
+  "browser_analysis_probe_observation.mjs",
+  "browser_analysis_probe_server.py",
+  "browser_probe_safety.mjs",
+]) {
+  sources[name] = digest(await readFile(join(root, "scripts", name)));
+}
+const report = {
+  schema: 1,
+  build,
+  workerSha256: digest(await readFile(join(dist, "analysis-sw.js"))),
+  shellSha256: digest(await readFile(join(dist, "index.html"))),
+  sourceDigests: sources,
+  command: ["node", ...process.argv.slice(1)],
+  environment: {
+    node: process.version,
+    python: execFileSync(python, ["--version"], { encoding: "utf8" }).trim(),
+    playwright: (
+      await readJson(
+        join(root, "frontend/node_modules/playwright/package.json"),
+      )
+    ).version,
+    browser: null,
+    platform: process.platform + "-" + process.arch,
+  },
+  deployments: [],
+  launches: [],
+  scenarios: {},
+  checks: [],
+  requests: [],
+};
+const save = () =>
+  writeFile(
+    output,
+    JSON.stringify(report, (key, value) =>
+      key === "sig" && typeof value === "string" ? digest(value) : value,
+    ) + "\n",
+  );
+const log = (message) => console.error("[storage] " + message);
+
+let listener;
+let browser;
+let session;
+let profile;
+let control;
+let runtimeId;
+let model;
+let requests = new Map();
+let processNumber = 0;
+
+async function poll(observe, ready, description, milliseconds = 25_000) {
+  const end = Date.now() + milliseconds;
+  let result;
+  while (Date.now() < end) {
+    result = await observe();
+    if (ready(result)) return result;
+    await delay(100);
+  }
+  throw new Error(
+    description + " timed out: " + JSON.stringify(result).slice(0, 900),
+  );
+}
+
+function check(label, passed, details = null) {
+  report.checks.push({ label, passed: Boolean(passed), details });
+  if (!passed) log("FAILED " + label);
+  return Boolean(passed);
+}
+
+async function scenario(name, kind, execute) {
+  log(name);
+  const evidence = { kind, startedAt: new Date().toISOString() };
+  report.scenarios[name] = evidence;
+  try {
+    await execute(evidence);
+  } catch (error) {
+    evidence.error = String(error.stack ?? error);
+    check(name + " completed", false);
+  }
+  evidence.finishedAt = new Date().toISOString();
+  await save();
+}
+
+async function stop() {
+  const child = listener;
+  listener = null;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  if (!(await Promise.race([exited, delay(8_000, null, { ref: false })]))) {
+    child.kill("SIGKILL");
+    await exited;
+  }
+}
+
+async function deploy(mode = "browser_preferred") {
+  await stop();
+  const args = [
+    join(root, "scripts/browser_analysis_probe_server.py"),
+    "--data-dir",
+    dataDir,
+    "--port",
+    String(port),
+    "--control-dir",
+    control.path,
+    "--probe",
+    PROBE,
+    "--analysis-mode",
+    mode,
+  ];
+  let stderr = "";
+  listener = spawn(python, args, {
+    cwd: release,
+    env: {
+      ...process.env,
+      PYTHONPATH: release,
+      OMP_NUM_THREADS: "2",
+      MKL_NUM_THREADS: "2",
+      OPENBLAS_NUM_THREADS: "2",
+      NUMEXPR_NUM_THREADS: "2",
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  listener.stderr.on("data", (text) => {
+    stderr = (stderr + text).slice(-6000);
+  });
+  await poll(
+    async () => {
+      if (listener.exitCode !== null)
+        throw new Error("Production fixture launcher exited: " + stderr);
+      try {
+        return await assertProbeTarget({
+          baseUrl: origin,
+          dataDir,
+          controlDir: control.path,
+          probe: PROBE,
+        });
+      } catch (error) {
+        return error.message;
+      }
+    },
+    (result) => Boolean(result?.launcher),
+    "disposable listener challenge",
+  );
+  const response = await fetch(origin + "/login");
+  assert.equal(
+    digest(Buffer.from(await response.arrayBuffer())),
+    report.shellSha256,
+  );
+  const policyHeader = response.headers.get("x-hnefatafl-analysis-worker");
+  assert.equal(policyHeader, mode === "browser_preferred" ? "1" : null);
+  report.deployments.push({
+    command: [python, ...args],
+    mode,
+    policyHeader,
+    revision: build.revision,
+  });
+  if (browser && session) await verifyLive();
+}
+
+async function launch(offline = false) {
+  if (browser) await browser.close();
+  browser = await chromium.launchPersistentContext(profile.path, {
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
+    args: ["--disable-dev-shm-usage", "--renderer-process-limit=3"],
+    viewport: { width: 1440, height: 900 },
+  });
+  processNumber++;
+  await browser.addInitScript(observeBrowserAnalysis);
+  await browser.addInitScript(installFaultControls);
+  await browser.setOffline(offline);
+  browser.setDefaultTimeout(30_000);
+  const userAgent = await browser
+    .pages()[0]
+    .evaluate(() => navigator.userAgent);
+  report.environment.browser = {
+    userAgent,
+    version: browser.browser()?.version() ?? null,
+  };
+  const cdp = await browser.browser()?.newBrowserCDPSession();
+  const processes = cdp ? await cdp.send("SystemInfo.getProcessInfo") : null;
+  await cdp?.detach();
+  report.launches.push({
+    processNumber,
+    pid:
+      processes?.processInfo.find((process) => process.type === "browser")
+        ?.id ?? null,
+    offline,
+    startedAt: new Date().toISOString(),
+  });
+  requests = new Map();
+  browser.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      url.origin !== origin ||
+      !/^\/(?:api\/|browser-analysis\/|assets\/|analysis-sw)/.test(url.pathname)
+    )
+      return;
+    const event = {
+      processNumber,
+      path: url.pathname,
+      method: request.method(),
+      worker: Boolean(request.serviceWorker()),
+      status: null,
+      failure: null,
+    };
+    requests.set(request, event);
+    report.requests.push(event);
+  });
+  browser.on("response", (response) => {
+    const event = requests.get(response.request());
+    if (event) event.status = response.status();
+  });
+  browser.on("requestfailed", (request) => {
+    const event = requests.get(request);
+    if (event) event.failure = request.failure()?.errorText ?? null;
+  });
+}
+
+async function direct(path, method = "GET", body) {
+  const response = await browser.request.fetch(origin + path, {
+    method,
+    headers: { Origin: origin, "X-CSRF-Token": session?.csrf_token ?? "" },
+    data: body,
+  });
+  assert(response.ok(), method + " " + path + " returned " + response.status());
+  return response.json();
+}
+
+async function verifyLive() {
+  const live = await direct("/arena-build.json");
+  assert.equal(live.fingerprint, build.fingerprint);
+  assert.deepEqual(await direct("/analysis-recovery.json"), inventory);
+  const worker = await browser.request.get(
+    origin + "/analysis-sw.js?build=" + inventory.buildId,
+  );
+  assert.equal(digest(await worker.body()), report.workerSha256);
+}
+
+async function login() {
+  session = await direct("/api/auth/login", "POST", {
+    identity: "Odin",
+    password,
+  });
+  await verifyLive();
+  const availability = await direct("/api/browser-analysis/availability");
+  assert(availability.enabled && availability.runtime?.runtime_id);
+  runtimeId = availability.runtime.runtime_id;
+  const catalog = await direct("/api/browser-analysis/models");
+  model = catalog.models.find(
+    (item) => item.ruleset === "brandubh" && item.registered_model_ids?.length,
+  );
+  assert(
+    model,
+    "The fixture must include the published structural Brandubh model",
+  );
+  const fixture = await readJson(join(dataDir, ".hnefatafl-fixture.json"));
+  report.fixture = {
+    schema: fixture.schema,
+    markerSha256: digest(
+      await readFile(join(dataDir, ".hnefatafl-fixture.json")),
+    ),
+    runtimeId,
+    model: { publication: model.publication_id, sha256: model.onnx_sha256 },
+  };
+}
+
+async function createGame(neural = false) {
+  const game = await direct("/api/games", "POST", {
+    ruleset: "brandubh",
+    mode: "human-ai",
+    human_side: "attackers",
+    players: { defenders: { profile_id: "baseline" } },
+  });
+  await direct("/api/games/" + game.id + "/moves", "POST", {
+    ...game.legal_moves[0],
+    version: game.version,
+  });
+  const replay = await direct("/api/games/" + game.id);
+  assert(
+    replay.cursor >= 1,
+    "The fixture replay needs two authorized positions",
+  );
+  await direct("/api/games/" + game.id + "/analytics", "PUT", {
+    advisor: neural
+      ? {
+          name: model.display_name,
+          profile_id: "neural",
+          config: {
+            algorithm: "neural",
+            model_id: model.registered_model_ids[0],
+            search_wrapper: "mcts",
+            iterations: 32,
+            time_limit: 1,
+            temperature: 0,
+          },
+        }
+      : {
+          name: "Jarl advisor",
+          profile_id: "alpha_beta",
+          config: {
+            algorithm: "alpha_beta",
+            depth: 3,
+            time_limit: 1,
+            heuristic: "shield_maiden",
+          },
+        },
+    time_limit: 5,
+    show_win_chances: true,
+  });
+  return game.id;
+}
+
+async function openGame(id) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text().slice(0, 250));
+  });
+  await page.goto(origin + "/games/" + id, { waitUntil: "load" });
+  await page.waitForFunction(() =>
+    Boolean(document.documentElement.dataset.workspace),
+  );
+  page.probeErrors = errors;
+  return page;
+}
+
+async function ensureController(page) {
+  const current = await page.evaluate(async () => {
+    // Bootstrap the production worker and shell before a targeted storage fault.
+    // The test never publishes any application readiness or authorization.
+    const build = new URL(
+      document.querySelector('script[type="module"][src]').src,
+    ).pathname
+      .split("/")
+      .pop();
+    if (navigator.serviceWorker.controller)
+      return navigator.serviceWorker.controller.scriptURL;
+    const registration = await navigator.serviceWorker.register(
+      "/analysis-sw.js?build=" + build,
+    );
+    return (
+      registration.installing ??
+      registration.waiting ??
+      registration.active
+    )?.scriptURL;
+  });
+  assert(current && new URL(current).pathname === "/analysis-sw.js");
+  await page.waitForFunction(
+    () => navigator.serviceWorker.controller?.state === "activated",
+  );
+  return poll(
+    () =>
+      browser
+        .serviceWorkers()
+        .find((worker) => new URL(worker.url()).pathname === "/analysis-sw.js"),
+    Boolean,
+    "production worker execution context",
+  );
+}
+
+async function selectAnalytics(page) {
+  await page.locator(".agent-analysis").waitFor({ state: "attached" });
+  const moves = page
+    .getByRole("tab", { name: /^Moves \d+$/ })
+    .filter({ visible: true });
+  if (await moves.count()) await moves.first().click();
+  const start = page.getByRole("button", { name: /Starting position/ });
+  await start.waitFor();
+  if (await start.isEnabled()) await start.click();
+  const tab = page
+    .getByRole("tab", { name: "Analytics", exact: true })
+    .filter({ visible: true });
+  if (await tab.count()) await tab.first().click();
+}
+
+async function estimate(page) {
+  const result = page.locator(".agent-estimate").first();
+  const retry = page.getByRole("button", { name: "Retry evaluation" });
+  await result.or(retry).first().waitFor({ timeout: 50_000 });
+  if (await retry.isVisible()) await retry.click();
+  await result.waitFor({ timeout: 50_000 });
+  return (await page.locator(".agent-analysis").innerText()).slice(0, 900);
+}
+
+async function runLocal(page, id, cursor = 0) {
+  const game = await direct("/api/games/" + id);
+  const settings = await direct("/api/games/" + id + "/analytics");
+  if (game.cursor !== cursor) {
+    const replay = await direct("/api/games/" + id + "/replay");
+    const state = replay.states[cursor];
+    assert(
+      state?.board && state.turn,
+      "Use an existing canonical replay position",
+    );
+    Object.assign(game, { cursor, board: state.board, turn: state.turn });
+  }
+  return page.evaluate(
+    async ({ integrationPath, game, settings, accountId, cursor }) => {
+      const application = await import(integrationPath);
+      await application.setAnalysisAccount(accountId);
+      const policy = application.normalizeExecutionPolicy(settings.execution);
+      await application.setAnalysisPolicy(policy, accountId);
+      const stages = [];
+      const source = new AbortController();
+      globalThis.__storageProbeCancel = () => source.abort();
+      try {
+        const result = await application.runLocalAnalysis({
+          accountId,
+          game,
+          basePath: "/games",
+          cursor,
+          settings,
+          policy,
+          signal: source.signal,
+          offline: navigator.onLine === false,
+          onStage: (stage) => stages.push(stage),
+        });
+        return {
+          ok: true,
+          stages,
+          provider: result.provider,
+          report: result.report,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          stages,
+          category: error.category,
+          code: error.code,
+          error: error.message,
+        };
+      }
+    },
+    { integrationPath, game, settings, accountId: session.account.id, cursor },
+  );
+}
+
+async function configureFault(target, settings) {
+  await target.evaluate(installFaultControls);
+  await target.evaluate(
+    (settings) => globalThis.__storageProbe.arm(settings),
+    settings,
+  );
+}
+
+async function faultState(target) {
+  return target.evaluate(() => globalThis.__storageProbe?.events ?? []);
+}
+
+function installFaultControls() {
+  if (globalThis.__storageProbe) return;
+  const state = {
+    events: [],
+    settings: [],
+    releases: [],
+    neuralResults: [],
+    arm(settings) {
+      this.settings = settings;
+      this.events.length = 0;
+    },
+    release() {
+      for (const release of this.releases.splice(0)) release();
+    },
+  };
+  globalThis.__storageProbe = state;
+  const Worker = globalThis.Worker;
+  if (typeof Worker === "function") {
+    globalThis.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options);
+        const script = new URL(url, location.href).pathname;
+        if (!script.endsWith("/search-worker.js")) return;
+        this.addEventListener("message", ({ data }) => {
+          try {
+            const message =
+              typeof data?.value === "string"
+                ? JSON.parse(data.value)
+                : data?.value;
+            const result = data?.event ?? message?.event;
+            if (result?.kind === "complete") {
+              state.neuralResults.push({
+                script,
+                id: data.id ?? null,
+                searchId: data.search_id ?? null,
+                time: performance.now(),
+                kind: result.kind,
+              });
+            }
+          } catch {
+            // Other worker protocol events need no result observation.
+          }
+        });
+      }
+    };
+  }
+
+  const name = (input) =>
+    typeof input === "string" ? input : (input?.url ?? "");
+  const rule = (operation, target) =>
+    state.settings.find(
+      (entry) => entry.operation === operation && target.includes(entry.match),
+    );
+
+  function event(operation, target, phase, extra = {}) {
+    state.events.push({
+      operation,
+      target,
+      phase,
+      time: performance.now(),
+      ...extra,
+    });
+  }
+
+  function gate() {
+    return new Promise((release) => state.releases.push(release));
+  }
+
+  const put = Cache.prototype.put;
+  Cache.prototype.put = async function (request, response) {
+    const target = name(request);
+    const fault = rule("Cache.put", target);
+    if (fault) event("Cache.put", target, "entered");
+    try {
+      if (fault?.kind === "fail")
+        throw new DOMException(
+          "Controlled probe write failure",
+          "UnknownError",
+        );
+      if (fault?.kind === "hold") {
+        const original = response;
+        const permit = gate();
+        const reader = original.body.getReader();
+        const body = new ReadableStream({
+          async pull(controller) {
+            await permit;
+            const chunk = await reader.read();
+            if (chunk.done) controller.close();
+            else controller.enqueue(chunk.value);
+          },
+          cancel(reason) {
+            return reader.cancel(reason);
+          },
+        });
+        response = new Response(body, {
+          status: original.status,
+          statusText: original.statusText,
+          headers: original.headers,
+        });
+        event("Cache.put", target, "native-started");
+      }
+      const result = await put.call(this, request, response);
+      if (fault) event("Cache.put", target, "settled");
+      return result;
+    } catch (error) {
+      if (fault || error.name === "QuotaExceededError") {
+        event("Cache.put", target, "rejected", {
+          name: error.name,
+          message: error.message,
+          controlled: fault?.kind === "fail",
+        });
+      }
+      throw error;
+    }
+  };
+
+  const open = CacheStorage.prototype.open;
+  CacheStorage.prototype.open = async function (name) {
+    const fault = rule("CacheStorage.open", name);
+    if (fault?.kind === "hold") {
+      event("CacheStorage.open", name, "entered");
+      await gate();
+    }
+    const result = await open.call(this, name);
+    if (fault) event("CacheStorage.open", name, "settled");
+    return result;
+  };
+
+  const cacheDelete = CacheStorage.prototype.delete;
+  CacheStorage.prototype.delete = async function (name) {
+    const fault = rule("CacheStorage.delete", name);
+    if (fault?.kind === "fail") {
+      event("CacheStorage.delete", name, "rejected", {
+        controlled: true,
+        name: "UnknownError",
+      });
+      throw new DOMException(
+        "Controlled probe deletion failure",
+        "UnknownError",
+      );
+    }
+    if (fault?.kind === "hold") {
+      event("CacheStorage.delete", name, "entered");
+      await gate();
+    }
+    const result = await cacheDelete.call(this, name);
+    if (fault) event("CacheStorage.delete", name, "settled", { result });
+    return result;
+  };
+
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async (...args) => {
+    const target = name(args[0]);
+    const fault = rule("fetch", target);
+    if (fault?.kind !== "hold") return fetch(...args);
+    event("fetch", target, "entered");
+    const permit = gate();
+    const response = await fetch(...args);
+    event("fetch", target, "native-started", { status: response.status });
+    await permit;
+    event("fetch", target, "settled");
+    return response;
+  };
+
+  const idbPut = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, ...args) {
+    const target = this.name + "/" + String(value?.key);
+    const fault = rule("IDBObjectStore.put", target);
+    const request = idbPut.call(this, value, ...args);
+    if (!fault) return request;
+    event("IDBObjectStore.put", target, "native-started");
+    const transaction = this.transaction;
+    transaction.addEventListener(
+      "abort",
+      () =>
+        event("IDBObjectStore.put", target, "rejected", {
+          name: transaction.error?.name ?? "AbortError",
+          controlled: true,
+        }),
+      { once: true },
+    );
+    transaction.addEventListener(
+      "complete",
+      () => event("IDBObjectStore.put", target, "settled"),
+      { once: true },
+    );
+    request.addEventListener(
+      "success",
+      () => {
+        if (fault.kind === "fail") {
+          transaction.abort();
+        } else if (fault.kind === "hold") {
+          let released = false;
+          state.releases.push(() => {
+            released = true;
+          });
+          const startedAt = performance.now();
+          const keepPending = () => {
+            if (released) return;
+            if (performance.now() - startedAt > 20_000) {
+              transaction.abort();
+              return;
+            }
+            this.get(value.key).addEventListener("success", keepPending, {
+              once: true,
+            });
+          };
+          keepPending();
+          event("IDBObjectStore.put", target, "held-before-commit");
+        }
+      },
+      { once: true },
+    );
+    return request;
+  };
+
+  if (typeof ServiceWorkerRegistration !== "undefined") {
+    const unregister = ServiceWorkerRegistration.prototype.unregister;
+    ServiceWorkerRegistration.prototype.unregister = async function () {
+      const fault = rule("unregister", this.scope);
+      if (fault?.kind === "fail") {
+        event("unregister", this.scope, "rejected", {
+          controlled: true,
+          name: "UnknownError",
+        });
+        throw new DOMException(
+          "Controlled probe unregistration failure",
+          "UnknownError",
+        );
+      }
+      return unregister.call(this);
+    };
+  }
+}
+
+async function snapshot(page) {
+  const workers = await inspectServiceWorkers(page);
+  const stores = await inspectAnalysisState(page);
+  const browserStorage = await page.evaluate(async () => {
+    const locks = await navigator.locks.query();
+    const cacheNames = await caches.keys();
+    const runtimeEntries = [];
+    if (cacheNames.includes("hnefatafl-analysis-runtime-v1")) {
+      const bucket = await caches.open("hnefatafl-analysis-runtime-v1");
+      for (const request of await bucket.keys()) {
+        const response = await bucket.match(request);
+        runtimeEntries.push({
+          path: new URL(request.url).pathname,
+          bytes: response.headers.get("x-hnefatafl-bytes"),
+          sha256: response.headers.get("x-content-sha256"),
+          mime: response.headers.get("content-type"),
+        });
+      }
+    }
+    const databases = await indexedDB.databases();
+    const found = databases.find(
+      (item) => item.name === "hnefatafl-browser-analysis",
+    );
+    const metadata = [];
+    let artifacts = [];
+    if (found) {
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open(found.name);
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const read = (store, method) =>
+        new Promise((resolve, reject) => {
+          const request = db.transaction(store).objectStore(store)[method]();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+      if (db.objectStoreNames.contains("metadata")) {
+        for (const row of await read("metadata", "getAll")) {
+          if (row.key === "storage-policy") metadata.push(row);
+          if (row.key.startsWith("models:"))
+            metadata.push({
+              key: row.key,
+              models: row.models.map((model) => ({
+                publication: model.publication_id,
+                sha256: model.onnx_sha256,
+              })),
+            });
+        }
+      }
+      artifacts = await read("artifacts", "getAllKeys");
+      db.close();
+    }
+    return {
+      estimate: await navigator.storage.estimate(),
+      locks,
+      cacheNames,
+      runtimeEntries,
+      persistedRuntimeBytes: runtimeEntries.reduce(
+        (sum, entry) => sum + Number(entry.bytes ?? 0),
+        0,
+      ),
+      databaseVersion: found?.version ?? null,
+      metadata,
+      artifacts,
+    };
+  });
+  const resultEvents = workers.events.filter(
+    ({ type, action, ok }) =>
+      type === "received" && action === "analysis" && ok,
+  );
+  const neuralResults = await page.evaluate(
+    () => globalThis.__storageProbe?.neuralResults ?? [],
+  );
+  return {
+    workers,
+    stores,
+    browserStorage,
+    caches: await inspectAnalysisCaches(page),
+    localResults: resultEvents.length + neuralResults.length,
+    localResultEvents: [...resultEvents, ...neuralResults],
+    faults: await faultState(page),
+    status: (await page.getByRole("status").allTextContents()).slice(0, 20),
+    alerts: (await page.getByRole("alert").allTextContents()).slice(0, 20),
+    runtimeErrors: page.probeErrors ?? [],
+  };
+}
+
+const readiness = (state, group) =>
+  state.stores.readiness.some(
+    (row) =>
+      row.group === group &&
+      row.buildId === inventory.buildId &&
+      row.runtimeId === runtimeId &&
+      row.complete,
+  );
+const gameGrant = (state, id) =>
+  state.stores.grants.find((row) => row.grant?.payload?.game_id === id) ?? null;
+const metrics = () => direct("/api/analysis/metrics");
+
+async function observeServers(evidence, observe) {
+  const before = await metrics();
+  const offset = report.requests.length;
+  try {
+    await observe();
+  } finally {
+    const after = await metrics();
+    const events = report.requests.slice(offset);
+    evidence.server = {
+      before: before.counters,
+      after: after.counters,
+      analysisRequests: events.filter((item) =>
+        analysisRequest.test(item.path),
+      ),
+      grantRequests: events.filter(
+        (item) => item.path === "/api/browser-analysis/offline-grant",
+      ),
+    };
+  }
+}
+
+function noOptionalServer(evidence) {
+  const { before, after, analysisRequests } = evidence.server;
+  return (
+    analysisRequests.length === 0 &&
+    (before.admitted ?? null) === (after.admitted ?? null) &&
+    (before.fallback_request ?? null) === (after.fallback_request ?? null)
+  );
+}
+
+async function nativeQuota(evidence) {
+  const id = await createGame();
+  const page = await openGame(id);
+  await ensureController(page);
+  const cdp = await browser.newCDPSession(page);
+  const quota = () => cdp.send("Storage.getUsageAndQuota", { origin });
+  evidence.nativeQuota = { before: await quota() };
+  const quotaSize = Math.ceil(evidence.nativeQuota.before.usage) + 360_000;
+  await cdp.send("Storage.overrideQuotaForOrigin", { origin, quotaSize });
+  evidence.nativeQuota.override = await quota();
+  try {
+    await observeServers(evidence, async () => {
+      await selectAnalytics(page);
+      try {
+        evidence.estimate = await estimate(page);
+      } catch (error) {
+        evidence.uiError = String(error);
+      }
+      evidence.pressure = await snapshot(page);
+      evidence.nativeQuota.pressure = await quota();
+    });
+    const quotaErrors = evidence.pressure.faults.filter(
+      (event) => event.name === "QuotaExceededError" && !event.controlled,
+    );
+    check(
+      "Chromium enforced an origin quota on native runtime Cache.put",
+      evidence.nativeQuota.override.overrideActive &&
+        quotaErrors.some((event) =>
+          event.target.includes("/browser-analysis/runtime/"),
+        ),
+      quotaErrors,
+    );
+    check(
+      "Quota failure leaves the base runtime unprepared",
+      !readiness(evidence.pressure, "base"),
+    );
+    check(
+      "Local execution is available during optional native storage failure",
+      evidence.pressure.localResults > 0 && Boolean(evidence.estimate),
+    );
+    check(
+      "Quota failure sends no advisor request and does not increase server computation",
+      noOptionalServer(evidence),
+    );
+  } finally {
+    await cdp.send("Storage.overrideQuotaForOrigin", { origin });
+    evidence.nativeQuota.removed = await quota();
+    await cdp.detach();
+  }
+  await page.close();
+  const repaired = await openGame(id);
+  await selectAnalytics(repaired);
+  evidence.repairEstimate = await estimate(repaired);
+  evidence.repaired = await snapshot(repaired);
+  check(
+    "Restoring quota repairs base and recovery readiness and executes locally",
+    readiness(evidence.repaired, "base") &&
+      readiness(evidence.repaired, "recovery") &&
+      Boolean(gameGrant(evidence.repaired, id)) &&
+      evidence.repaired.localResults > 0,
+  );
+  await repaired.close();
+}
+
+async function currentWorker(page) {
+  const script = await page.evaluate(
+    () => navigator.serviceWorker.controller?.scriptURL,
+  );
+  assert(script, "The page must have a production controller");
+  await workerMessage(page, { type: "SHELL_STATUS_REQUEST" });
+  return poll(
+    () =>
+      browser.serviceWorkers().find((candidate) => candidate.url() === script),
+    Boolean,
+    "actual worker execution context",
+  );
+}
+
+async function workerMessage(page, message) {
+  return page.evaluate(
+    (message) =>
+      new Promise((resolve) => {
+        const controller = navigator.serviceWorker.controller;
+        if (!controller) return resolve(null);
+        const { port1, port2 } = new MessageChannel();
+        const timeout = setTimeout(() => {
+          port1.close();
+          resolve(null);
+        }, 7500);
+        port1.onmessage = ({ data }) => {
+          clearTimeout(timeout);
+          port1.close();
+          resolve(data);
+        };
+        controller.postMessage(message, [port2]);
+      }),
+    message,
+  );
+}
+
+async function changeStorage(page, operations) {
+  return page.evaluate(async (operations) => {
+    const changes = [];
+    for (const { cache, path, mime, store, key, incomplete } of operations) {
+      if (cache) {
+        const bucket = await caches.open(cache);
+        if (!mime) {
+          changes.push({ cache, path, removed: await bucket.delete(path) });
+          continue;
+        }
+        const original = await bucket.match(path);
+        if (!original)
+          throw new Error("Replacement fixture has no previous Cache entry");
+        const headers = new Headers(original.headers);
+        headers.set("content-type", mime);
+        await bucket.put(path, new Response(original.body, { headers }));
+        changes.push({
+          cache,
+          path,
+          mime,
+          sha256: headers.get("x-content-sha256"),
+        });
+        continue;
+      }
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open("hnefatafl-browser-analysis");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(store, "readwrite");
+          const bucket = transaction.objectStore(store);
+          const get = bucket.get(key);
+          get.onsuccess = () => {
+            if (get.result) {
+              if (incomplete) bucket.put({ ...get.result, complete: false });
+              else bucket.delete(key);
+            }
+            changes.push({ store, key, existed: Boolean(get.result) });
+          };
+          transaction.oncomplete = resolve;
+          transaction.onabort = transaction.onerror = () =>
+            reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    }
+    return changes;
+  }, operations);
+}
+
+const runtimePath = () =>
+  "/browser-analysis/runtime/" + runtimeId + runtimeWasm;
+const readyKey = (group) =>
+  "ready:" + inventory.buildId + ":" + runtimeId + ":" + group;
+const dropReadiness = (...groups) =>
+  groups.map((group) => ({ store: "metadata", key: readyKey(group) }));
+const noPinFor = (state) =>
+  !state.caches[shell]?.find((entry) => entry.path === pins)?.runtimes?.[
+    runtimeId
+  ];
+
+async function prepareGame(id) {
+  const page = await openGame(id);
+  await selectAnalytics(page);
+  await estimate(page);
+  return page;
+}
+
+async function controlledWrites(evidence) {
+  const seedId = await createGame();
+  const seed = await prepareGame(seedId);
+  evidence.pristine = await snapshot(seed);
+  assert(
+    readiness(evidence.pristine, "base") &&
+      readiness(evidence.pristine, "recovery"),
+    "Seed must have a genuinely ready runtime and shell",
+  );
+  await seed.close();
+  evidence.cases = {};
+  const cases = [
+    {
+      name: "runtime-insert",
+      fault: { operation: "Cache.put", match: runtimeWasm },
+      changes: [
+        { cache: runtime, path: runtimePath() },
+        ...dropReadiness("base"),
+      ],
+      valid: (state) =>
+        !readiness(state, "base") &&
+        !state.browserStorage.runtimeEntries.some(
+          (entry) => entry.path === runtimePath(),
+        ),
+    },
+    {
+      name: "runtime-replacement",
+      fault: { operation: "Cache.put", match: runtimeWasm },
+      changes: [
+        {
+          cache: runtime,
+          path: runtimePath(),
+          mime: "application/octet-stream",
+        },
+      ],
+      valid: (state, mutations) =>
+        state.browserStorage.runtimeEntries.some(
+          (entry) =>
+            entry.path === runtimePath() &&
+            entry.mime === "application/octet-stream" &&
+            entry.sha256 === mutations[0].sha256,
+        ),
+    },
+    {
+      name: "mandatory-shell-asset",
+      fault: { operation: "Cache.put", match: recoveryChunk },
+      changes: [
+        { cache: shell, path: recoveryChunk },
+        ...dropReadiness("recovery"),
+      ],
+      worker: true,
+      valid: (state) =>
+        !readiness(state, "recovery") &&
+        !state.caches[shell]?.some((entry) => entry.path === recoveryChunk),
+    },
+    {
+      name: "runtime-pin-inventory",
+      fault: { operation: "Cache.put", match: pins },
+      changes: [{ cache: shell, path: pins }, ...dropReadiness("base")],
+      worker: true,
+      valid: (state) => noPinFor(state) && !readiness(state, "base"),
+    },
+    {
+      name: "readiness-record",
+      fault: { operation: "IDBObjectStore.put", match: "metadata/ready:" },
+      changes: dropReadiness("base", "recovery"),
+      valid: (state) =>
+        !readiness(state, "base") && !readiness(state, "recovery"),
+    },
+    {
+      name: "canonical-context",
+      fault: { operation: "IDBObjectStore.put", match: "contexts/" },
+      changes: [],
+      valid: (state, _mutations, id) =>
+        !gameGrant(state, id) &&
+        !state.stores.contexts.some((entry) => entry.gameId === id),
+    },
+    {
+      name: "model-catalogue",
+      fault: { operation: "IDBObjectStore.put", match: "metadata/models:" },
+      changes: [{ store: "metadata", key: "models:" + session.account.id }],
+      neural: true,
+      valid: (state, _mutations, id) =>
+        !gameGrant(state, id) &&
+        !state.browserStorage.metadata.some((entry) =>
+          entry.key.startsWith("models:"),
+        ),
+    },
+    {
+      name: "offline-grant",
+      fault: { operation: "IDBObjectStore.put", match: "grants/" },
+      changes: [],
+      valid: (state, _mutations, id) => !gameGrant(state, id),
+    },
+  ];
+  for (const spec of cases) {
+    log("C2 " + spec.name);
+    const row = { method: spec.fault };
+    evidence.cases[spec.name] = row;
+    let page;
+    let target;
+    try {
+      if (spec.name === "runtime-replacement") {
+        await (await prepareGame(seedId)).close();
+      }
+      const id = await createGame(spec.neural);
+      page = await openGame(id);
+      row.mutations = await changeStorage(page, spec.changes);
+      target = spec.worker ? await currentWorker(page) : page;
+      await configureFault(target, [{ ...spec.fault, kind: "fail" }]);
+      await observeServers(row, async () => {
+        await selectAnalytics(page);
+        try {
+          row.estimate = await estimate(page);
+        } catch (error) {
+          row.uiError = String(error);
+        }
+        row.state = await snapshot(page);
+        row.failures = (await faultState(target)).filter(
+          (event) => event.phase === "rejected",
+        );
+      });
+      check(
+        spec.name + " reaches the controlled native boundary",
+        row.failures.length > 0 &&
+          row.failures.every(({ controlled }) => controlled),
+        row.failures,
+      );
+      check(
+        spec.name + " retains only applicable persistent state",
+        spec.valid(row.state, row.mutations, id),
+      );
+      check(
+        spec.name +
+          " finishes local analysis with bounded write failures and no server computation",
+        row.failures.length <= 8 &&
+          row.state.localResults > 0 &&
+          Boolean(row.estimate) &&
+          noOptionalServer(row),
+      );
+    } catch (error) {
+      row.error = String(error.stack ?? error);
+      check(spec.name + " completed", false);
+    } finally {
+      if (target && spec.worker)
+        await configureFault(target, []).catch(() => undefined);
+      await page?.close();
+      await save();
+    }
+  }
+}
+
+async function offlineGame(id, analyze = true) {
+  await launch(true);
+  const page = await browser.newPage();
+  const attempt = {
+    navigation: null,
+    error: null,
+    ui: null,
+    recoveredBoard: false,
+    estimate: false,
+  };
+  page.setDefaultTimeout(12_000);
+  try {
+    const response = await page.goto(origin + "/games/" + id, {
+      waitUntil: "load",
+    });
+    attempt.navigation = {
+      status: response.status(),
+      recovery: response.headers()["x-hnefatafl-offline-recovery"] ?? null,
+    };
+    const board = page.locator(".analysis-recovery-board");
+    const login = page.getByLabel("Username or email");
+    await board
+      .or(login)
+      .first()
+      .waitFor({ timeout: 10_000 })
+      .catch(() => undefined);
+    attempt.recoveredBoard = await board.isVisible();
+    if (analyze && attempt.recoveredBoard) {
+      await page.getByRole("button", { name: "Analyze this position" }).click();
+      const result = page.locator(".agent-estimate").first();
+      const retry = page.getByRole("button", { name: "Retry evaluation" });
+      await result
+        .or(retry)
+        .first()
+        .waitFor({ timeout: 35_000 })
+        .catch(() => undefined);
+      attempt.estimate = await result.isVisible();
+    }
+    attempt.ui = (await page.locator("body").innerText()).slice(0, 1000);
+    attempt.state = await snapshot(page);
+  } catch (error) {
+    attempt.error = String(error).split("\n")[0];
+  } finally {
+    await browser.setOffline(false);
+  }
+  return attempt;
+}
+
+async function missingResources(evidence) {
+  const jarl = await createGame();
+  const neural = await createGame(true);
+  const cases = [
+    {
+      name: "mandatory-shell-chunk",
+      path: inventory.urls.find((url) => /ArenaTopBar-/.test(url)),
+      cache: shell,
+    },
+    { name: "deferred-recovery-chunk", path: recoveryChunk, cache: shell },
+    { name: "mandatory-runtime-wasm", path: runtimePath(), cache: runtime },
+    {
+      name: "neural-artifact",
+      store: "artifacts",
+      key: "model:" + model.onnx_sha256,
+      neural: true,
+    },
+    { name: "missing-readiness", store: "metadata", key: readyKey("recovery") },
+    {
+      name: "inconsistent-readiness",
+      store: "metadata",
+      key: readyKey("recovery"),
+      incomplete: true,
+    },
+    { name: "missing-canonical-context", context: true },
+    { name: "missing-applicable-grant", grant: true },
+  ];
+  evidence.cases = {};
+  for (const spec of cases) {
+    log("C3 " + spec.name);
+    const row = {};
+    evidence.cases[spec.name] = row;
+    const id = spec.neural ? neural : jarl;
+    let page;
+    try {
+      page = await prepareGame(id);
+      const before = await snapshot(page);
+      const grant = gameGrant(before, id);
+      assert(grant, "A genuine applicable grant is required before eviction");
+      if (spec.context) {
+        spec.store = "contexts";
+        spec.key = before.stores.contexts.find(
+          (context) => context.gameId === id,
+        )?.key;
+      } else if (spec.grant) {
+        spec.store = "grants";
+        spec.key = grant.key;
+      }
+      assert(spec.path || spec.key, "The intended persisted record exists");
+      row.identity = {
+        key: grant.key,
+        expiry: grant.expiresAt,
+        signature: digest(grant.grant.sig),
+      };
+      row.mutations = await changeStorage(page, [spec]);
+      assert(
+        row.mutations.some((change) => change.removed || change.existed),
+        "Selection removed a genuine object",
+      );
+      await page.close();
+      page = null;
+      await observeServers(row, async () => {
+        row.interrupted = await offlineGame(id);
+      });
+      check(
+        spec.name +
+          " permits no incomplete local or unauthorized server execution",
+        !row.interrupted.estimate &&
+          (Boolean(row.interrupted.error) ||
+            row.interrupted.state?.localResults === 0) &&
+          noOptionalServer(row),
+      );
+      if (
+        spec.context ||
+        spec.grant ||
+        spec.cache === shell ||
+        spec.store === "metadata"
+      ) {
+        check(
+          spec.name + " cannot display a protected replay",
+          !row.interrupted.recoveredBoard,
+        );
+      }
+      page = await prepareGame(id);
+      row.repaired = await snapshot(page);
+      const restored = gameGrant(row.repaired, id);
+      check(
+        spec.name + " repairs production local analysis",
+        row.repaired.localResults > 0 && Boolean(restored),
+      );
+      if (!spec.grant) {
+        row.repairedGrant = restored && {
+          key: restored.key,
+          expiry: restored.expiresAt,
+          signature: digest(restored.grant.sig),
+        };
+        check(
+          spec.name + " keeps the exact applicable grant and expiry",
+          JSON.stringify(row.identity) === JSON.stringify(row.repairedGrant),
+        );
+      }
+    } catch (error) {
+      row.error = String(error.stack ?? error);
+      check(spec.name + " completed", false);
+    } finally {
+      await page?.close();
+      await save();
+    }
+  }
+}
+
+async function pendingFault(
+  target,
+  operation,
+  phases = ["native-started", "held-before-commit"],
+  page,
+) {
+  let retried = false;
+  const retry = page?.getByRole("button", { name: "Retry evaluation" });
+  return poll(
+    async () => {
+      const events = await faultState(target);
+      if (!retried && !events.length && retry && (await retry.isVisible())) {
+        retried = true;
+        await retry.click();
+      }
+      return events;
+    },
+    (events) =>
+      events.some(
+        (event) =>
+          event.operation === operation && phases.includes(event.phase),
+      ),
+    operation + " actual boundary",
+    35_000,
+  );
+}
+
+async function interruptedPreparation(evidence) {
+  const seedId = await createGame();
+  const seed = await prepareGame(seedId);
+  evidence.pristine = await snapshot(seed);
+  await seed.close();
+  const cases = [
+    {
+      name: "runtime-download",
+      operation: "fetch",
+      match: runtimeWasm,
+      changes: [
+        { cache: runtime, path: runtimePath() },
+        ...dropReadiness("base"),
+      ],
+    },
+    {
+      name: "verified-cache-admission",
+      operation: "Cache.put",
+      match: runtimeWasm,
+      changes: [
+        { cache: runtime, path: runtimePath() },
+        ...dropReadiness("base"),
+      ],
+    },
+    {
+      name: "mandatory-shell-preparation",
+      operation: "Cache.put",
+      match: mandatory,
+      worker: true,
+      changes: [
+        { cache: shell, path: mandatory },
+        ...dropReadiness("recovery"),
+      ],
+    },
+    {
+      name: "pin-publication",
+      operation: "Cache.put",
+      match: pins,
+      worker: true,
+      changes: [{ cache: shell, path: pins }, ...dropReadiness("base")],
+    },
+    {
+      name: "canonical-context",
+      operation: "IDBObjectStore.put",
+      match: "contexts/",
+      changes: [],
+    },
+    {
+      name: "model-catalogue",
+      operation: "IDBObjectStore.put",
+      match: "metadata/models:",
+      neural: true,
+      changes: [{ store: "metadata", key: "models:" + session.account.id }],
+    },
+    {
+      name: "offline-grant",
+      operation: "IDBObjectStore.put",
+      match: "grants/",
+      changes: [],
+    },
+    {
+      name: "readiness-publication",
+      operation: "IDBObjectStore.put",
+      match: ":base",
+      changes: dropReadiness("base"),
+      neural: true,
+    },
+  ];
+  evidence.cases = {};
+  for (const spec of cases) {
+    log("C4 " + spec.name);
+    const row = {
+      operation: spec.operation,
+      match: spec.match,
+      neural: Boolean(spec.neural),
+    };
+    evidence.cases[spec.name] = row;
+    let page;
+    let target;
+    try {
+      const id = await createGame(spec.neural);
+      page = await openGame(id);
+      row.mutations = await changeStorage(page, spec.changes);
+      target = spec.worker ? await currentWorker(page) : page;
+      await configureFault(target, [
+        { operation: spec.operation, match: spec.match, kind: "hold" },
+      ]);
+      await observeServers(row, async () => {
+        await selectAnalytics(page);
+        const phases =
+          spec.operation === "IDBObjectStore.put"
+            ? ["held-before-commit"]
+            : ["native-started"];
+        row.pending = await pendingFault(target, spec.operation, phases, page);
+        row.pendingLocks = await page.evaluate(() => navigator.locks.query());
+        row.pendingExecutions = await page.evaluate(
+          () => globalThis.__analysisProbeEvents,
+        );
+        row.interruptedProcess = processNumber;
+        row.interrupted = await offlineGame(id);
+        row.restartedProcess = processNumber;
+        page = null;
+        target = null;
+      });
+      check(
+        spec.name +
+          " interrupted a real operation across Chromium process restart",
+        row.interruptedProcess !== row.restartedProcess &&
+          report.launches.find(
+            (launch) => launch.processNumber === row.interruptedProcess,
+          )?.pid !==
+            report.launches.find(
+              (launch) => launch.processNumber === row.restartedProcess,
+            )?.pid &&
+          row.pending.every((event) => event.phase !== "settled") &&
+          noOptionalServer(row),
+      );
+      check(
+        spec.name +
+          " leaves no eligible fresh grant or local computation after restart",
+        !row.interrupted.recoveredBoard &&
+          !row.interrupted.estimate &&
+          (Boolean(row.interrupted.error) ||
+            row.interrupted.state?.localResults === 0),
+      );
+      page = await openGame(id);
+      row.durableAfterRestart = await snapshot(page);
+      check(
+        spec.name + " has no durable grant for the incomplete preparation",
+        !gameGrant(row.durableAfterRestart, id),
+      );
+      const preserved = evidence.pristine.browserStorage.runtimeEntries.filter(
+        (entry) =>
+          !spec.changes.some(
+            (change) => change.cache === runtime && change.path === entry.path,
+          ),
+      );
+      check(
+        spec.name + " preserves previously complete compatible runtime entries",
+        preserved.every((entry) =>
+          row.durableAfterRestart.browserStorage.runtimeEntries.some(
+            (actual) =>
+              entry.path === actual.path &&
+              entry.sha256 === actual.sha256 &&
+              entry.bytes === actual.bytes,
+          ),
+        ),
+      );
+      if (spec.changes.some((change) => change.key === readyKey("base"))) {
+        check(
+          spec.name + " cannot publish obsolete base readiness",
+          !readiness(row.durableAfterRestart, "base"),
+        );
+      }
+      await selectAnalytics(page);
+      row.estimate = await estimate(page);
+      row.repaired = await snapshot(page);
+      check(
+        spec.name +
+          " repairs the exact authorized method and stays within the runtime budget",
+        row.repaired.localResults > 0 &&
+          readiness(row.repaired, "base") &&
+          row.repaired.browserStorage.persistedRuntimeBytes <=
+            64 * 1024 * 1024 &&
+          Boolean(gameGrant(row.repaired, id)) &&
+          (!spec.neural ||
+            (readiness(row.repaired, "neural") &&
+              gameGrant(row.repaired, id)?.grant.payload.model
+                ?.publication_id === model.publication_id)),
+      );
+    } catch (error) {
+      row.error = String(error.stack ?? error);
+      check(spec.name + " completed", false);
+    } finally {
+      if (target) {
+        await target
+          .evaluate(() => globalThis.__storageProbe?.release())
+          .catch(() => undefined);
+        if (spec.worker)
+          await configureFault(target, []).catch(() => undefined);
+      }
+      await page?.close();
+      await save();
+    }
+  }
+}
+
+async function storagePolicy(page) {
+  return page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("hnefatafl-browser-analysis");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const get = db
+          .transaction("metadata")
+          .objectStore("metadata")
+          .get("storage-policy");
+        get.onsuccess = () => resolve(get.result ?? null);
+        get.onerror = () => reject(get.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function pressureRepair(evidence, page, id) {
+  const first = await snapshot(page);
+  const grant = gameGrant(first, id);
+  assert(grant && readiness(first, "base") && readiness(first, "recovery"));
+  const identity = (stored) =>
+    stored && [
+      stored.key,
+      stored.epoch,
+      stored.expiresAt,
+      digest(stored.grant.sig),
+    ];
+  evidence.before = identity(grant);
+  evidence.mutations = await changeStorage(page, [
+    { cache: shell, path: recoveryChunk },
+    { cache: runtime, path: runtimePath() },
+  ]);
+  const cdp = await browser.newCDPSession(page);
+  const clockCheckpoint = await page.evaluate(() =>
+    localStorage.getItem("hnefatafl-analysis-clock-v1"),
+  );
+  const measure = () => cdp.send("Storage.getUsageAndQuota", { origin });
+  evidence.nativeQuota = { before: await measure() };
+  const quotaSize = Math.ceil(evidence.nativeQuota.before.usage) + 360_000;
+  await cdp.send("Storage.overrideQuotaForOrigin", { origin, quotaSize });
+  evidence.nativeQuota.override = await measure();
+  const advanceClock = (milliseconds) =>
+    page.evaluate((milliseconds) => {
+      const readTime = globalThis.__storageProbeTime ?? Date.now.bind(Date);
+      globalThis.__storageProbeTime = readTime;
+      Date.now = () => readTime() + milliseconds;
+    }, milliseconds);
+  try {
+    await observeServers(evidence, async () => {
+      await advanceClock(301_000);
+      evidence.firstAttempt = await runLocal(page, id);
+      evidence.repeatedAttempt = await runLocal(page, id, 1);
+      evidence.pressure = await snapshot(page);
+      evidence.nativeQuota.pressure = await measure();
+      await cdp.send("Storage.overrideQuotaForOrigin", { origin });
+      evidence.nativeQuota.removed = await measure();
+      await advanceClock(602_000);
+      evidence.repairedEstimate = await runLocal(page, id);
+      evidence.repaired = await snapshot(page);
+    });
+    evidence.after = identity(gameGrant(evidence.repaired, id));
+    check(
+      "Pressure repair observes a native browser quota failure and bounded retry activity",
+      evidence.pressure.faults.some(
+        (event) => event.name === "QuotaExceededError" && !event.controlled,
+      ) &&
+        evidence.pressure.faults.filter(
+          (event) => event.name === "QuotaExceededError",
+        ).length <= 8,
+    );
+    check(
+      "Repair preserves the exact signed grant and expiry without requesting another grant",
+      JSON.stringify(evidence.before) === JSON.stringify(evidence.after) &&
+        evidence.server.grantRequests.length === 0 &&
+        evidence.repairedEstimate.ok &&
+        noOptionalServer(evidence),
+    );
+    check(
+      "Recovered storage contains the repaired mandatory shell and runtime resources",
+      evidence.repaired.caches[shell]?.some(
+        (entry) => entry.path === recoveryChunk,
+      ) &&
+        evidence.repaired.browserStorage.runtimeEntries.some(
+          (entry) => entry.path === runtimePath(),
+        ) &&
+        readiness(evidence.repaired, "base") &&
+        readiness(evidence.repaired, "recovery"),
+    );
+  } finally {
+    await cdp
+      .send("Storage.overrideQuotaForOrigin", { origin })
+      .catch(() => undefined);
+    await cdp.detach();
+    await advanceClock(0);
+    await page.evaluate((clockCheckpoint) => {
+      const key = "hnefatafl-analysis-clock-v1";
+      if (clockCheckpoint === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, clockCheckpoint);
+    }, clockCheckpoint);
+  }
+}
+
+async function retirementWithPendingOperations(evidence) {
+  const id = await createGame();
+  const warm = await prepareGame(id);
+  const pending = await openGame(await createGame());
+  let worker;
+  let shellWrite;
+  let publications;
+  try {
+    worker = await currentWorker(warm);
+    const availability = await direct("/api/browser-analysis/availability");
+    const files = availability.runtime.files.map(({ path, sha256, bytes }) => ({
+      path,
+      sha256,
+      bytes,
+    }));
+    await changeStorage(warm, [
+      { cache: runtime, path: runtimePath() },
+      ...dropReadiness("base"),
+    ]);
+    await configureFault(pending, [
+      { operation: "Cache.put", match: runtimeWasm, kind: "hold" },
+    ]);
+    await selectAnalytics(pending);
+    evidence.pendingRuntimePut = await pendingFault(
+      pending,
+      "Cache.put",
+      undefined,
+      pending,
+    );
+    // Drop the exact shell bucket so that the gated open is a real creation.
+    await warm.evaluate((shell) => caches.delete(shell), shell);
+    await configureFault(worker, [
+      { operation: "CacheStorage.open", match: shell, kind: "hold" },
+    ]);
+    shellWrite = warm
+      .evaluate(
+        (path) =>
+          fetch(path, { cache: "reload" }).then((response) => response.status),
+        recoveryChunk,
+      )
+      .catch(() => null);
+    evidence.pendingShellOpen = await pendingFault(
+      worker,
+      "CacheStorage.open",
+      ["entered"],
+    );
+    publications = Promise.all([
+      workerMessage(warm, {
+        type: "PIN_RUNTIME",
+        runtimeId,
+        files,
+        requestId: "old-pin",
+        build: inventory.buildId,
+      }),
+      workerMessage(warm, {
+        type: "SET_MANDATORY",
+        urls: inventory.urls,
+        requestId: "old-inventory",
+        build: inventory.buildId,
+      }),
+    ]);
+    evidence.before = await warm.evaluate(() => navigator.locks.query());
+    await deploy("server_only");
+    const entry = await browser.newPage();
+    const response = await entry.goto(origin + "/dashboard", {
+      waitUntil: "load",
+    });
+    evidence.policyResponse = {
+      status: response.status(),
+      header: response.headers()["x-hnefatafl-analysis-worker"] ?? null,
+    };
+    await entry.waitForFunction(() =>
+      Boolean(document.documentElement.dataset.workspace),
+    );
+    evidence.knownRetirement = await poll(
+      () => storagePolicy(warm),
+      (state) => state?.retired,
+      "durable policy retirement",
+    );
+    evidence.readyWhileHeld = await workerMessage(warm, {
+      type: "SHELL_STATUS_REQUEST",
+    });
+    evidence.heldWhileRetired = await pending.evaluate(() =>
+      navigator.locks.query(),
+    );
+    evidence.pendingRuntimeAtRetirement = await faultState(pending);
+    evidence.pendingShellAtRetirement = await faultState(worker);
+    check(
+      "Logical server-only retirement takes effect while actual writes and their ownership are pending",
+      evidence.policyResponse.status === 200 &&
+        evidence.readyWhileHeld?.ready === false &&
+        evidence.heldWhileRetired.held.some(({ name }) =>
+          name.includes("active-runtime"),
+        ) &&
+        evidence.pendingRuntimeAtRetirement.every(
+          ({ phase }) => phase !== "settled",
+        ) &&
+        evidence.pendingShellAtRetirement.every(
+          ({ phase }) => phase !== "settled",
+        ),
+    );
+    await pending.evaluate(() => globalThis.__storageProbe.release());
+    await worker.evaluate(() => globalThis.__storageProbe.release());
+    evidence.oldPublications = await publications;
+    evidence.shellResponse = await shellWrite;
+    check(
+      "Queued pin and mandatory inventory cannot acknowledge successful publication after retirement",
+      evidence.oldPublications.every((result) => result?.ok === false),
+    );
+    evidence.afterSettlement = await poll(
+      () => snapshot(warm),
+      (state) =>
+        state.browserStorage.cacheNames.every(
+          (name) => !name.startsWith("hnefatafl-analysis-"),
+        ),
+      "retired cache removal after actual work settles",
+      20_000,
+    );
+    check(
+      "Retired work cannot recreate owned cache buckets after genuine settlement",
+      !evidence.afterSettlement.browserStorage.locks.held.some(({ name }) =>
+        name.includes("active-runtime"),
+      ),
+    );
+    await entry.close();
+  } finally {
+    await pending
+      .evaluate(() => globalThis.__storageProbe.release())
+      .catch(() => undefined);
+    await worker
+      ?.evaluate(() => globalThis.__storageProbe.release())
+      .catch(() => undefined);
+    await pending.close();
+    await warm.close();
+  }
+}
+
+async function holdAdmission(page) {
+  await page.evaluate(() => {
+    globalThis.__storageAdmissionReady = false;
+    const plan = new Promise((resolve) => {
+      globalThis.__storageAdmissionRelease = resolve;
+    });
+    void navigator.locks.request(
+      "hnefatafl-analysis-runtime-admission-v1",
+      async () => {
+        globalThis.__storageAdmissionReady = true;
+        await plan;
+      },
+    );
+  });
+  await page.waitForFunction(() => globalThis.__storageAdmissionReady);
+  return () => page.evaluate(() => globalThis.__storageAdmissionRelease());
+}
+
+async function partialRetirement(evidence, failure) {
+  const id = await createGame();
+  const warm = await prepareGame(id);
+  const old = await currentWorker(warm);
+  const scope = new URL(old.url()).origin + "/";
+  const startingGeneration =
+    new URL(old.url()).searchParams.get("generation") ?? "0";
+  evidence.prepared = await snapshot(warm);
+  await warm.evaluate(async () => {
+    const isolated = await caches.open("probe-unrelated");
+    await isolated.put("/probe-unrelated/marker", new Response("independent"));
+    await navigator.serviceWorker.register("/probe-unrelated/worker.js", {
+      scope: "/probe-unrelated/",
+    });
+  });
+  const unrelated = (state) =>
+    state.caches["probe-unrelated"]?.some(
+      ({ path }) => path === "/probe-unrelated/marker",
+    ) &&
+    state.workers.registrations.some((registration) =>
+      registration.scope.endsWith("/probe-unrelated/"),
+    );
+  const fault =
+    failure === "delete"
+      ? { operation: "CacheStorage.delete", match: shell, kind: "fail" }
+      : { operation: "unregister", match: origin, kind: "fail" };
+  await configureFault(old, [fault]);
+  let releaseAdmission;
+  let tabs = [warm];
+  try {
+    await deploy(failure === "delete" ? "disabled" : "server_only");
+    const entry = await browser.newPage();
+    tabs.push(entry);
+    const route = failure === "delete" ? "/login" : "/games/" + id;
+    const observed = await entry.goto(origin + route);
+    evidence.policy = {
+      route,
+      status: observed.status(),
+      header: observed.headers()["x-hnefatafl-analysis-worker"] ?? null,
+    };
+    evidence.failure = await pendingFault(old, fault.operation, ["rejected"]);
+    evidence.beforeWorkerStop = await snapshot(warm);
+    assert(
+      evidence.beforeWorkerStop.workers.controller?.script === old.url(),
+      "An older client must retain its production controller",
+    );
+    releaseAdmission = await holdAdmission(warm);
+    const cdp = await browser.newCDPSession(warm);
+    const versions = new Map();
+    const history = [];
+    cdp.on("ServiceWorker.workerVersionUpdated", ({ versions: updated }) => {
+      for (const version of updated) {
+        versions.set(version.versionId, version);
+        history.push({
+          versionId: version.versionId,
+          scriptURL: version.scriptURL,
+          runningStatus: version.runningStatus,
+        });
+      }
+    });
+    await cdp.send("ServiceWorker.enable");
+    const version = await poll(
+      () => [...versions.values()].find((item) => item.scriptURL === old.url()),
+      Boolean,
+      "actual Chromium worker version",
+    );
+    await cdp.send("ServiceWorker.stopWorker", {
+      versionId: version.versionId,
+    });
+    await poll(
+      () => versions.get(version.versionId),
+      (item) => item?.runningStatus === "stopped",
+      "Chromium worker execution context has stopped",
+    );
+    await cdp.send("ServiceWorker.startWorker", { scopeURL: scope });
+    await poll(
+      () => versions.get(version.versionId),
+      (item) => item?.runningStatus === "running",
+      "same service-worker version is running in a new execution context",
+    );
+    evidence.workerProcesses = history;
+    await browser.setOffline(true);
+    evidence.restartedStatus = await workerMessage(warm, {
+      type: "SHELL_STATUS_REQUEST",
+    });
+    const offline = await browser.newPage();
+    tabs.push(offline);
+    evidence.offlineAfterWorkerRestart = await offline
+      .goto(origin + "/games/" + id)
+      .then((response) => ({
+        status: response.status(),
+        recovery: response.headers()["x-hnefatafl-offline-recovery"],
+      }))
+      .catch((error) => ({ error: String(error).split("\n")[0] }));
+    evidence.afterWorkerRestart = await snapshot(warm);
+    check(
+      failure +
+        " failure leaves obsolete offline readiness disabled in a restarted worker with its controller retained",
+      evidence.restartedStatus?.ready === false &&
+        Boolean(evidence.offlineAfterWorkerRestart.error) &&
+        evidence.afterWorkerRestart.workers.controller?.script === old.url() &&
+        unrelated(evidence.afterWorkerRestart),
+    );
+    await cdp.detach();
+    await browser.setOffline(false);
+    await deploy();
+    const fresh = await openGame(id);
+    tabs.push(fresh);
+    await selectAnalytics(fresh);
+    evidence.authorizedWhileCleanupWaits = await poll(
+      () => storagePolicy(fresh),
+      (state) =>
+        state &&
+        !state.retired &&
+        state.generation > Number(startingGeneration),
+      "genuine reauthorization while the previous cleanup waits",
+    );
+    evidence.ownersDuringCutover = await fresh.evaluate(() =>
+      navigator.locks.query(),
+    );
+    await releaseAdmission();
+    releaseAdmission = null;
+    evidence.estimate = await estimate(fresh);
+    evidence.reactivated = await snapshot(fresh);
+    const refreshedGrant = gameGrant(evidence.reactivated, id);
+    check(
+      failure +
+        " retirement cannot remove genuinely reactivated resources and unrelated resources survive",
+      readiness(evidence.reactivated, "base") &&
+        readiness(evidence.reactivated, "recovery") &&
+        refreshedGrant?.storageGeneration ===
+          evidence.authorizedWhileCleanupWaits.generation &&
+        evidence.reactivated.localResults > 0 &&
+        unrelated(evidence.reactivated),
+    );
+  } finally {
+    await releaseAdmission?.().catch(() => undefined);
+    await browser.setOffline(false);
+    for (const page of tabs) await page.close().catch(() => undefined);
+  }
+}
+
+async function retirementAndRepair(evidence) {
+  evidence.pressure = {};
+  const id = await createGame();
+  const warm = await prepareGame(id);
+  try {
+    await pressureRepair(evidence.pressure, warm, id);
+  } finally {
+    await warm.close();
+  }
+  evidence.pending = {};
+  await retirementWithPendingOperations(evidence.pending);
+  await deploy();
+  evidence.failedDeletion = {};
+  await partialRetirement(evidence.failedDeletion, "delete");
+  evidence.failedUnregistration = {};
+  await partialRetirement(evidence.failedUnregistration, "unregister");
+}
+
+const knownGroups = new Map([
+  [
+    "quota",
+    [
+      "C1_native_origin_quota",
+      "genuine browser quota failure and recovery",
+      nativeQuota,
+    ],
+  ],
+  [
+    "writes",
+    [
+      "C2_persistent_writes",
+      "controlled persistent write failures",
+      controlledWrites,
+    ],
+  ],
+  [
+    "eviction",
+    [
+      "C3_missing_resources",
+      "intentional removal from actual browser storage",
+      missingResources,
+    ],
+  ],
+  [
+    "restart",
+    [
+      "C4_interrupted_preparation",
+      "genuine interrupted operations and browser process restart",
+      interruptedPreparation,
+    ],
+  ],
+  [
+    "retirement",
+    [
+      "C5_policy_retirement_and_pressure",
+      "native pressure, controlled retirement faults and genuine policy changes",
+      retirementAndRepair,
+    ],
+  ],
+]);
+
+try {
+  profile = await prepareProbeDirectory({ probe: PROBE, role: "profile" });
+  control = await prepareProbeDirectory({ probe: PROBE, role: "control" });
+  assertDistinctDirectories(profile.path, "profile", dataDir, "fixture");
+  assertDistinctDirectories(
+    control.path,
+    "control directory",
+    dataDir,
+    "fixture",
+  );
+  await deploy();
+  await launch();
+  await login();
+  const groups = options.groups?.split(",") ?? [...knownGroups.keys()];
+  for (const group of groups) {
+    assert(knownGroups.has(group), "Unknown scenario group " + group);
+    await scenario(...knownGroups.get(group));
+  }
+} catch (error) {
+  report.error = String(error.stack ?? error);
+  log(report.error);
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  await stop();
+  try {
+    await Promise.all(
+      [profile, control]
+        .filter(Boolean)
+        .map((handle) => removeProbeDirectory(handle, PROBE)),
+    );
+  } finally {
+    await save();
+  }
+}
+if (report.checks.some((result) => !result.passed)) process.exitCode = 1;

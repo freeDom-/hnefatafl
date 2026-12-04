@@ -44,6 +44,7 @@ ALLOWED_ENVS = {"development", "test"}
 PROBE_MODES = ("browser_preferred", "server_only", "disabled")
 LIFECYCLE_PROBE = "verify_browser_analysis_service_worker"
 AUTHORIZATION_PROBE = "verify_browser_analysis_authorization_lifecycle"
+STORAGE_PROBE = "verify_browser_analysis_storage"
 
 
 class LauncherConfigurationError(RuntimeError):
@@ -177,9 +178,9 @@ def serve(
     capture_account_mail: bool = False,
 ) -> None:
     fixture = validate_fixture(data_dir)
-    if analysis_mode != "browser_preferred" and probe != LIFECYCLE_PROBE:
+    if analysis_mode != "browser_preferred" and probe not in {LIFECYCLE_PROBE, STORAGE_PROBE}:
         raise LauncherConfigurationError("Lifecycle controls require the loopback lifecycle probe")
-    if probe in {LIFECYCLE_PROBE, AUTHORIZATION_PROBE} and host != "127.0.0.1":
+    if probe in {LIFECYCLE_PROBE, AUTHORIZATION_PROBE, STORAGE_PROBE} and host != "127.0.0.1":
         raise LauncherConfigurationError("Browser lifecycle probes require a loopback listener")
     if capture_account_mail and (probe != AUTHORIZATION_PROBE or host != "127.0.0.1"):
         raise LauncherConfigurationError("Mail capture requires the loopback authorization probe")
@@ -293,7 +294,7 @@ def serve(
             and (path == "/index.html" or path.startswith("/assets/"))
         ):
             response = PlainTextResponse("Fixture asset unavailable", status_code=503)
-        elif probe == LIFECYCLE_PROBE and path == "/probe-unrelated/worker.js":
+        elif probe in {LIFECYCLE_PROBE, STORAGE_PROBE} and path == "/probe-unrelated/worker.js":
             response = Response(
                 "/* independent fixture registration */", media_type="text/javascript"
             )

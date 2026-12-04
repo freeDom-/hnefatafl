@@ -153,10 +153,11 @@ export async function inspectAnalysisState(page) {
     return {
       account: localStorage.getItem("hnefatafl-account-cache"),
       grants: (stores.grants ?? []).map(
-        ({ key, account, epoch, ...record }) => ({
+        ({ key, account, epoch, storageGeneration, ...record }) => ({
           key,
           account,
           epoch,
+          storageGeneration: storageGeneration ?? 0,
           expiresAt: record.expiresAt,
           grant: record.grant,
         }),
