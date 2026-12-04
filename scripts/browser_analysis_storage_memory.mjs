@@ -40,10 +40,9 @@ async function processRss(processInfo) {
   };
 }
 
-function stability(samples, metric, limit) {
-  const values = samples
-    .map((sample) => sample[metric])
-    .filter(Number.isFinite);
+function stability(samples, metric, limit, start, duration) {
+  const points = samples.filter((sample) => Number.isFinite(sample[metric]));
+  const values = points.map((sample) => sample[metric]);
   if (!values.length)
     return { available: 0, growthPass: false, budgetPass: false };
   const average = (items) =>
@@ -52,21 +51,34 @@ function stability(samples, metric, limit) {
   const baseline = values[0];
   const maximum = Math.max(...values);
   const mean = average(values);
-  const mid = (values.length - 1) / 2;
+  const minutes = points.map(
+    ({ timestamp_ms }) => (timestamp_ms - start) / 60000,
+  );
+  const mid = average(minutes);
   const slope = values.reduce(
-    (sum, value, index) => sum + (index - mid) * (value - mean),
+    (sum, value, index) => sum + (minutes[index] - mid) * (value - mean),
     0,
   );
   const variance = values.reduce(
-    (sum, _value, index) => sum + (index - mid) ** 2,
+    (sum, _value, index) => sum + (minutes[index] - mid) ** 2,
     0,
   );
   return {
     available: values.length,
     coverage: values.length / samples.length,
+    longestUsableGapMs: Math.max(
+      points[0].timestamp_ms - start,
+      start + duration - points.at(-1).timestamp_ms,
+      ...points
+        .slice(1)
+        .map(
+          ({ timestamp_ms }, index) =>
+            timestamp_ms - points[index].timestamp_ms,
+        ),
+    ),
     earlyAverage: average(values.slice(0, tenth)),
     lateAverage: average(values.slice(-tenth)),
-    slopeBytesPerMinute: variance ? (60 * slope) / variance : null,
+    slopeBytesPerMinute: variance ? slope / variance : null,
     baseline,
     maximum,
     growthBytes: maximum - baseline,
@@ -356,16 +368,38 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   const measured = evidence.samples.filter(
     (sample) => sample.timestamp_ms >= warmup,
   );
+  const activeSamples = measured.filter(
+    (sample, index) =>
+      index > 0 &&
+      sample.completed_requests > measured[index - 1].completed_requests,
+  ).length;
+  const midpoint = measured[Math.floor(measured.length / 2)];
+  evidence.progress = {
+    activeSamples,
+    requiredActiveSamples: Math.max(2, Math.ceil((measured.length - 1) * 0.25)),
+    firstHalf:
+      midpoint && midpoint.completed_requests > measured[0].completed_requests,
+    secondHalf:
+      midpoint &&
+      measured.at(-1).completed_requests > midpoint.completed_requests,
+    observedWindowMs: measured.length
+      ? measured.at(-1).timestamp_ms - measured[0].timestamp_ms
+      : 0,
+  };
   evidence.stability = {
     process_rss_bytes: stability(
       measured,
       "process_rss_bytes",
       budgets.max_process_rss_bytes,
+      warmup,
+      duration,
     ),
     js_heap_used_bytes: stability(
       measured,
       "js_heap_used_bytes",
       budgets.max_js_heap_used_bytes,
+      warmup,
+      duration,
     ),
     cache_peak: Math.max(...measured.map((sample) => sample.cache_bytes ?? -1)),
     worker_peak: Math.max(...measured.map((sample) => sample.workers ?? -1)),
@@ -379,18 +413,29 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     profile + " measures the full window with both real local methods",
     evidence.duration_ms >= duration &&
       evidence.work.jarl > 0 &&
-      evidence.work.neural > 0,
+      evidence.work.neural > 0 &&
+      evidence.progress.activeSamples >=
+        evidence.progress.requiredActiveSamples &&
+      evidence.progress.firstHalf &&
+      evidence.progress.secondHalf &&
+      evidence.progress.observedWindowMs >= duration - 1_000,
   );
   // A diagnostic run can complete even when the unchanged stability gate fails.
+  const metricAccepted = ({
+    available,
+    coverage,
+    longestUsableGapMs,
+    budgetPass,
+    growthPass,
+  }) =>
+    available >= 5 &&
+    coverage >= 0.8 &&
+    longestUsableGapMs <= duration / 10 &&
+    budgetPass &&
+    growthPass;
   evidence.acceptance = {
-    rss:
-      evidence.stability.process_rss_bytes.coverage >= 0.8 &&
-      evidence.stability.process_rss_bytes.budgetPass &&
-      evidence.stability.process_rss_bytes.growthPass,
-    heap:
-      evidence.stability.js_heap_used_bytes.coverage >= 0.8 &&
-      evidence.stability.js_heap_used_bytes.budgetPass &&
-      evidence.stability.js_heap_used_bytes.growthPass,
+    rss: metricAccepted(evidence.stability.process_rss_bytes),
+    heap: metricAccepted(evidence.stability.js_heap_used_bytes),
     cache:
       evidence.stability.cache_peak >= 0 &&
       evidence.stability.cache_peak <= budgets.max_cache_bytes,
