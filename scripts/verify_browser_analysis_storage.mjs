@@ -420,7 +420,9 @@ async function openGame(id) {
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text().slice(0, 250));
   });
-  await page.goto(origin + "/games/" + id, { waitUntil: "load" });
+  await page.goto(origin + (id ? "/games/" + id : "/dashboard"), {
+    waitUntil: "load",
+  });
   await page.waitForFunction(() =>
     Boolean(document.documentElement.dataset.workspace),
   );
@@ -1945,7 +1947,10 @@ async function partialRetirement(evidence, failure) {
   const id = await createGame();
   const warm = await openGame(id);
   evidence.preparation = await runLocal(warm, id);
-  if (evidence.preparation.category === "cancelled") {
+  if (
+    evidence.preparation.category === "cancelled" ||
+    evidence.preparation.code === "analysis_context_stale"
+  ) {
     evidence.preparationRetry = await runLocal(warm, id);
   }
   assert(
@@ -2134,7 +2139,10 @@ async function partialRetirement(evidence, failure) {
     });
     await warm.close();
     evidence.estimate = await runLocal(fresh, freshId);
-    if (evidence.estimate.category === "cancelled") {
+    if (
+      evidence.estimate.category === "cancelled" ||
+      evidence.estimate.code === "analysis_context_stale"
+    ) {
       evidence.retriedEstimate = await runLocal(fresh, freshId);
     }
     evidence.reactivated = await snapshot(fresh);
@@ -2395,7 +2403,7 @@ async function memoryScenario(evidence, profile) {
       measure,
       measureCacheWork,
       offlineGame: (id) => offlineGame(id, true, true),
-      openGame,
+      openGame: () => openGame(null),
       prepareGame,
       pressureRepair,
       revoke,

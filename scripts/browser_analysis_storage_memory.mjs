@@ -152,7 +152,11 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   }
 
   async function run(kind) {
-    const result = await api.runPrepared(page, inputs[kind]);
+    let result = await api.runPrepared(page, inputs[kind]);
+    if (result.code === "analysis_context_stale") {
+      inputs[kind] = await api.localInput(games[kind], 0);
+      result = await api.runPrepared(page, inputs[kind]);
+    }
     if (result.ok) {
       evidence.work[kind === "neural" ? "neural" : "jarl"]++;
       evidence.work.completedByMethod[kind] =
