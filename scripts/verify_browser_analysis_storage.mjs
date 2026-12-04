@@ -2423,6 +2423,7 @@ async function memoryScenario(evidence, profile) {
   const measureCacheWork = async (page) => {
     await page.evaluate(installFaultControls);
   };
+  const instrumentedWorkers = new WeakSet();
   const measure = async (page) => {
     const workers = browser
       .serviceWorkers()
@@ -2443,7 +2444,10 @@ async function memoryScenario(evidence, profile) {
       Promise.all(
         workers.map(async (worker) => {
           try {
-            await worker.evaluate(installFaultControls);
+            if (!instrumentedWorkers.has(worker)) {
+              await worker.evaluate(installFaultControls);
+              instrumentedWorkers.add(worker);
+            }
             return await worker.evaluate(
               () => globalThis.__storageProbe.cacheOperations,
             );
