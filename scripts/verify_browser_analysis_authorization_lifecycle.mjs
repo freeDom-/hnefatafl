@@ -330,8 +330,16 @@ const installIndexedDbFailure = (page) =>
     const original = IDBDatabase.prototype.transaction;
     window.__ggInjected = 0;
     IDBDatabase.prototype.transaction = function (...args) {
-      window.__ggInjected += 1;
-      throw new Error('Injected IndexedDB transaction failure');
+      const [stores, mode] = args;
+      if (
+        this.name === 'hnefatafl-browser-analysis' && mode === 'readwrite' &&
+        Array.isArray(stores) && stores.length === 3 &&
+        ['metadata', 'grants', 'contexts'].every((name) => stores.includes(name))
+      ) {
+        window.__ggInjected += 1;
+        throw new Error('Injected IndexedDB invalidation transaction failure');
+      }
+      return original.apply(this, args);
     };
     window.__ggRestoreIndexedDb = () => {
       IDBDatabase.prototype.transaction = original;
@@ -976,8 +984,8 @@ async function verifyPriorRegression(accountId) {
   await page.getByLabel('Username or email').waitFor({ timeout: 120_000 });
   await page.waitForTimeout(800);
   const injected = await injectedCount(page);
-  await restoreIndexedDb(page);
   const afterFailure = await readState(page, accountId);
+  await restoreIndexedDb(page);
   report.phases.failedInvalidation = { injected };
   check('the deterministic IndexedDB barrier fired', injected > 0, { injected });
   check(
@@ -1255,7 +1263,7 @@ async function verifyPriorRegression(accountId) {
   await thirdPage.getByRole('button', { name: /Account menu for/ }).click();
   await thirdPage.getByRole('menuitem', { name: 'Log out' }).click();
   await thirdPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
-  await thirdPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, { timeout: 30_000 });
+  await thirdPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, undefined, { timeout: 30_000 });
   const injectedLogout = await injectedCount(thirdPage);
   await thirdPage.getByLabel('Username or email').fill('Odin');
   await thirdPage.getByLabel('Password').fill(password);
@@ -1269,8 +1277,8 @@ async function verifyPriorRegression(accountId) {
     )
     .catch(() => undefined);
   const injectedLogin = await injectedCount(thirdPage);
-  await restoreIndexedDb(thirdPage);
   const afterFailedLogin = await readState(thirdPage, accountId);
+  await restoreIndexedDb(thirdPage);
   report.phases.failedLoginInvalidation = { injectedLogout, injectedLogin, afterFailedLogin };
   check(
     'logout and login invalidation both failed under the deterministic barrier',
@@ -1318,7 +1326,8 @@ async function verifyPriorRegression(accountId) {
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
   const deferredOffline = await context.newPage();
   await deferredOffline.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
-  await deferredOffline.getByLabel('Username or email').waitFor({ timeout: 120_000 });
+  await recoveryBoard(deferredOffline).or(deferredOffline.getByLabel('Username or email')).first()
+    .waitFor({ timeout: 120_000 });
   const deferredHeading = (await deferredOffline.locator('h1').first().textContent()) ?? '';
   report.phases.deferredOfflineRestart = { heading: deferredHeading };
   check(
@@ -1385,7 +1394,7 @@ async function verifyPriorRegression(accountId) {
   await neuralPage.getByRole('button', { name: /Account menu for/ }).click();
   await neuralPage.getByRole('menuitem', { name: 'Log out' }).click();
   await neuralPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
-  await neuralPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, { timeout: 30_000 });
+  await neuralPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, undefined, { timeout: 30_000 });
   const neuralLogoutInjected = await injectedCount(neuralPage);
   await neuralPage.getByLabel('Username or email').fill('Odin');
   await neuralPage.getByLabel('Password').fill(password);
@@ -1399,8 +1408,8 @@ async function verifyPriorRegression(accountId) {
     )
     .catch(() => undefined);
   const neuralLoginInjected = await injectedCount(neuralPage);
-  await restoreIndexedDb(neuralPage);
   const neuralAfterFailure = await readState(neuralPage, accountId);
+  await restoreIndexedDb(neuralPage);
   report.phases.neuralAfterFailure = { neuralLogoutInjected, neuralLoginInjected, neuralAfterFailure };
   check(
     'neural logout and login invalidation both failed under the barrier',
