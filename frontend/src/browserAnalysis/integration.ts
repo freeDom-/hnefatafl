@@ -1121,7 +1121,6 @@ async function offlineStorageGeneration(expected?: number): Promise<number | nul
   const policy = await analysisStoragePolicy();
   if (!policy) return null;
   if (policy.retired || (expected !== undefined && expected !== policy.generation)) {
-    void retireRuntime('Offline storage authorization changed');
     throw failure(
       'disabled',
       'The deployment retired this browser analysis authorization',
@@ -1131,6 +1130,10 @@ async function offlineStorageGeneration(expected?: number): Promise<number | nul
     );
   }
   return policy.generation;
+}
+
+function offlineStorageRetired(error: LocalAnalysisError): boolean {
+  return error.code === 'offline-storage-retired' || error.code === 'offline-storage-superseded';
 }
 
 async function ensureModels(
@@ -2500,6 +2503,10 @@ async function runLocalAnalysisUnreserved(
     if (classified.category === 'cancelled') throw classified;
     if (classified.category === 'busy') throw classified;
     assertGeneration(expectedGeneration);
+    if (offlineStorageRetired(classified)) {
+      void retireRuntime('Offline storage authorization changed');
+      throw classified;
+    }
     if (classified.category === 'unauthorized') {
       // A known authorization denial is not optional storage degradation. It
       // invalidates this account's persisted grants and contexts so a restart
@@ -2539,6 +2546,11 @@ async function runLocalAnalysisUnreserved(
         return await localAttempt(input, true, expectedGeneration, policyAtStart);
       } catch (retry) {
         const second = classify(retry);
+        if (offlineStorageRetired(second)) {
+          assertGeneration(expectedGeneration);
+          void retireRuntime('Offline storage authorization changed');
+          throw second;
+        }
         throw second.category === 'cancelled' ? second : classified;
       }
     }
@@ -2642,6 +2654,11 @@ export const __testing = {
   },
   async storageActivity() {
     const active = await runtimePromise?.catch(() => null);
+    return active?.storageActivity?.() ?? null;
+  },
+  async disposeWithStorageActivity() {
+    const active = await runtimePromise?.catch(() => null);
+    await disposeLocalAnalysis();
     return active?.storageActivity?.() ?? null;
   },
   leaseStats() {

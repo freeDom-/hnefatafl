@@ -295,8 +295,30 @@ async function durableWarmAuthorization(evidence, api) {
     observer = null;
     await api.deploy();
     fresh = await api.openGame(null);
-    await run(evidence, api, fresh, freshId, "reauthorized");
-    evidence.reactivated = await api.storagePolicy(fresh);
+    const first = await run(
+      evidence,
+      api,
+      fresh,
+      freshId,
+      "reauthorizationAttempt",
+    );
+    evidence.reactivated = await api.poll(
+      () => api.storagePolicy(fresh),
+      (record) =>
+        record &&
+        !record.retired &&
+        record.generation > evidence.durable.generation,
+      "genuine reactivated deployment",
+    );
+    await fresh.waitForFunction((generation) => {
+      const script = navigator.serviceWorker.controller?.scriptURL;
+      return (
+        script &&
+        new URL(script).searchParams.get("generation") === String(generation)
+      );
+    }, evidence.reactivated.generation);
+    if (first.ok) evidence.reauthorized = first;
+    else await run(evidence, api, fresh, freshId, "reauthorized");
     await api.context().setOffline(true);
     try {
       evidence.superseded = await api.runPrepared(b, bInput);

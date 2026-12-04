@@ -766,6 +766,7 @@ export class BrowserAnalysisRuntime {
   storageActivity() {
     return {
       ...this.downloads.occupancy,
+      runtimeId: this.runtimeId,
       cacheOperations: this.runtimeCacheOperations(),
       managedRuntimeInstances,
       hasActiveRuntimeLease: this.activeLeaseHeld,
