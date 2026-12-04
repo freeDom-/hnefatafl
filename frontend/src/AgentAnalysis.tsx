@@ -245,7 +245,6 @@ export default function AgentAnalysis({
       </>
       {report?.hint && (
         <p className="analysis-hint">
-          <span aria-hidden="true">↗</span>
           {t('Suggested move: {from} → {to}', {
             from: coordinate(report.hint.move.source, game.size),
             to: coordinate(report.hint.move.target, game.size),

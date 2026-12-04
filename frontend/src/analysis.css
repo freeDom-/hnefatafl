@@ -62,16 +62,9 @@
   margin: 12px 0 0;
 }
 .analysis-hint {
-  display: flex;
-  gap: var(--gap-inline);
-  align-items: center;
   font-size: 0.75rem;
   padding-top: var(--pad-panel-sm);
   border-top: 1px solid var(--line);
-}
-.analysis-hint > span {
-  font-size: 1.375rem;
-  color: var(--green);
 }
 .analysis-status {
   font-size: 0.75rem;
