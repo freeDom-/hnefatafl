@@ -659,7 +659,6 @@ check(
     (await otherRoute.locator("h1").first().textContent()) ?? "",
   ),
 );
-await otherRoute.close();
 const publicRoute = await context.newPage();
 await publicRoute.goto(`${baseUrl}/watch/offline-probe`, { waitUntil: "load" });
 await publicRoute.waitForSelector("h1", { timeout: 120_000 });
@@ -690,10 +689,10 @@ await offlinePage.reload({ waitUntil: "load" });
 await offlinePage.waitForSelector("h1", { timeout: 120_000 });
 await offlinePage.waitForTimeout(500);
 
-// Cross-tab revocation while the recovery surface is visible closes it.
-const revoker = await context.newPage();
-await revoker.goto(`${baseUrl}/`, { waitUntil: "load" });
-await revoker.evaluate(
+// Reuse the same-origin replay page that already loaded while disconnected.
+await offlinePage.bringToFront();
+await offlinePage.locator(".analysis-recovery-board").waitFor();
+await otherRoute.evaluate(
   async ({ accountId }) => {
     const channel = new BroadcastChannel("hnefatafl-analysis-invalidation-v1");
     channel.postMessage({
@@ -708,8 +707,12 @@ await revoker.evaluate(
   },
   { accountId },
 );
-await revoker.close();
-await offlinePage.waitForTimeout(800);
+await otherRoute.close();
+await offlinePage
+  .getByRole("alert")
+  .filter({ hasText: /authorization has ended/i })
+  .waitFor({ timeout: 10_000 })
+  .catch(() => undefined);
 const revokedText = await offlinePage.locator("main").innerText();
 check(
   "a cross-tab revocation closes the visible recovery surface",

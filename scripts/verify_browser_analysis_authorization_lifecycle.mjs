@@ -236,8 +236,13 @@ async function openAnalytics(page) {
     await result.or(retry).first().waitFor({ timeout: 45000 });
     if (await retry.isVisible()) {
       const state = await page.locator('.agent-analysis').innerText();
-      (report.retries ??= []).push({ route: new URL(page.url()).pathname, state });
-      await retry.click();
+      const observed = { route: new URL(page.url()).pathname, state };
+      (report.retries ??= []).push(observed);
+      if (state.includes('Analysis is already running on this device.')) {
+        observed.heldBefore = await activeOwnership(page);
+        observed.heldAfter = await waitForExecutionSettlement(page);
+      }
+      if (!(await result.isVisible())) await retry.click();
     }
     await result.waitFor({ timeout: 45000 });
   } catch (error) {
@@ -541,7 +546,7 @@ async function holdInsideComputation(page) {
 async function waitForExecutionSettlement(page) {
   await page.waitForFunction(async () => !(await navigator.locks.query()).held.some(
     ({ name }) => name.startsWith('hnefatafl-analysis-local-owner:'),
-  ), { timeout: 30000 });
+  ), undefined, { timeout: 30_000 });
   return activeOwnership(page);
 }
 
