@@ -100,7 +100,15 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   evidence.budgets = budgets;
   evidence.samples = [];
   evidence.transitions = [];
-  evidence.work = { jarl: 0, neural: 0, cancelled: 0, failures: [] };
+  evidence.work = {
+    jarl: 0,
+    neural: 0,
+    cancelled: 0,
+    failedRequests: 0,
+    completedByMethod: {},
+    providers: {},
+    failures: [],
+  };
   evidence.unavailableMetrics = {
     wasm_heap_capacity_bytes:
       "Pinned Pyodide and ORT Web do not expose live WebAssembly heap capacity through the production worker protocols.",
@@ -111,6 +119,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     copenhagen: await api.createGame(false, "copenhagen"),
     neural: await api.createGame(true),
   };
+  evidence.games = games;
   const inputs = {};
   for (const [kind, game] of Object.entries(games)) {
     inputs[kind] = await api.localInput(game, 0);
@@ -144,15 +153,25 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
 
   async function run(kind) {
     const result = await api.runPrepared(page, inputs[kind]);
-    if (result.ok) evidence.work[kind === "neural" ? "neural" : "jarl"]++;
-    else if (result.category === "cancelled") evidence.work.cancelled++;
-    else if (evidence.work.failures.length < 50)
-      evidence.work.failures.push({
-        phase: activeOperation,
-        kind,
-        category: result.category ?? null,
-        detail: result.error ?? null,
-      });
+    if (result.ok) {
+      evidence.work[kind === "neural" ? "neural" : "jarl"]++;
+      evidence.work.completedByMethod[kind] =
+        (evidence.work.completedByMethod[kind] ?? 0) + 1;
+      const provider = result.provider ?? "unavailable";
+      evidence.work.providers[provider] =
+        (evidence.work.providers[provider] ?? 0) + 1;
+    } else if (result.category === "cancelled") {
+      evidence.work.cancelled++;
+    } else {
+      evidence.work.failedRequests++;
+      if (evidence.work.failures.length < 50)
+        evidence.work.failures.push({
+          phase: activeOperation,
+          kind,
+          category: result.category ?? null,
+          detail: result.error ?? null,
+        });
+    }
     return result;
   }
 
