@@ -2483,6 +2483,40 @@ try {
   await launch();
   await login();
   const groups = options.groups?.split(",") ?? [...knownGroups.keys()];
+  knownGroups.set("policy-storage", [
+    "MM01_MM02_storage_policy",
+    "controlled policy-read failure and genuine durable retirement",
+    async (evidence) => {
+      const name = "browser_analysis_policy_resilience.mjs";
+      report.sourceDigests[name] = digest(
+        await readFile(join(root, "scripts", name)),
+      );
+      const { verifyStoragePolicyResilience } = await import(
+        "./browser_analysis_policy_resilience.mjs"
+      );
+      await verifyStoragePolicyResilience(evidence, {
+        buildId: inventory.buildId,
+        check,
+        context: () => browser,
+        createGame,
+        currentWorker,
+        deploy,
+        direct,
+        ensureController,
+        localInput,
+        noOptionalServer,
+        observeServers,
+        openGame,
+        origin,
+        poll,
+        runLocal,
+        runPrepared,
+        snapshot,
+        storagePolicy,
+        workerMessage,
+      });
+    },
+  ]);
   knownGroups.set("deletion", [
     "C5_failed_deletion",
     "controlled cache deletion failure with a genuine retired-controller restart",
