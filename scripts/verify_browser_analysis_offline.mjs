@@ -280,7 +280,10 @@ for (let index = 0; index < (await tabs.count()); index += 1) {
     break;
   }
 }
-const onlineEstimate = page.locator(".agent-estimate").first();
+const estimates = page.locator(".agent-estimate");
+const onlineEstimate = (
+  neural ? estimates.filter({ hasText: "Neural search estimate" }) : estimates
+).first();
 const onlineRetry = page.getByRole("button", { name: "Retry evaluation" });
 try {
   await onlineEstimate.or(onlineRetry).first().waitFor({ timeout: 180_000 });
@@ -319,7 +322,12 @@ try {
   throw error;
 }
 report.measurements.onlinePreparationMs = Date.now() - started;
-check("online Jarl executes through the production UI", true);
+check(
+  neural
+    ? "online neural MCTS completes with the published advisor"
+    : "online Jarl executes through the production UI",
+  !neural || (await onlineEstimate.innerText()).includes(publishedModelName),
+);
 const metricsBefore = await (
   await context.request.get(`${baseUrl}/api/analysis/metrics`, { headers })
 ).json();
@@ -411,17 +419,31 @@ report.measurements.contextBytes = prepared.contextBytes;
 report.measurements.storageQuotaBytes = prepared.quotaBytes;
 report.measurements.storageUsageBytes = prepared.usageBytes;
 report.measurements.readiness = prepared.readiness;
-check(
-  "recovery readiness is complete for this build",
+const neuralPrepared =
+  !neural ||
   prepared.readiness.some(
     (entry) =>
       entry.complete === true &&
       entry.buildId === recoveryInventory.buildId &&
-      entry.urls >= 3,
-  ),
+      entry.key.endsWith(":neural"),
+  );
+check(
+  "recovery readiness is complete for this build",
+  neuralPrepared &&
+    prepared.readiness.some(
+      (entry) =>
+        entry.complete === true &&
+        entry.buildId === recoveryInventory.buildId &&
+        entry.urls >= 3,
+    ),
   prepared.readiness,
 );
-if (!prepared.controlled || prepared.grants < 1 || prepared.contexts < 1) {
+if (
+  !prepared.controlled ||
+  prepared.grants < 1 ||
+  prepared.contexts < 1 ||
+  !neuralPrepared
+) {
   if (output) await writeFile(output, JSON.stringify(report, null, 2));
   console.error(JSON.stringify(report.checks.slice(-6), null, 2));
   await context.close();
@@ -771,6 +793,9 @@ await offlinePage
   .catch(async () => {
     const text = await offlinePage.locator("main").innerText();
     const alerts = await offlinePage.locator('[role="alert"]').allInnerTexts();
+    report.offlineFailure = { text: text.slice(0, 1500), alerts };
+    if (output) await writeFile(output, JSON.stringify(report, null, 2));
+    await context.close();
     throw new Error(
       `offline analysis did not produce a result: ${text.slice(0, 1500)} alerts=${JSON.stringify(alerts)}`,
     );
