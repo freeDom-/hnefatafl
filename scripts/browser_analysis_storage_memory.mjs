@@ -379,11 +379,14 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       }
       if (iteration % 100 === 0) await api.save();
     }
+    // Let the final scheduled sample cover the end of the acceptance window.
+    await delay(1_000);
     evidence.duration_ms = Math.round(performance.now() - started - warmup);
   } finally {
     stopped = true;
     await samples;
     await api.dispose(page).catch(() => undefined);
+    evidence.afterDisposal = await api.measure(page).catch(() => null);
     await page.close().catch(() => undefined);
     await pageCdp?.detach().catch(() => undefined);
     await browserCdp?.detach().catch(() => undefined);
