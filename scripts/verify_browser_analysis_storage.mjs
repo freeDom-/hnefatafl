@@ -1263,7 +1263,8 @@ async function controlledWrites(evidence) {
   }
 }
 
-async function offlineGame(id, analyze = true) {
+async function offlineGame(id, analyze = true, cutOrigin = false) {
+  if (cutOrigin) await stop();
   await launch(true);
   const page = await browser.newPage();
   const attempt = {
@@ -1272,6 +1273,14 @@ async function offlineGame(id, analyze = true) {
     ui: null,
     recoveredBoard: false,
     estimate: false,
+    originUnreachable: cutOrigin
+      ? await fetch(origin + "/api/health", {
+          signal: AbortSignal.timeout(2_000),
+        }).then(
+          () => false,
+          () => true,
+        )
+      : null,
   };
   page.setDefaultTimeout(12_000);
   try {
@@ -1308,6 +1317,7 @@ async function offlineGame(id, analyze = true) {
   } finally {
     await page.close();
     await browser.setOffline(false);
+    if (cutOrigin) await deploy();
   }
   return attempt;
 }
@@ -1387,12 +1397,13 @@ async function missingResources(evidence) {
         }
       }
       await observeServers(row, async () => {
-        row.interrupted = await offlineGame(id);
+        row.interrupted = await offlineGame(id, true, true);
       });
       check(
         spec.name +
           " permits no incomplete local or unauthorized server execution",
         !row.interrupted.estimate &&
+          row.interrupted.originUnreachable === true &&
           (Boolean(row.interrupted.error) ||
             row.interrupted.state?.localResults === 0) &&
           noOptionalServer(row),
@@ -2383,7 +2394,7 @@ async function memoryScenario(evidence, profile) {
       login,
       measure,
       measureCacheWork,
-      offlineGame,
+      offlineGame: (id) => offlineGame(id, true, true),
       openGame,
       prepareGame,
       pressureRepair,
