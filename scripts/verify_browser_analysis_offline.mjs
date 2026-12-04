@@ -280,7 +280,44 @@ for (let index = 0; index < (await tabs.count()); index += 1) {
     break;
   }
 }
-await page.waitForSelector(".agent-estimate", { timeout: 180_000 });
+const onlineEstimate = page.locator(".agent-estimate").first();
+const onlineRetry = page.getByRole("button", { name: "Retry evaluation" });
+try {
+  await onlineEstimate.or(onlineRetry).first().waitFor({ timeout: 180_000 });
+  if (await onlineRetry.isVisible()) {
+    const state = await page.locator(".agent-analysis").innerText();
+    report.onlineRetry = { state };
+    if (state.includes("Analysis is already running on this device.")) {
+      report.onlineRetry.heldBefore = await page.evaluate(() =>
+        navigator.locks.query(),
+      );
+      await page.waitForFunction(
+        async () =>
+          !(await navigator.locks.query()).held.some(({ name }) =>
+            name.startsWith("hnefatafl-analysis-local-owner:"),
+          ),
+        undefined,
+        { timeout: 30_000 },
+      );
+      report.onlineRetry.heldAfter = await page.evaluate(() =>
+        navigator.locks.query(),
+      );
+    }
+    if (!(await onlineEstimate.isVisible())) await onlineRetry.click();
+  }
+  await onlineEstimate.waitFor({ timeout: 60_000 });
+} catch (error) {
+  report.onlineFailure = {
+    message: String(error),
+    state: await page
+      .locator(".agent-analysis")
+      .innerText({ timeout: 3_000 })
+      .catch(() => null),
+  };
+  if (output) await writeFile(output, JSON.stringify(report, null, 2));
+  await context.close();
+  throw error;
+}
 report.measurements.onlinePreparationMs = Date.now() - started;
 check("online Jarl executes through the production UI", true);
 const metricsBefore = await (
