@@ -104,8 +104,10 @@ async function verifyRecoveryStates(evidence, api, game, grant) {
           "onsuccess",
         );
         const callbacks = [];
+        let released = false;
         globalThis.__heldGrantVerifications = 0;
         globalThis.__releaseGrantVerification = () => {
+          released = true;
           IDBObjectStore.prototype.get = get;
           for (const complete of callbacks.splice(0)) complete();
         };
@@ -115,6 +117,10 @@ async function verifyRecoveryStates(evidence, api, game, grant) {
             Object.defineProperty(request, "onsuccess", {
               set(callback) {
                 content.set.call(this, (event) => {
+                  if (released) {
+                    callback.call(request, event);
+                    return;
+                  }
                   callbacks.push(() => callback.call(request, event));
                   globalThis.__heldGrantVerifications++;
                 });
