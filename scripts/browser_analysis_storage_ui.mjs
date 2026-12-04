@@ -20,7 +20,7 @@ const copy = {
     reconnect: /A network connection is available again/,
     next: "Next position",
     previous: "Previous position",
-    locale: "en-US",
+    locale: "en-GB",
   },
   de: {
     title: "Offline-Analyse wiederherstellen",
