@@ -9,6 +9,7 @@ import { loadAnalysisIntegration } from './browserAnalysis/loader';
 import type { LocalAnalysisStage } from './browserAnalysis/integration';
 import type { RecoverySession } from './browserAnalysis/recovery';
 import { recoveryGerman } from './locales/de-recovery';
+import { formatLocalDateTime } from './localDateTime';
 import './analysis.css';
 
 function stateAt(session: RecoverySession, cursor: number): Record<string, unknown> {
@@ -65,7 +66,7 @@ function syntheticSettings(session: RecoverySession): AnalyticsSettings {
 }
 
 export default function OfflineRecovery({ session }: { session: RecoverySession }) {
-  const { language } = useI18n();
+  const { language, locale } = useI18n();
   // The deferred German copy is interpolated through the existing translator;
   // it stays out of the eager dictionary.
   const t = (source: string, values: Record<string, string | number> = {}) =>
@@ -466,7 +467,7 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
           />
           <p className="analysis-note">
             {t('Offline analysis authorization expires at {time}.', {
-              time: new Date(session.expiresAt * 1000).toLocaleString(),
+              time: formatLocalDateTime(new Date(session.expiresAt * 1000), locale),
             })}
           </p>
         </>
