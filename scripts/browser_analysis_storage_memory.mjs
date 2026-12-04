@@ -1,0 +1,402 @@
+/** Phase 6 additions to the Phase 5 sustained production-browser workload. */
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+
+const MiB = 1024 * 1024;
+const budgets = {
+  max_process_rss_bytes: 2048 * MiB,
+  max_js_heap_used_bytes: 384 * MiB,
+  max_cache_bytes: 96 * MiB,
+  max_workers: 4,
+  max_wasm_heap_capacity_bytes: null,
+};
+const comparisonLimit = (baseline) => Math.max(MiB, baseline * 0.25);
+
+async function processRss(processInfo) {
+  const values = await Promise.all(
+    processInfo.map(async ({ id, type, cpuTime }) => {
+      try {
+        const status = await readFile("/proc/" + id + "/status", "utf8");
+        const resident = /^VmRSS:\s+(\d+)\s+kB/m.exec(status);
+        return {
+          id,
+          type,
+          cpuTime,
+          rss: resident ? Number(resident[1]) * 1024 : null,
+        };
+      } catch {
+        return { id, type, cpuTime, rss: null };
+      }
+    }),
+  );
+  return {
+    processes: values,
+    // Preserve partial observations of short-lived renderers as unavailable.
+    bytes:
+      values.length && values.every((entry) => entry.rss !== null)
+        ? values.reduce((total, entry) => total + entry.rss, 0)
+        : null,
+  };
+}
+
+function stability(samples, metric, limit) {
+  const values = samples
+    .map((sample) => sample[metric])
+    .filter(Number.isFinite);
+  if (!values.length)
+    return { available: 0, growthPass: false, budgetPass: false };
+  const average = (items) =>
+    items.reduce((sum, item) => sum + item, 0) / items.length;
+  const tenth = Math.max(1, Math.floor(values.length / 10));
+  const baseline = values[0];
+  const maximum = Math.max(...values);
+  const mean = average(values);
+  const mid = (values.length - 1) / 2;
+  const slope = values.reduce(
+    (sum, value, index) => sum + (index - mid) * (value - mean),
+    0,
+  );
+  const variance = values.reduce(
+    (sum, _value, index) => sum + (index - mid) ** 2,
+    0,
+  );
+  return {
+    available: values.length,
+    coverage: values.length / samples.length,
+    earlyAverage: average(values.slice(0, tenth)),
+    lateAverage: average(values.slice(-tenth)),
+    slopeBytesPerMinute: variance ? (60 * slope) / variance : null,
+    baseline,
+    maximum,
+    growthBytes: maximum - baseline,
+    growthThresholdBytes: comparisonLimit(baseline),
+    growthPass: maximum - baseline <= comparisonLimit(baseline),
+    budgetPass: maximum <= limit,
+  };
+}
+
+export async function sustainedStorageWorkload(evidence, profile, api) {
+  const duration = { "sustained-10m": 600_000, "sustained-30m": 1_800_000 }[
+    profile
+  ];
+  assert(duration, "Use an existing sustained acceptance profile");
+  const warmup = 60_000;
+  evidence.profile = profile;
+  evidence.warmup_ms = warmup;
+  evidence.requested_duration_ms = duration;
+  evidence.budgets = budgets;
+  evidence.samples = [];
+  evidence.transitions = [];
+  evidence.work = { jarl: 0, neural: 0, cancelled: 0, failures: [] };
+  evidence.unavailableMetrics = {
+    wasm_heap_capacity_bytes:
+      "Pinned Pyodide and ORT Web do not expose live WebAssembly heap capacity through the production worker protocols.",
+  };
+  const games = {
+    jarl: await api.createGame(false),
+    tablut: await api.createGame(false, "tablut"),
+    copenhagen: await api.createGame(false, "copenhagen"),
+    neural: await api.createGame(true),
+  };
+  const inputs = {};
+  for (const [kind, game] of Object.entries(games)) {
+    inputs[kind] = await api.localInput(game, 0);
+  }
+  const alternate = api.stageRuntime();
+  const original = api.runtimeIdentity();
+  let page = await api.openGame(games.jarl);
+  let browserCdp;
+  let pageCdp;
+  let measuredPage;
+  let measuredBrowser;
+  let stopped = false;
+  let iteration = 0;
+  let activeOperation = null;
+
+  async function connect() {
+    const context = api.context();
+    if (context !== measuredBrowser) {
+      measuredBrowser = context;
+      await browserCdp?.detach().catch(() => undefined);
+      browserCdp = await context.browser().newBrowserCDPSession();
+    }
+    if (page !== measuredPage) {
+      measuredPage = page;
+      await pageCdp?.detach().catch(() => undefined);
+      pageCdp = await context.newCDPSession(page);
+      await pageCdp.send("Performance.enable");
+      await api.measureCacheWork(page);
+    }
+  }
+
+  async function run(kind) {
+    const result = await api.runPrepared(page, inputs[kind]);
+    if (result.ok) evidence.work[kind === "neural" ? "neural" : "jarl"]++;
+    else if (result.category === "cancelled") evidence.work.cancelled++;
+    else if (evidence.work.failures.length < 50)
+      evidence.work.failures.push({
+        phase: activeOperation,
+        kind,
+        category: result.category ?? null,
+        detail: result.error ?? null,
+      });
+    return result;
+  }
+
+  const started = performance.now();
+  // Sequential sampling uses real monotonic timestamps and reports any missing values.
+  const collect = async () => {
+    while (!stopped) {
+      const tick = performance.now();
+      const sample = {
+        timestamp_ms: Math.round(tick - started),
+        transition: activeOperation,
+        process_rss_bytes: null,
+        js_heap_used_bytes: null,
+        wasm_heap_capacity_bytes: null,
+        cache_bytes: null,
+        workers: null,
+        service_workers: null,
+        sessions: null,
+        outstanding_downloads: null,
+        outstanding_cache_operations: null,
+        runtime_reservations: null,
+        completed_requests:
+          evidence.work.jarl + evidence.work.neural + evidence.work.cancelled,
+      };
+      try {
+        await connect();
+        const [metrics, { processInfo }, storage] = await Promise.all([
+          pageCdp.send("Performance.getMetrics"),
+          browserCdp.send("SystemInfo.getProcessInfo"),
+          api.measure(page),
+        ]);
+        const rss = await processRss(processInfo);
+        sample.process_rss_bytes = rss.bytes;
+        sample.processes = rss.processes;
+        sample.js_heap_used_bytes =
+          metrics.metrics.find(({ name }) => name === "JSHeapUsedSize")
+            ?.value ?? null;
+        Object.assign(sample, storage);
+        sample.workers = api
+          .context()
+          .pages()
+          .flatMap((tab) => tab.workers())
+          .filter((worker) =>
+            worker.url().includes("/browser-analysis/runtime/"),
+          ).length;
+        sample.service_workers = api.context().serviceWorkers().length;
+      } catch (error) {
+        sample.unavailable = String(error).split("\n")[0];
+      }
+      evidence.samples.push(sample);
+      const next = 1000 - (performance.now() - tick);
+      if (next > 0) await delay(next);
+    }
+  };
+
+  let samples;
+  async function transition(name, task) {
+    activeOperation = name;
+    const record = {
+      name,
+      started_ms: Math.round(performance.now() - started),
+    };
+    evidence.transitions.push(record);
+    try {
+      record.evidence = await task();
+      record.ok = record.evidence?.ok !== false;
+    } catch (error) {
+      record.ok = false;
+      record.error = String(error.stack ?? error);
+    } finally {
+      record.finished_ms = Math.round(performance.now() - started);
+      activeOperation = null;
+    }
+  }
+  async function replacePage() {
+    await page.close().catch(() => undefined);
+    page = await api.openGame(games.jarl);
+  }
+  const phases = [
+    [
+      "warm offline recovery",
+      async () => {
+        assert((await run("jarl")).ok);
+        await api.context().setOffline(true);
+        try {
+          return await run("jarl");
+        } finally {
+          await api.context().setOffline(false);
+        }
+      },
+    ],
+    [
+      "cancellation and disposal",
+      async () => {
+        const result = await api.cancelAfterWorkerResult(page, inputs.jarl);
+        const before = page.workers().map((worker) => worker.url());
+        await api.dispose(page);
+        return {
+          ok: result.category === "cancelled",
+          result,
+          workersBeforeDisposal: before,
+          workersAfterDisposal: page.workers().map((worker) => worker.url()),
+        };
+      },
+    ],
+    [
+      "cold neural model restoration",
+      async () => {
+        assert((await run("neural")).ok);
+        const recovered = await api.offlineGame(games.neural);
+        page = await api.openGame(games.jarl);
+        return {
+          ok: recovered.estimate && recovered.state?.localResults > 0,
+          recovered,
+        };
+      },
+    ],
+    [
+      "runtime replacement",
+      async () => {
+        try {
+          const activated = await api.activateRuntime(alternate);
+          await replacePage();
+          const result = await run("jarl");
+          return {
+            ok: result.ok && api.runtimeIdentity() === alternate,
+            activated,
+            result,
+          };
+        } finally {
+          await api.activateRuntime(original);
+          await replacePage();
+        }
+      },
+    ],
+    [
+      "native quota pressure and exact-grant repair",
+      async () => {
+        await page.close();
+        page = await api.prepareGame(games.jarl);
+        const record = {};
+        await api.pressureRepair(record, page, games.jarl);
+        return {
+          ok:
+            record.repairedEstimate?.ok &&
+            record.server?.grantRequests.length === 0,
+          ...record,
+        };
+      },
+    ],
+    [
+      "signed expiry",
+      async () => {
+        assert((await run("jarl")).ok);
+        return api.expire(page, games.jarl, inputs.jarl);
+      },
+    ],
+    [
+      "genuine session revocation and reacquisition",
+      async () => {
+        const record = await api.revoke(page);
+        await api.login();
+        await replacePage();
+        for (const [kind, game] of Object.entries(games))
+          inputs[kind] = await api.localInput(game, 0);
+        return { ...record, reauthorized: await run("jarl") };
+      },
+    ],
+    [
+      "policy retirement and reactivation",
+      async () => {
+        await api.deploy("server_only");
+        const retired = await api.openGame(games.jarl);
+        const stored = await api.waitForRetired(retired);
+        await retired.close();
+        await page.close();
+        await api.deploy();
+        page = await api.prepareGame(games.jarl);
+        const restored = await run("jarl");
+        return { ok: stored.retired && restored.ok, retired: stored, restored };
+      },
+    ],
+  ];
+  try {
+    samples = collect();
+    for (const kind of Object.keys(games)) await run(kind);
+    const deadline = started + warmup + duration;
+    let next = 0;
+    while (performance.now() < deadline) {
+      const elapsed = performance.now() - started - warmup;
+      if (
+        next < phases.length &&
+        elapsed >= ((next + 1) * duration) / (phases.length + 1)
+      ) {
+        await transition(...phases[next++]);
+      } else {
+        const kind =
+          Object.keys(games)[iteration++ % Object.keys(games).length];
+        await run(kind);
+        await delay(50);
+      }
+      if (iteration % 100 === 0) await api.save();
+    }
+    evidence.duration_ms = Math.round(performance.now() - started - warmup);
+  } finally {
+    stopped = true;
+    await samples;
+    await api.dispose(page).catch(() => undefined);
+    await page.close().catch(() => undefined);
+    await pageCdp?.detach().catch(() => undefined);
+    await browserCdp?.detach().catch(() => undefined);
+  }
+  const measured = evidence.samples.filter(
+    (sample) => sample.timestamp_ms >= warmup,
+  );
+  evidence.stability = {
+    process_rss_bytes: stability(
+      measured,
+      "process_rss_bytes",
+      budgets.max_process_rss_bytes,
+    ),
+    js_heap_used_bytes: stability(
+      measured,
+      "js_heap_used_bytes",
+      budgets.max_js_heap_used_bytes,
+    ),
+    cache_peak: Math.max(...measured.map((sample) => sample.cache_bytes ?? -1)),
+    worker_peak: Math.max(...measured.map((sample) => sample.workers ?? -1)),
+  };
+  api.check(
+    profile + " performs all scheduled lifecycle transitions",
+    evidence.transitions.length === phases.length &&
+      evidence.transitions.every(({ ok }) => ok),
+  );
+  api.check(
+    profile + " measures the full window with both real local methods",
+    evidence.duration_ms >= duration &&
+      evidence.work.jarl > 0 &&
+      evidence.work.neural > 0,
+  );
+  // A diagnostic run can complete even when the unchanged stability gate fails.
+  evidence.acceptance = {
+    rss:
+      evidence.stability.process_rss_bytes.coverage >= 0.8 &&
+      evidence.stability.process_rss_bytes.budgetPass &&
+      evidence.stability.process_rss_bytes.growthPass,
+    heap:
+      evidence.stability.js_heap_used_bytes.coverage >= 0.8 &&
+      evidence.stability.js_heap_used_bytes.budgetPass &&
+      evidence.stability.js_heap_used_bytes.growthPass,
+    cache:
+      evidence.stability.cache_peak >= 0 &&
+      evidence.stability.cache_peak <= budgets.max_cache_bytes,
+    workers:
+      evidence.stability.worker_peak >= 0 &&
+      evidence.stability.worker_peak <= budgets.max_workers,
+    wasm: false,
+  };
+}

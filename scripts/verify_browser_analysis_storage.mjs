@@ -27,7 +27,15 @@ import {
 
 const PROBE = "verify_browser_analysis_storage";
 const root = fileURLToPath(new URL("../", import.meta.url));
-rejectUnknownArguments(["build", "data-dir", "output", "port", "groups"]);
+rejectUnknownArguments([
+  "build",
+  "data-dir",
+  "output",
+  "port",
+  "groups",
+  "asset-cache",
+  "ui-output",
+]);
 const options = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, argument, index, arguments_) => {
     if (index % 2 === 0) pairs.push([argument.slice(2), arguments_[index + 1]]);
@@ -279,6 +287,7 @@ async function launch(offline = false) {
       worker: Boolean(request.serviceWorker()),
       status: null,
       failure: null,
+      finished: false,
     };
     requests.set(request, event);
     report.requests.push(event);
@@ -287,9 +296,16 @@ async function launch(offline = false) {
     const event = requests.get(response.request());
     if (event) event.status = response.status();
   });
+  browser.on("requestfinished", (request) => {
+    const event = requests.get(request);
+    if (event) event.finished = true;
+  });
   browser.on("requestfailed", (request) => {
     const event = requests.get(request);
-    if (event) event.failure = request.failure()?.errorText ?? null;
+    if (event) {
+      event.failure = request.failure()?.errorText ?? null;
+      event.finished = true;
+    }
   });
 }
 
@@ -341,9 +357,9 @@ async function login() {
   };
 }
 
-async function createGame(neural = false) {
+async function createGame(neural = false, ruleset = "brandubh") {
   const game = await direct("/api/games", "POST", {
-    ruleset: "brandubh",
+    ruleset,
     mode: "human-ai",
     human_side: "attackers",
     players: { defenders: { profile_id: "baseline" } },
@@ -455,12 +471,13 @@ async function estimate(page) {
   const result = page.locator(".agent-estimate").first();
   const retry = page.getByRole("button", { name: "Retry evaluation" });
   await result.or(retry).first().waitFor({ timeout: 50_000 });
-  if (await retry.isVisible()) await retry.click();
+  if (await retry.isVisible())
+    await retry.click({ timeout: 1_500 }).catch(() => undefined);
   await result.waitFor({ timeout: 50_000 });
   return (await page.locator(".agent-analysis").innerText()).slice(0, 900);
 }
 
-async function runLocal(page, id, cursor = 0) {
+async function localInput(id, cursor = 0) {
   const game = await direct("/api/games/" + id);
   const settings = await direct("/api/games/" + id + "/analytics");
   if (game.cursor !== cursor) {
@@ -472,9 +489,25 @@ async function runLocal(page, id, cursor = 0) {
     );
     Object.assign(game, { cursor, board: state.board, turn: state.turn });
   }
+  return {
+    integrationPath,
+    game,
+    settings,
+    accountId: session.account.id,
+    cursor,
+  };
+}
+
+async function runLocal(page, id, cursor = 0) {
+  return runPrepared(page, await localInput(id, cursor));
+}
+
+async function runPrepared(page, input) {
   return page.evaluate(
     async ({ integrationPath, game, settings, accountId, cursor }) => {
       const application = await import(integrationPath);
+      globalThis.__storageProbeActivity =
+        application.__testing?.storageActivity;
       await application.setAnalysisAccount(accountId);
       const policy = application.normalizeExecutionPolicy(settings.execution);
       await application.setAnalysisPolicy(policy, accountId);
@@ -509,7 +542,7 @@ async function runLocal(page, id, cursor = 0) {
         };
       }
     },
-    { integrationPath, game, settings, accountId: session.account.id, cursor },
+    input,
   );
 }
 
@@ -532,6 +565,7 @@ function installFaultControls() {
     settings: [],
     releases: [],
     neuralResults: [],
+    cacheOperations: 0,
     arm(settings) {
       this.settings = settings;
       this.events.length = 0;
@@ -598,6 +632,7 @@ function installFaultControls() {
     const target = name(request);
     const fault = rule("Cache.put", target);
     if (fault) event("Cache.put", target, "entered");
+    state.cacheOperations++;
     try {
       if (fault?.kind === "fail")
         throw new DOMException(
@@ -638,6 +673,8 @@ function installFaultControls() {
         });
       }
       throw error;
+    } finally {
+      state.cacheOperations--;
     }
   };
 
@@ -741,9 +778,10 @@ function installFaultControls() {
     return request;
   };
 
-  if (typeof ServiceWorkerRegistration !== "undefined") {
-    const unregister = ServiceWorkerRegistration.prototype.unregister;
-    ServiceWorkerRegistration.prototype.unregister = async function () {
+  if (globalThis.registration?.unregister) {
+    const registration = globalThis.registration;
+    const unregister = registration.unregister.bind(registration);
+    registration.unregister = async function () {
       const fault = rule("unregister", this.scope);
       if (fault?.kind === "fail") {
         event("unregister", this.scope, "rejected", {
@@ -755,7 +793,7 @@ function installFaultControls() {
           "UnknownError",
         );
       }
-      return unregister.call(this);
+      return unregister();
     };
   }
 }
@@ -1256,6 +1294,7 @@ async function offlineGame(id, analyze = true) {
   } catch (error) {
     attempt.error = String(error).split("\n")[0];
   } finally {
+    await page.close();
     await browser.setOffline(false);
   }
   return attempt;
@@ -1385,7 +1424,7 @@ async function pendingFault(
       const events = await faultState(target);
       if (!retried && !events.length && retry && (await retry.isVisible())) {
         retried = true;
-        await retry.click();
+        await retry.click({ timeout: 1_500 }).catch(() => undefined);
       }
       return events;
     },
@@ -1755,7 +1794,13 @@ async function retirementWithPendingOperations(evidence) {
         build: inventory.buildId,
       }),
     ]);
-    evidence.before = await warm.evaluate(() => navigator.locks.query());
+    evidence.before = await poll(
+      () => warm.evaluate(() => navigator.locks.query()),
+      (state) =>
+        state.pending.filter(({ name }) => name.includes("shell-admission"))
+          .length >= 2,
+      "queued shell admissions for the genuine pin and mandatory inventory",
+    );
     await deploy("server_only");
     const entry = await browser.newPage();
     const response = await entry.goto(origin + "/dashboard", {
@@ -1776,6 +1821,13 @@ async function retirementWithPendingOperations(evidence) {
     evidence.readyWhileHeld = await workerMessage(warm, {
       type: "SHELL_STATUS_REQUEST",
     });
+    const gameplay = await createGame();
+    const played = await direct("/api/games/" + gameplay);
+    evidence.gameplayWhileRetiring = {
+      id: gameplay,
+      version: played.version,
+      moves: played.moves.length,
+    };
     evidence.heldWhileRetired = await pending.evaluate(() =>
       navigator.locks.query(),
     );
@@ -1794,6 +1846,10 @@ async function retirementWithPendingOperations(evidence) {
         evidence.pendingShellAtRetirement.every(
           ({ phase }) => phase !== "settled",
         ),
+    );
+    check(
+      "Authenticated gameplay works while retirement still owns cache operations",
+      evidence.gameplayWhileRetiring.moves === 1,
     );
     await pending.evaluate(() => globalThis.__storageProbe.release());
     await worker.evaluate(() => globalThis.__storageProbe.release());
@@ -1875,6 +1931,18 @@ async function partialRetirement(evidence, failure) {
     failure === "delete"
       ? { operation: "CacheStorage.delete", match: shell, kind: "fail" }
       : { operation: "unregister", match: origin, kind: "fail" };
+  if (failure === "unregister") {
+    await warm.evaluate(
+      async (path) => (await import(path)).disposeLocalAnalysis(),
+      integrationPath,
+    );
+    await poll(
+      () => warm.evaluate(() => navigator.locks.query()),
+      ({ held }) =>
+        !held.some(({ name }) => name.includes("analysis-active-runtime")),
+      "runtime resources have genuinely settled before testing unregistration failure",
+    );
+  }
   await configureFault(old, [fault]);
   let releaseAdmission;
   let tabs = [warm];
@@ -1890,6 +1958,7 @@ async function partialRetirement(evidence, failure) {
       header: observed.headers()["x-hnefatafl-analysis-worker"] ?? null,
     };
     evidence.failure = await pendingFault(old, fault.operation, ["rejected"]);
+    await entry.close();
     evidence.beforeWorkerStop = await snapshot(warm);
     assert(
       evidence.beforeWorkerStop.workers.controller?.script === old.url(),
@@ -1899,6 +1968,7 @@ async function partialRetirement(evidence, failure) {
     const cdp = await browser.newCDPSession(warm);
     const versions = new Map();
     const history = [];
+    evidence.workerProcesses = history;
     cdp.on("ServiceWorker.workerVersionUpdated", ({ versions: updated }) => {
       for (const version of updated) {
         versions.set(version.versionId, version);
@@ -1906,6 +1976,7 @@ async function partialRetirement(evidence, failure) {
           versionId: version.versionId,
           scriptURL: version.scriptURL,
           runningStatus: version.runningStatus,
+          targetId: version.targetId ?? null,
         });
       }
     });
@@ -1915,21 +1986,42 @@ async function partialRetirement(evidence, failure) {
       Boolean,
       "actual Chromium worker version",
     );
+    const timeOrigin = await old.evaluate(() => performance.timeOrigin);
+    const observationsBeforeStop = history.length;
     await cdp.send("ServiceWorker.stopWorker", {
       versionId: version.versionId,
     });
     await poll(
-      () => versions.get(version.versionId),
-      (item) => item?.runningStatus === "stopped",
+      () => history.slice(observationsBeforeStop),
+      (items) =>
+        items.some(
+          (item) =>
+            item.versionId === version.versionId &&
+            item.runningStatus === "stopped",
+        ),
       "Chromium worker execution context has stopped",
     );
-    await cdp.send("ServiceWorker.startWorker", { scopeURL: scope });
+    if (versions.get(version.versionId)?.runningStatus !== "running") {
+      await cdp.send("ServiceWorker.startWorker", { scopeURL: scope });
+    }
     await poll(
       () => versions.get(version.versionId),
       (item) => item?.runningStatus === "running",
       "same service-worker version is running in a new execution context",
     );
-    evidence.workerProcesses = history;
+    evidence.workerTimeOrigins = await poll(
+      async () => {
+        const current = browser
+          .serviceWorkers()
+          .find((worker) => worker.url() === old.url());
+        const now = await current
+          ?.evaluate(() => performance.timeOrigin)
+          .catch(() => null);
+        return { old: timeOrigin, restarted: now ?? null };
+      },
+      (values) => values.restarted !== null && values.restarted !== values.old,
+      "fresh worker JavaScript execution context",
+    );
     await browser.setOffline(true);
     evidence.restartedStatus = await workerMessage(warm, {
       type: "SHELL_STATUS_REQUEST",
@@ -1953,11 +2045,26 @@ async function partialRetirement(evidence, failure) {
         unrelated(evidence.afterWorkerRestart),
     );
     await cdp.detach();
+    await offline.close();
     await browser.setOffline(false);
     await deploy();
-    const fresh = await openGame(id);
+    const freshId = await createGame();
+    const fresh = await openGame(freshId);
     tabs.push(fresh);
-    await selectAnalytics(fresh);
+    const installingGeneration = Number(startingGeneration) + 1;
+    await fresh.evaluate(
+      async ({ build, generation }) => {
+        const query = new URLSearchParams({
+          build,
+          generation: String(generation),
+        });
+        await navigator.serviceWorker.register("/analysis-sw.js?" + query, {
+          scope: "/",
+          updateViaCache: "none",
+        });
+      },
+      { build: inventory.buildId, generation: installingGeneration },
+    );
     evidence.authorizedWhileCleanupWaits = await poll(
       () => storagePolicy(fresh),
       (state) =>
@@ -1971,16 +2078,32 @@ async function partialRetirement(evidence, failure) {
     );
     await releaseAdmission();
     releaseAdmission = null;
-    evidence.estimate = await estimate(fresh);
+    await fresh.waitForFunction((generation) => {
+      const script = navigator.serviceWorker.controller?.scriptURL;
+      return (
+        script &&
+        new URL(script).searchParams.get("generation") === String(generation)
+      );
+    }, installingGeneration);
+    evidence.shellPrepared = await workerMessage(fresh, {
+      type: "SHELL_STATUS_REQUEST",
+    });
+    await warm.close();
+    evidence.estimate = await runLocal(fresh, freshId);
+    if (evidence.estimate.category === "cancelled") {
+      evidence.retriedEstimate = await runLocal(fresh, freshId);
+    }
     evidence.reactivated = await snapshot(fresh);
-    const refreshedGrant = gameGrant(evidence.reactivated, id);
+    const refreshedGrant = gameGrant(evidence.reactivated, freshId);
     check(
       failure +
         " retirement cannot remove genuinely reactivated resources and unrelated resources survive",
-      readiness(evidence.reactivated, "base") &&
+      evidence.shellPrepared?.ready === true &&
+        readiness(evidence.reactivated, "base") &&
         readiness(evidence.reactivated, "recovery") &&
         refreshedGrant?.storageGeneration ===
           evidence.authorizedWhileCleanupWaits.generation &&
+        (evidence.retriedEstimate ?? evidence.estimate).ok &&
         evidence.reactivated.localResults > 0 &&
         unrelated(evidence.reactivated),
     );
@@ -2002,11 +2125,253 @@ async function retirementAndRepair(evidence) {
   }
   evidence.pending = {};
   await retirementWithPendingOperations(evidence.pending);
-  await deploy();
-  evidence.failedDeletion = {};
-  await partialRetirement(evidence.failedDeletion, "delete");
-  evidence.failedUnregistration = {};
-  await partialRetirement(evidence.failedUnregistration, "unregister");
+  for (const [label, failure] of [
+    ["failedDeletion", "delete"],
+    ["failedUnregistration", "unregister"],
+  ]) {
+    evidence[label] = {};
+    try {
+      await deploy();
+      await partialRetirement(evidence[label], failure);
+    } catch (error) {
+      evidence[label].error = String(error.stack ?? error);
+      check(failure + " failure test completed", false);
+    }
+    await save();
+  }
+}
+
+async function memoryScenario(evidence, profile) {
+  const { sustainedStorageWorkload } = await import(
+    "./browser_analysis_storage_memory.mjs"
+  );
+  const assetCache = options["asset-cache"];
+  assert(assetCache, "Supply the pinned runtime source with --asset-cache");
+  const runtimeCli = (args) =>
+    JSON.parse(
+      execFileSync(python, args, {
+        cwd: release,
+        env: { ...process.env, PYTHONPATH: release },
+        encoding: "utf8",
+        timeout: 180_000,
+      }),
+    );
+  const stageRuntime = () => {
+    const args = [
+      join(root, "scripts/stage_browser_runtime_identity.py"),
+      "--data-dir",
+      dataDir,
+      "--asset-cache",
+      resolve(assetCache),
+      "--variant",
+      "b",
+    ];
+    const staged = runtimeCli(args);
+    evidence.runtimeStaging = { args, staged };
+    return staged.runtime_id;
+  };
+  const activateRuntime = async (id) => {
+    const args = [
+      "-m",
+      "hnefatafl.browser_runtime",
+      "--data-dir",
+      dataDir,
+      "activate",
+      join(dataDir, "browser_runtime", id),
+    ];
+    const activated = runtimeCli(args);
+    await poll(
+      () => direct("/api/browser-analysis/availability"),
+      (availability) => availability.runtime?.runtime_id === id,
+      "genuine runtime identity activation",
+    );
+    runtimeId = id;
+    return { args, identity: activated.runtime_id };
+  };
+  const dispose = (page) =>
+    page.evaluate(async (path) => {
+      await (await import(path)).disposeLocalAnalysis();
+    }, integrationPath);
+  const cancelAfterWorkerResult = async (page, input) => {
+    await page.evaluate(() => {
+      globalThis.__analysisProbeHoldResult = true;
+    });
+    const future = runPrepared(page, input);
+    try {
+      await page.waitForFunction(
+        () =>
+          globalThis.__analysisProbeEvents.some(
+            (event) => event.type === "heldResult",
+          ),
+        undefined,
+        { timeout: 10_000 },
+      );
+      await page.evaluate(() => {
+        globalThis.__storageProbeCancel();
+        globalThis.__analysisProbeReleaseResults();
+      });
+      return await future;
+    } finally {
+      await page.evaluate(() => {
+        globalThis.__analysisProbeHoldResult = false;
+        globalThis.__analysisProbeReleaseResults();
+      });
+    }
+  };
+  const expire = async (page, id, input) => {
+    const state = await inspectAnalysisState(page);
+    const grant = state.grants.find((row) => row.grant.payload.game_id === id);
+    assert(grant, "Use a signed authorization from genuine online preparation");
+    await page.evaluate((expiry) => {
+      globalThis.__timeBeforeExpiry = {
+        now: Date.now,
+        checkpoint: localStorage.getItem("hnefatafl-analysis-clock-v1"),
+      };
+      Date.now = () => expiry + 1000;
+    }, grant.expiresAt * 1000);
+    await browser.setOffline(true);
+    try {
+      const result = await runPrepared(page, input);
+      return {
+        ok: !result.ok && ["unauthorized", "offline"].includes(result.category),
+        expiry: grant.expiresAt,
+        result,
+      };
+    } finally {
+      await page.evaluate(() => {
+        Date.now = globalThis.__timeBeforeExpiry.now;
+        const key = "hnefatafl-analysis-clock-v1";
+        const value = globalThis.__timeBeforeExpiry.checkpoint;
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+        delete globalThis.__timeBeforeExpiry;
+      });
+      await browser.setOffline(false);
+    }
+  };
+  const revoke = async (page) => {
+    const before = await inspectAnalysisState(page);
+    const finished = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/auth/logout" &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: /Account menu for/ }).click();
+    await page.getByRole("menuitem", { name: "Log out" }).click();
+    const status = (await finished).status();
+    await page.getByLabel("Username or email").waitFor();
+    const after = await poll(
+      () => inspectAnalysisState(page),
+      (state) =>
+        state.grants.every((row) => row.account !== session.account.id),
+      "actual logout grant invalidation",
+    );
+    return {
+      ok: status === 200 && before.grants.length > 0,
+      status,
+      beforeEpoch: before.epochs,
+      afterEpoch: after.epochs,
+    };
+  };
+  const measureCacheWork = async (page) => {
+    const worker = browser
+      .serviceWorkers()
+      .find(
+        (candidate) => new URL(candidate.url()).pathname === "/analysis-sw.js",
+      );
+    if (worker)
+      await worker.evaluate(installFaultControls).catch(() => undefined);
+    await page.evaluate(installFaultControls);
+  };
+  const measure = async (page) => {
+    const worker = browser
+      .serviceWorkers()
+      .find(
+        (candidate) => new URL(candidate.url()).pathname === "/analysis-sw.js",
+      );
+    const [main, serviceWork] = await Promise.all([
+      page.evaluate(async () => {
+        const estimate = await navigator.storage.estimate();
+        const locks = await navigator.locks.query();
+        return {
+          estimate,
+          locks,
+          activity: (await globalThis.__storageProbeActivity?.()) ?? null,
+          cacheOperations: globalThis.__storageProbe?.cacheOperations ?? null,
+        };
+      }),
+      worker
+        ?.evaluate(() => globalThis.__storageProbe?.cacheOperations ?? null)
+        .catch(() => null),
+    ]);
+    const inflight = [...requests.values()].filter(
+      (item) =>
+        !item.finished &&
+        !item.worker &&
+        item.path.startsWith("/browser-analysis/runtime/"),
+    );
+    const activeOwners = main.locks.held.filter(({ name }) =>
+      name.includes("analysis-active-runtime"),
+    );
+    return {
+      cache_bytes: main.estimate.usage ?? null,
+      cache_storage_bytes: main.estimate.usageDetails?.caches ?? null,
+      indexed_db_bytes: main.estimate.usageDetails?.indexedDB ?? null,
+      outstanding_downloads: main.activity?.transfers ?? null,
+      runtime_network_requests: inflight.length,
+      download_reserved_bytes: main.activity?.reservedBytes ?? null,
+      outstanding_cache_operations: {
+        document: main.cacheOperations,
+        worker: serviceWork ?? null,
+      },
+      runtime_cache_operations: main.activity?.cacheOperations ?? null,
+      runtime_reservations: activeOwners.length,
+      managed_runtime_instances: main.activity?.managedRuntimeInstances ?? null,
+      runtime_admission: main.locks.held.filter(({ name }) =>
+        name.includes("runtime-admission"),
+      ),
+      pending_runtime_admission: main.locks.pending.filter(({ name }) =>
+        name.includes("runtime-admission"),
+      ),
+      sessions: main.activity?.loadedNeuralSessions ?? null,
+    };
+  };
+  await observeServers(evidence, async () => {
+    await sustainedStorageWorkload(evidence, profile, {
+      activateRuntime,
+      cancelAfterWorkerResult,
+      check,
+      context: () => browser,
+      createGame,
+      deploy,
+      dispose,
+      expire,
+      localInput,
+      login,
+      measure,
+      measureCacheWork,
+      offlineGame,
+      openGame,
+      prepareGame,
+      pressureRepair,
+      revoke,
+      runPrepared,
+      runtimeIdentity: () => runtimeId,
+      save,
+      stageRuntime,
+      waitForRetired: (page) =>
+        poll(
+          () => storagePolicy(page),
+          (state) => state?.retired,
+          "genuine server-only storage retirement",
+        ),
+    });
+  });
+  check(
+    profile +
+      " completes continued local and transition work without optional server computation",
+    noOptionalServer(evidence),
+  );
 }
 
 const knownGroups = new Map([
@@ -2066,6 +2431,48 @@ try {
   await launch();
   await login();
   const groups = options.groups?.split(",") ?? [...knownGroups.keys()];
+  knownGroups.set("unregister", [
+    "C5_failed_unregistration",
+    "controlled unregistration failure with a genuine retired-controller restart",
+    (evidence) => partialRetirement(evidence, "unregister"),
+  ]);
+  for (const minutes of [10, 30]) {
+    const profile = "sustained-" + minutes + "m";
+    knownGroups.set("memory-" + minutes + "m", [
+      "D_" + profile,
+      "sustained production lifecycle workload",
+      (evidence) => memoryScenario(evidence, profile),
+    ]);
+  }
+  knownGroups.set("ui", [
+    "D_recovery_ui",
+    "production recovery appearance and accessibility matrix",
+    async (evidence) => {
+      const { inspectProductionRecoveryUI } = await import(
+        "./browser_analysis_storage_ui.mjs"
+      );
+      await inspectProductionRecoveryUI(evidence, {
+        check,
+        context: () => browser,
+        createGame,
+        launch,
+        origin,
+        output: options["ui-output"],
+        prepareGame,
+        readGrants: async (page) => (await inspectAnalysisState(page)).grants,
+      });
+    },
+  ]);
+  if (groups.some((group) => group === "ui" || group.startsWith("memory-"))) {
+    for (const name of [
+      "browser_analysis_storage_memory.mjs",
+      "browser_analysis_storage_ui.mjs",
+    ]) {
+      report.sourceDigests[name] = digest(
+        await readFile(join(root, "scripts", name)),
+      );
+    }
+  }
   for (const group of groups) {
     assert(knownGroups.has(group), "Unknown scenario group " + group);
     await scenario(...knownGroups.get(group));
