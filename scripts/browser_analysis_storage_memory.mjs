@@ -103,7 +103,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   evidence.work = {
     jarl: 0,
     neural: 0,
-    cancelled: 0,
+    controlledCancellations: 0,
     failedRequests: 0,
     completedByMethod: {},
     providers: {},
@@ -164,8 +164,6 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       const provider = result.provider ?? "unavailable";
       evidence.work.providers[provider] =
         (evidence.work.providers[provider] ?? 0) + 1;
-    } else if (result.category === "cancelled") {
-      evidence.work.cancelled++;
     } else {
       evidence.work.failedRequests++;
       if (evidence.work.failures.length < 50)
@@ -198,7 +196,11 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
         outstanding_cache_operations: null,
         runtime_reservations: null,
         completed_requests:
-          evidence.work.jarl + evidence.work.neural + evidence.work.cancelled,
+          evidence.work.jarl +
+          evidence.work.neural +
+          evidence.work.controlledCancellations +
+          evidence.work.failedRequests,
+        successful_searches: evidence.work.jarl + evidence.work.neural,
       };
       try {
         await connect();
@@ -212,6 +214,9 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
         sample.processes = rss.processes;
         sample.js_heap_used_bytes =
           metrics.metrics.find(({ name }) => name === "JSHeapUsedSize")
+            ?.value ?? null;
+        sample.js_heap_total_bytes =
+          metrics.metrics.find(({ name }) => name === "JSHeapTotalSize")
             ?.value ?? null;
         Object.assign(sample, storage);
         sample.workers = api
@@ -241,7 +246,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     evidence.transitions.push(record);
     try {
       record.evidence = await task();
-      record.ok = record.evidence?.ok !== false;
+      record.ok = record.evidence?.ok === true;
     } catch (error) {
       record.ok = false;
       record.error = String(error.stack ?? error);
@@ -249,10 +254,6 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       record.finished_ms = Math.round(performance.now() - started);
       activeOperation = null;
     }
-  }
-  async function replacePage() {
-    await page.close().catch(() => undefined);
-    page = await api.openGame(games.jarl);
   }
   const phases = [
     [
@@ -272,10 +273,15 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       async () => {
         const result = await api.cancelAfterWorkerResult(page, inputs.jarl);
         const before = page.workers().map((worker) => worker.url());
-        await api.dispose(page);
+        const disposed = await api.dispose(page);
+        if (result.category === "cancelled")
+          evidence.work.controlledCancellations++;
         return {
-          ok: result.category === "cancelled",
+          ok:
+            result.category === "cancelled" &&
+            disposed?.managedRuntimeInstances === 0,
           result,
+          disposed,
           workersBeforeDisposal: before,
           workersAfterDisposal: page.workers().map((worker) => worker.url()),
         };
@@ -288,7 +294,12 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
         const recovered = await api.offlineGame(games.neural);
         page = await api.openGame(games.jarl);
         return {
-          ok: recovered.estimate && recovered.state?.localResults > 0,
+          ok:
+            recovered.originUnreachable &&
+            recovered.estimate &&
+            recovered.state?.localResultEvents.some(
+              (event) => event.kind === "complete",
+            ),
           recovered,
         };
       },
@@ -298,30 +309,37 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       async () => {
         try {
           const activated = await api.activateRuntime(alternate);
-          await replacePage();
+          await api.dispose(page);
           const result = await run("jarl");
+          const observed = await api.measure(page);
           return {
-            ok: result.ok && api.runtimeIdentity() === alternate,
+            ok: result.ok && observed.runtime_id === alternate,
             activated,
             result,
+            observed,
           };
         } finally {
           await api.activateRuntime(original);
-          await replacePage();
+          await api.dispose(page);
         }
       },
     ],
     [
       "native quota pressure and exact-grant repair",
       async () => {
-        await page.close();
-        page = await api.prepareGame(games.jarl);
+        const repairGame = await api.createGame();
+        const seed = await api.runLocal(page, repairGame);
+        assert(
+          seed.ok,
+          "Prepare a fresh authorization on the existing workload page",
+        );
         const record = {};
-        await api.pressureRepair(record, page, games.jarl);
+        await api.pressureRepair(record, page, repairGame);
         return {
           ok:
             record.repairedEstimate?.ok &&
-            record.server?.grantRequests.length === 0,
+            record.server?.grantCount === 0 &&
+            JSON.stringify(record.before) === JSON.stringify(record.after),
           ...record,
         };
       },
@@ -329,8 +347,17 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     [
       "signed expiry",
       async () => {
-        assert((await run("jarl")).ok);
-        return api.expire(page, games.jarl, inputs.jarl);
+        const expiringGame = await api.createGame();
+        const seed = await api.runLocal(page, expiringGame);
+        assert(
+          seed.ok,
+          "Prepare a fresh signed authorization in the current runtime",
+        );
+        return api.expire(
+          page,
+          expiringGame,
+          await api.localInput(expiringGame, 0),
+        );
       },
     ],
     [
@@ -338,22 +365,21 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       async () => {
         const record = await api.revoke(page);
         await api.login();
-        await replacePage();
+        await api.loadHost(page);
         for (const [kind, game] of Object.entries(games))
           inputs[kind] = await api.localInput(game, 0);
-        return { ...record, reauthorized: await run("jarl") };
+        const reauthorized = await run("jarl");
+        return { ...record, reauthorized, ok: record.ok && reauthorized.ok };
       },
     ],
     [
       "policy retirement and reactivation",
       async () => {
         await api.deploy("server_only");
-        const retired = await api.openGame(games.jarl);
-        const stored = await api.waitForRetired(retired);
-        await retired.close();
-        await page.close();
+        await api.loadHost(page);
+        const stored = await api.waitForRetired(page);
         await api.deploy();
-        page = await api.prepareGame(games.jarl);
+        await api.loadHost(page);
         const restored = await run("jarl");
         return { ok: stored.retired && restored.ok, retired: stored, restored };
       },
@@ -385,8 +411,32 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   } finally {
     stopped = true;
     await samples;
-    await api.dispose(page).catch(() => undefined);
-    evidence.afterDisposal = await api.measure(page).catch(() => null);
+    const runtime = await api.dispose(page).catch(() => null);
+    const observed = await api.measure(page).catch(() => null);
+    evidence.afterDisposal = {
+      runtime,
+      observed,
+      analysisWorkers: page
+        .workers()
+        .filter((worker) => worker.url().includes("/browser-analysis/runtime/"))
+        .length,
+    };
+    if (pageCdp) {
+      evidence.idleHeapAfterDisposal = await pageCdp
+        .send("Runtime.getHeapUsage")
+        .catch(() => null);
+      // Run a distinct diagnostic after the measured window.
+      if (
+        await pageCdp.send("HeapProfiler.collectGarbage").then(
+          () => true,
+          () => false,
+        )
+      ) {
+        evidence.idleHeapAfterDiagnosticGC = await pageCdp
+          .send("Runtime.getHeapUsage")
+          .catch(() => null);
+      }
+    }
     await page.close().catch(() => undefined);
     await pageCdp?.detach().catch(() => undefined);
     await browserCdp?.detach().catch(() => undefined);
@@ -397,17 +447,18 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   const activeSamples = measured.filter(
     (sample, index) =>
       index > 0 &&
-      sample.completed_requests > measured[index - 1].completed_requests,
+      sample.successful_searches > measured[index - 1].successful_searches,
   ).length;
   const midpoint = measured[Math.floor(measured.length / 2)];
   evidence.progress = {
     activeSamples,
     requiredActiveSamples: Math.max(2, Math.ceil((measured.length - 1) * 0.25)),
     firstHalf:
-      midpoint && midpoint.completed_requests > measured[0].completed_requests,
+      midpoint &&
+      midpoint.successful_searches > measured[0].successful_searches,
     secondHalf:
       midpoint &&
-      measured.at(-1).completed_requests > midpoint.completed_requests,
+      measured.at(-1).successful_searches > midpoint.successful_searches,
     observedWindowMs: measured.length
       ? measured.at(-1).timestamp_ms - measured[0].timestamp_ms
       : 0,
@@ -446,28 +497,41 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       evidence.progress.secondHalf &&
       evidence.progress.observedWindowMs >= duration - 1_000,
   );
-  // A diagnostic run can complete even when the unchanged stability gate fails.
-  const metricAccepted = ({
-    available,
-    coverage,
-    longestUsableGapMs,
-    budgetPass,
-    growthPass,
-  }) =>
-    available >= 5 &&
-    coverage >= 0.8 &&
-    longestUsableGapMs <= duration / 10 &&
-    budgetPass &&
-    growthPass;
-  evidence.acceptance = {
-    rss: metricAccepted(evidence.stability.process_rss_bytes),
-    heap: metricAccepted(evidence.stability.js_heap_used_bytes),
-    cache:
-      evidence.stability.cache_peak >= 0 &&
-      evidence.stability.cache_peak <= budgets.max_cache_bytes,
-    workers:
-      evidence.stability.worker_peak >= 0 &&
-      evidence.stability.worker_peak <= budgets.max_workers,
-    wasm: false,
-  };
+  api.check(
+    profile + " completes ongoing work with no unexpected workload failures",
+    evidence.work.failedRequests === 0 &&
+      Object.keys(games).every(
+        (kind) => evidence.work.completedByMethod[kind] > 0,
+      ),
+    evidence.work,
+  );
+  const { runtime, observed, analysisWorkers } = evidence.afterDisposal;
+  api.check(
+    profile +
+      " settles workers, downloads, reservations and cache operations after disposal",
+    analysisWorkers === 0 &&
+      runtime?.managedRuntimeInstances === 0 &&
+      runtime.loadedNeuralSessions === 0 &&
+      runtime.transfers === 0 &&
+      runtime.reservedBytes === 0 &&
+      runtime.cacheOperations === 0 &&
+      observed?.runtime_reservations === 0 &&
+      observed.runtime_network_requests === 0 &&
+      observed.runtime_admission.length === 0 &&
+      observed.pending_runtime_admission.length === 0,
+    evidence.afterDisposal,
+  );
+  evidence.acceptance = api.validate({
+    profile,
+    warmup_ms: warmup,
+    duration_ms: evidence.duration_ms,
+    budgets,
+    samples: evidence.samples,
+    unavailable_metrics: evidence.unavailableMetrics,
+  });
+  api.check(
+    profile + " meets the established measurable sustained-memory gates",
+    evidence.acceptance.structural_ok,
+    evidence.acceptance,
+  );
 }

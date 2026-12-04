@@ -1,6 +1,6 @@
 /** Storage faults against a fingerprinted production build at a disposable loopback origin. */
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
@@ -111,6 +111,7 @@ const report = {
   scenarios: {},
   checks: [],
   requests: [],
+  requestLedger: { limit: 8192, observed: 0, dropped: 0 },
 };
 const save = () =>
   writeFile(
@@ -129,6 +130,8 @@ let control;
 let runtimeId;
 let model;
 let requests = new Map();
+const requestScopes = new Set();
+let blocked = false;
 let processNumber = 0;
 
 async function poll(observe, ready, description, milliseconds = 25_000) {
@@ -295,7 +298,21 @@ async function launch(offline = false) {
       finished: false,
     };
     requests.set(request, event);
-    report.requests.push(event);
+    report.requestLedger.observed++;
+    if (report.requests.length < report.requestLedger.limit)
+      report.requests.push(event);
+    else report.requestLedger.dropped++;
+    for (const scope of requestScopes) {
+      if (analysisRequest.test(event.path)) {
+        scope.analysisCount++;
+        if (scope.analysisRequests.length < 64)
+          scope.analysisRequests.push(event);
+      }
+      if (event.path === "/api/browser-analysis/offline-grant") {
+        scope.grantCount++;
+        if (scope.grantRequests.length < 64) scope.grantRequests.push(event);
+      }
+    }
   });
   browser.on("response", (response) => {
     const event = requests.get(response.request());
@@ -914,29 +931,30 @@ const metrics = () => direct("/api/analysis/metrics");
 
 async function observeServers(evidence, observe) {
   const before = await metrics();
-  const offset = report.requests.length;
+  const scope = {
+    analysisCount: 0,
+    grantCount: 0,
+    analysisRequests: [],
+    grantRequests: [],
+  };
+  requestScopes.add(scope);
   try {
     await observe();
   } finally {
+    requestScopes.delete(scope);
     const after = await metrics();
-    const events = report.requests.slice(offset);
     evidence.server = {
       before: before.counters,
       after: after.counters,
-      analysisRequests: events.filter((item) =>
-        analysisRequest.test(item.path),
-      ),
-      grantRequests: events.filter(
-        (item) => item.path === "/api/browser-analysis/offline-grant",
-      ),
+      ...scope,
     };
   }
 }
 
 function noOptionalServer(evidence) {
-  const { before, after, analysisRequests } = evidence.server;
+  const { before, after, analysisCount } = evidence.server;
   return (
-    analysisRequests.length === 0 &&
+    analysisCount === 0 &&
     (before.admitted ?? null) === (after.admitted ?? null) &&
     (before.fallback_request ?? null) === (after.fallback_request ?? null)
   );
@@ -2242,7 +2260,7 @@ async function memoryScenario(evidence, profile) {
   };
   const dispose = (page) =>
     page.evaluate(async (path) => {
-      await (await import(path)).disposeLocalAnalysis();
+      return (await import(path)).__testing.disposeWithStorageActivity();
     }, integrationPath);
   const cancelAfterWorkerResult = async (page, input) => {
     await page.evaluate(() => {
@@ -2272,7 +2290,15 @@ async function memoryScenario(evidence, profile) {
   };
   const expire = async (page, id, input) => {
     const state = await inspectAnalysisState(page);
-    const grant = state.grants.find((row) => row.grant.payload.game_id === id);
+    const generation = (await storagePolicy(page))?.generation ?? 0;
+    const grant = state.grants.find(
+      (row) =>
+        row.grant.payload.game_id === id &&
+        row.grant.payload.runtime_id === runtimeId &&
+        row.grant.payload.game_version === input.game.version &&
+        row.grant.payload.advisor_revision === input.settings.revision &&
+        row.storageGeneration === generation,
+    );
     assert(grant, "Use a signed authorization from genuine online preparation");
     await page.evaluate((expiry) => {
       globalThis.__timeBeforeExpiry = {
@@ -2287,6 +2313,7 @@ async function memoryScenario(evidence, profile) {
       return {
         ok: !result.ok && ["unauthorized", "offline"].includes(result.category),
         expiry: grant.expiresAt,
+        key: grant.key,
         result,
       };
     } finally {
@@ -2386,6 +2413,7 @@ async function memoryScenario(evidence, profile) {
         name.includes("runtime-admission"),
       ),
       sessions: main.activity?.loadedNeuralSessions ?? null,
+      runtime_id: main.activity?.runtimeId ?? null,
     };
   };
   await observeServers(evidence, async () => {
@@ -2400,13 +2428,19 @@ async function memoryScenario(evidence, profile) {
       expire,
       localInput,
       login,
+      loadHost: async (page) => {
+        await page.goto(origin + "/dashboard");
+        await page.waitForFunction(() =>
+          Boolean(document.documentElement.dataset.workspace),
+        );
+      },
       measure,
       measureCacheWork,
       offlineGame: (id) => offlineGame(id, true, true),
       openGame: () => openGame(null),
-      prepareGame,
       pressureRepair,
       revoke,
+      runLocal,
       runPrepared,
       runtimeIdentity: () => runtimeId,
       save,
@@ -2417,6 +2451,26 @@ async function memoryScenario(evidence, profile) {
           (state) => state?.retired,
           "genuine server-only storage retirement",
         ),
+      validate: (sample) => {
+        const path = join(root, "spikes/browser_offline/memory_validation.py");
+        const { status, stdout, stderr, error } = spawnSync(
+          python,
+          [path, "-", "--phase6"],
+          {
+            encoding: "utf8",
+            input: JSON.stringify(sample),
+            maxBuffer: 1024 * 1024,
+          },
+        );
+        if (error || ![0, 1, 2].includes(status) || !stdout) {
+          throw new Error(
+            "Sustained-memory validation failed to run: " + (error ?? stderr),
+          );
+        }
+        const decision = JSON.parse(stdout);
+        if (status === 2) blocked = true;
+        return { ...decision, exitStatus: status };
+      },
     });
   });
   check(
@@ -2588,3 +2642,4 @@ try {
   }
 }
 if (report.checks.some((result) => !result.passed)) process.exitCode = 1;
+else if (blocked && !process.exitCode) process.exitCode = 2;

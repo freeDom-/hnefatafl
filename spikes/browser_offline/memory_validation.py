@@ -218,6 +218,133 @@ def _coverage(
     return info
 
 
+def _validate_peak_and_growth(metric, values, budget, fail):
+    if not values:
+        return
+    if not _number(budget, allow_none=False) or budget <= 0:
+        fail(f"positive {dict(BUDGET_METRICS).get(metric)} budget is required")
+        return
+    if max(values) > budget:
+        fail(f"{metric} exceeded declared budget")
+    if metric != "cache_bytes" and max(values) - values[0] > max(1024 * 1024, values[0] * 0.25):
+        fail(f"{metric} grew by more than the sustained-memory growth threshold")
+
+
+def _validate_sustained_progress(progress, fail):
+    if any(type(value) is not int or value < 0 for value in progress):
+        fail("every post-warmup sample must report completed_requests")
+        return
+    if any(left > right for left, right in zip(progress, progress[1:])):
+        fail("completed-request counters are non-monotonic")
+        return
+    active = sum(left < right for left, right in zip(progress, progress[1:]))
+    if active < max(2, math.ceil((len(progress) - 1) * MIN_ACTIVE_FRACTION)):
+        fail("sustained profile shows only brief workload activity")
+    if progress:
+        half = len(progress) // 2
+        if not (progress[-1] > progress[half] > progress[0]):
+            fail("sustained workload progress is not distributed across the window")
+
+
+def validate_phase6_sustained(report: dict) -> dict:
+    """Apply the established measurement gates to the production lifecycle sampler."""
+    failures: list[str] = []
+    blocked: list[str] = []
+    fail = failures.append
+    duration = MIN_DURATION.get(report.get("profile"), 0) * 1000
+    warmup = report.get("warmup_ms")
+    actual = report.get("duration_ms")
+    if not duration or not _number(actual, False) or actual < duration:
+        fail("measured profile duration does not cover the requested acceptance window")
+    if not _number(warmup, False) or warmup < 60_000:
+        fail("the sustained profile needs its full 60-second warmup")
+        warmup = 60_000
+    samples = report.get("samples", [])
+    usable = [s for s in samples if isinstance(s, dict) and _number(s.get("timestamp_ms"), False)]
+    if len(usable) != len(samples):
+        fail("samples require numeric monotonic timestamps")
+    if not any(s["timestamp_ms"] < warmup for s in usable):
+        fail("at least one warmup sample is required")
+    measured = [s for s in usable if s["timestamp_ms"] >= warmup]
+    if len(measured) < MIN_SAMPLES:
+        fail("insufficient post-warmup measurements")
+    max_gap = max(1000, duration / 10)
+    if measured:
+        timestamps = [s["timestamp_ms"] for s in measured]
+        if timestamps[-1] - timestamps[0] < duration - WINDOW_TOLERANCE_MS:
+            fail("sample timestamps do not cover the requested sustained window")
+        if any(not 0 < b - a <= max_gap for a, b in zip(timestamps, timestamps[1:])):
+            fail("sampling timestamps or gaps are invalid for the acceptance window")
+    _validate_sustained_progress([s.get("successful_searches") for s in measured], fail)
+
+    budgets = report.get("budgets", {})
+    reasons = _reason_map(report.get("unavailable_metrics"), failures)
+    coverage = {}
+    for metric, minimum, fraction in (
+        ("process_rss_bytes", MIN_USABLE_RSS, MIN_RSS_COVERAGE),
+        ("js_heap_used_bytes", MIN_USABLE_METRIC, MIN_METRIC_COVERAGE),
+        ("cache_bytes", MIN_USABLE_METRIC, MIN_METRIC_COVERAGE),
+        ("workers", MIN_USABLE_METRIC, MIN_METRIC_COVERAGE),
+    ):
+        coverage[metric] = _coverage(
+            metric,
+            measured,
+            min_usable=minimum,
+            min_coverage=fraction,
+            max_gap_ms=max_gap,
+            reason=None,
+            failures=failures,
+            partial=blocked,
+            window_start_ms=warmup,
+            window_end_ms=warmup + duration,
+        )
+        values = [s[metric] for s in measured if _number(s.get(metric), False)]
+        if any(value < 0 for value in values):
+            fail(f"{metric} cannot contain a negative observation")
+        if metric == "workers":
+            maximum = budgets.get("max_workers")
+            if not _positive_int(maximum) or any(value > maximum for value in values):
+                fail("workers exceeded the declared budget or the budget was invalid")
+        else:
+            _validate_peak_and_growth(
+                metric, values, budgets.get(dict(BUDGET_METRICS)[metric]), fail
+            )
+    wasm = [
+        s["wasm_heap_capacity_bytes"]
+        for s in measured
+        if _number(s.get("wasm_heap_capacity_bytes"), False)
+    ]
+    if not wasm:
+        if reasons.get("wasm_heap_capacity_bytes"):
+            blocked.append(reasons["wasm_heap_capacity_bytes"])
+        else:
+            fail("unavailable WASM heap capacity needs an explanatory reason")
+    else:
+        coverage["wasm_heap_capacity_bytes"] = _coverage(
+            "wasm_heap_capacity_bytes",
+            measured,
+            min_usable=MIN_USABLE_METRIC,
+            min_coverage=MIN_METRIC_COVERAGE,
+            max_gap_ms=max_gap,
+            reason=None,
+            failures=failures,
+            partial=blocked,
+            window_start_ms=warmup,
+            window_end_ms=warmup + duration,
+        )
+        maximum = budgets.get("max_wasm_heap_capacity_bytes")
+        if not _number(maximum, False) or maximum <= 0 or max(wasm) > maximum or min(wasm) < 0:
+            fail("WASM heap capacity exceeded the declared budget or the budget was invalid")
+    return {
+        "status": "invalid" if failures else "partial" if blocked else "accepted",
+        "structural_ok": not failures,
+        "acceptance_ok": not failures and not blocked,
+        "failures": failures,
+        "blocked_reasons": blocked,
+        "coverage": coverage,
+    }
+
+
 def validate_report(report: dict) -> dict:
     failures: list[str] = []
 
@@ -433,17 +560,7 @@ def validate_report(report: dict) -> dict:
             fail("completed-request counters are non-monotonic")
             progress = []
         elif profile in SUSTAINED_PROFILES:
-            active = sum(
-                1 for index in range(1, len(progress)) if progress[index] > progress[index - 1]
-            )
-            minimum_active = max(2, math.ceil((len(progress) - 1) * MIN_ACTIVE_FRACTION))
-            if active < minimum_active:
-                fail("sustained profile shows only brief workload activity")
-            half = len(progress) // 2
-            first_half = progress[half] > progress[0]
-            second_half = progress[-1] > progress[half]
-            if not (first_half and second_half):
-                fail("sustained workload progress is not distributed across the window")
+            _validate_sustained_progress(progress, fail)
     else:
         max_gap = 60_000.0
     events = report.get("events")
@@ -1191,22 +1308,7 @@ def validate_report(report: dict) -> dict:
             for sample in measured
             if _number(sample.get(metric), allow_none=False)
         ]
-        if not values:
-            continue
-        if not _number(budget, allow_none=False) or budget <= 0:
-            fail(f"positive {dict(BUDGET_METRICS).get(metric)} budget is required")
-            continue
-        if max(values) > budget:
-            fail(f"{metric} exceeded declared budget")
-        if metric == "cache_bytes":
-            # Cache bytes may legitimately fill the bounded cache during a
-            # sustained profile; the declared maximum cache budget is the limit.
-            continue
-        baseline = values[0]
-        growth = max(values) - baseline
-        threshold = max(1024 * 1024, baseline * 0.25)
-        if growth > threshold:
-            fail(f"{metric} grew by more than the sustained-memory growth threshold")
+        _validate_peak_and_growth(metric, values, budget, fail)
     if samples and duration_ms:
         last = samples[-1].get("timestamp_ms") if isinstance(samples[-1], dict) else None
         if (
@@ -1268,9 +1370,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--phase6", action="store_true", help="Validate a production lifecycle sample"
+    )
     args = parser.parse_args()
     try:
-        report = _read_json(args.report)
+        report = json.load(sys.stdin) if args.report == Path("-") else _read_json(args.report)
+        if not isinstance(report, dict):
+            raise ValueError("the report must be an object")
     except ValueError as error:
         result = {
             "ok": False,
@@ -1284,7 +1391,7 @@ def main() -> int:
             args.output.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result, indent=2))
         return 1
-    result = validate_report(report)
+    result = validate_phase6_sustained(report) if args.phase6 else validate_report(report)
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
