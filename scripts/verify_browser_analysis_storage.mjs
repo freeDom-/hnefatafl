@@ -1320,7 +1320,12 @@ async function controlledWrites(evidence) {
   }
 }
 
-async function offlineGame(id, analyze = true, cutOrigin = false) {
+async function offlineGame(
+  id,
+  analyze = true,
+  cutOrigin = false,
+  reuseAfterRecovery,
+) {
   if (cutOrigin) await stop();
   await launch(true);
   const page = await browser.newPage();
@@ -1373,9 +1378,10 @@ async function offlineGame(id, analyze = true, cutOrigin = false) {
   } catch (error) {
     attempt.error = String(error).split("\n")[0];
   } finally {
-    await page.close();
+    if (!reuseAfterRecovery) await page.close();
     await browser.setOffline(false);
     if (cutOrigin) await deploy();
+    if (reuseAfterRecovery) await reuseAfterRecovery(page);
   }
   return attempt;
 }
@@ -2283,6 +2289,12 @@ async function memoryScenario(evidence, profile) {
   const { sustainedStorageWorkload } = await import(
     "./browser_analysis_storage_memory.mjs"
   );
+  const loadHost = async (page) => {
+    await page.goto(origin + "/dashboard");
+    await page.waitForFunction(() =>
+      Boolean(document.documentElement.dataset.workspace),
+    );
+  };
   const assetCache = options["asset-cache"];
   assert(assetCache, "Supply the pinned runtime source with --asset-cache");
   const runtimeCli = (args) =>
@@ -2504,16 +2516,15 @@ async function memoryScenario(evidence, profile) {
       expire,
       localInput,
       login,
-      loadHost: async (page) => {
-        await page.goto(origin + "/dashboard");
-        await page.waitForFunction(() =>
-          Boolean(document.documentElement.dataset.workspace),
-        );
-      },
+      loadHost,
       loadReactivatedController,
       measure,
       measureCacheWork,
-      offlineGame: (id) => offlineGame(id, true, true),
+      offlineGame: (id, usePage) =>
+        offlineGame(id, true, true, async (page) => {
+          usePage(page);
+          await loadHost(page);
+        }),
       openGame: () => openGame(null),
       pressureRepair,
       revoke,

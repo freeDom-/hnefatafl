@@ -157,11 +157,11 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       inputs[kind] = await api.localInput(games[kind], 0);
       result = await api.runPrepared(page, inputs[kind]);
     }
-    if (result.ok) {
+    if (result.ok && result.report?.status === "complete" && result.provider) {
       evidence.work[kind === "neural" ? "neural" : "jarl"]++;
       evidence.work.completedByMethod[kind] =
         (evidence.work.completedByMethod[kind] ?? 0) + 1;
-      const provider = result.provider ?? "unavailable";
+      const provider = result.provider;
       evidence.work.providers[provider] =
         (evidence.work.providers[provider] ?? 0) + 1;
     } else {
@@ -171,7 +171,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
           phase: activeOperation,
           kind,
           category: result.category ?? null,
-          detail: result.error ?? null,
+          detail: result.error ?? result.report?.status ?? null,
         });
     }
     return result;
@@ -291,8 +291,12 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       "cold neural model restoration",
       async () => {
         assert((await run("neural")).ok);
-        const recovered = await api.offlineGame(games.neural);
-        page = await api.openGame(games.jarl);
+        const recovered = await api.offlineGame(
+          games.neural,
+          (restoredPage) => {
+            page = restoredPage;
+          },
+        );
         return {
           ok:
             recovered.originUnreachable &&
