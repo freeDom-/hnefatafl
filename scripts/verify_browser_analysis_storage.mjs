@@ -361,8 +361,11 @@ async function createGame(neural = false, ruleset = "brandubh") {
   const game = await direct("/api/games", "POST", {
     ruleset,
     mode: "human-ai",
-    human_side: "attackers",
-    players: { defenders: { profile_id: "baseline" } },
+    human_side: ruleset === "tablut" ? "defenders" : "attackers",
+    players:
+      ruleset === "tablut"
+        ? { attackers: { profile_id: "baseline" } }
+        : { defenders: { profile_id: "baseline" } },
   });
   await direct("/api/games/" + game.id + "/moves", "POST", {
     ...game.legal_moves[0],
