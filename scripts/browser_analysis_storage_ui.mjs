@@ -17,7 +17,6 @@ const copy = {
   en: {
     title: "Offline analysis recovery",
     analyze: "Analyze this position",
-    datePrefix: "Offline analysis authorization expires at ",
     reconnect: /A network connection is available again/,
     next: "Next position",
     previous: "Previous position",
@@ -47,6 +46,7 @@ export async function inspectProductionRecoveryUI(evidence, api) {
   );
   const expiry = grant.expiresAt;
   await prepared.close();
+  await api.stop();
   await api.launch(true);
   evidence.variants = [];
   evidence.screenshots = [];
@@ -174,6 +174,7 @@ export async function inspectProductionRecoveryUI(evidence, api) {
                 .update(await readFile(path))
                 .digest("hex"),
             });
+            await api.deploy();
             await api.context().setOffline(false);
             const announce = main
               .getByRole("alert")
@@ -209,6 +210,7 @@ export async function inspectProductionRecoveryUI(evidence, api) {
         } finally {
           await page.close();
           await api.context().setOffline(true);
+          await api.stop();
         }
       }
     }
@@ -220,4 +222,5 @@ export async function inspectProductionRecoveryUI(evidence, api) {
         Object.keys(files).length,
   );
   await api.context().setOffline(false);
+  await api.deploy();
 }

@@ -2512,11 +2512,13 @@ try {
         check,
         context: () => browser,
         createGame,
+        deploy,
         launch,
         origin,
         output: options["ui-output"],
         prepareGame,
         readGrants: async (page) => (await inspectAnalysisState(page)).grants,
+        stop,
       });
     },
   ]);
