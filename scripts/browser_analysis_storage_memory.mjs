@@ -534,6 +534,8 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       runtime.cacheOperations === 0 &&
       observed?.runtime_reservations === 0 &&
       observed.runtime_network_requests === 0 &&
+      observed.outstanding_cache_operations.document === 0 &&
+      observed.outstanding_cache_operations.worker === 0 &&
       observed.runtime_admission.length === 0 &&
       observed.pending_runtime_admission.length === 0,
     evidence.afterDisposal,

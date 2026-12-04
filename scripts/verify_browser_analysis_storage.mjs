@@ -1356,6 +1356,7 @@ async function offlineGame(id, analyze = true, cutOrigin = false) {
       .waitFor({ timeout: 10_000 })
       .catch(() => undefined);
     attempt.recoveredBoard = await board.isVisible();
+    attempt.loginVisible = await login.isVisible();
     if (analyze && attempt.recoveredBoard) {
       await page.getByRole("button", { name: "Analyze this position" }).click();
       const result = page.locator(".agent-estimate").first();
@@ -1379,9 +1380,8 @@ async function offlineGame(id, analyze = true, cutOrigin = false) {
   return attempt;
 }
 
-async function missingResources(evidence) {
+async function missingResources(evidence, selectedCase) {
   const jarl = await createGame();
-  const neural = await createGame(true);
   const cases = [
     {
       name: "mandatory-shell-chunk",
@@ -1406,8 +1406,14 @@ async function missingResources(evidence) {
     { name: "missing-canonical-context", context: true },
     { name: "missing-applicable-grant", grant: true },
   ];
+  const activeCases = selectedCase
+    ? cases.filter(({ name }) => name === selectedCase)
+    : cases;
+  const neural = activeCases.some(({ neural }) => neural)
+    ? await createGame(true)
+    : null;
   evidence.cases = {};
-  for (const spec of cases) {
+  for (const spec of activeCases) {
     log("C3 " + spec.name);
     const row = {};
     evidence.cases[spec.name] = row;
@@ -1494,6 +1500,21 @@ async function missingResources(evidence) {
           JSON.stringify(row.identity) === JSON.stringify(row.repairedGrant),
         );
       }
+      if (selectedCase === "mandatory-shell-chunk") {
+        check(
+          "Missing a mandatory shell resource presents sign-in without the protected replay",
+          row.interrupted.loginVisible && !row.interrupted.recoveredBoard,
+        );
+        await page.close();
+        page = null;
+        row.offlineAfterRepair = await offlineGame(id, true, true);
+        check(
+          "Repair restores the read-only replay and a real offline estimate with the origin stopped",
+          row.offlineAfterRepair.originUnreachable &&
+            row.offlineAfterRepair.recoveredBoard &&
+            row.offlineAfterRepair.estimate,
+        );
+      }
     } catch (error) {
       row.error = String(error.stack ?? error);
       check(spec.name + " completed", false);
@@ -1531,7 +1552,7 @@ async function pendingFault(
   );
 }
 
-async function interruptedPreparation(evidence) {
+async function interruptedPreparation(evidence, selectedCase) {
   const seedId = await createGame();
   const seed = await prepareGame(seedId);
   evidence.pristine = await snapshot(seed);
@@ -1600,7 +1621,9 @@ async function interruptedPreparation(evidence) {
     },
   ];
   evidence.cases = {};
-  for (const spec of cases) {
+  for (const spec of selectedCase
+    ? cases.filter(({ name }) => name === selectedCase)
+    : cases) {
     log("C4 " + spec.name);
     const row = {
       operation: spec.operation,
@@ -1656,6 +1679,14 @@ async function interruptedPreparation(evidence) {
           (Boolean(row.interrupted.error) ||
             row.interrupted.state?.localResults === 0),
       );
+      if (selectedCase === "offline-grant") {
+        check(
+          "Interrupted preparation returns to ordinary sign-in without recovery controls",
+          row.interrupted.loginVisible &&
+            !row.interrupted.recoveredBoard &&
+            !row.interrupted.estimate,
+        );
+      }
       page = await openGame(id);
       row.durableAfterRestart = await snapshot(page);
       check(
@@ -2390,19 +2421,12 @@ async function memoryScenario(evidence, profile) {
     };
   };
   const measureCacheWork = async (page) => {
-    const worker = browser
-      .serviceWorkers()
-      .find(
-        (candidate) => new URL(candidate.url()).pathname === "/analysis-sw.js",
-      );
-    if (worker)
-      await worker.evaluate(installFaultControls).catch(() => undefined);
     await page.evaluate(installFaultControls);
   };
   const measure = async (page) => {
-    const worker = browser
+    const workers = browser
       .serviceWorkers()
-      .find(
+      .filter(
         (candidate) => new URL(candidate.url()).pathname === "/analysis-sw.js",
       );
     const [main, serviceWork] = await Promise.all([
@@ -2416,9 +2440,18 @@ async function memoryScenario(evidence, profile) {
           cacheOperations: globalThis.__storageProbe?.cacheOperations ?? null,
         };
       }),
-      worker
-        ?.evaluate(() => globalThis.__storageProbe?.cacheOperations ?? null)
-        .catch(() => null),
+      Promise.all(
+        workers.map(async (worker) => {
+          try {
+            await worker.evaluate(installFaultControls);
+            return await worker.evaluate(
+              () => globalThis.__storageProbe.cacheOperations,
+            );
+          } catch {
+            return null;
+          }
+        }),
+      ),
     ]);
     const inflight = [...requests.values()].filter(
       (item) =>
@@ -2438,7 +2471,9 @@ async function memoryScenario(evidence, profile) {
       download_reserved_bytes: main.activity?.reservedBytes ?? null,
       outstanding_cache_operations: {
         document: main.cacheOperations,
-        worker: serviceWork ?? null,
+        worker: serviceWork.includes(null)
+          ? null
+          : serviceWork.reduce((sum, count) => sum + count, 0),
       },
       runtime_cache_operations: main.activity?.cacheOperations ?? null,
       runtime_reservations: activeOwners.length,
@@ -2642,24 +2677,48 @@ try {
         context: () => browser,
         createGame,
         deploy,
+        ensureController,
+        estimate,
         launch,
+        login,
+        noOptionalServer,
+        observeServers,
+        offlineGame: (id) => offlineGame(id, true, true),
+        openGame,
         origin,
         output: options["ui-output"],
         prepareGame,
         readGrants: async (page) => (await inspectAnalysisState(page)).grants,
+        selectAnalytics,
         stop,
       });
+      await missingResources(
+        (evidence.missingAndRepaired = {}),
+        "mandatory-shell-chunk",
+      );
+      await interruptedPreparation(
+        (evidence.interrupted = {}),
+        "offline-grant",
+      );
     },
   ]);
-  if (groups.some((group) => group === "ui" || group.startsWith("memory-"))) {
-    for (const name of [
-      "browser_analysis_storage_memory.mjs",
-      "browser_analysis_storage_ui.mjs",
+  if (groups.some((group) => group.startsWith("memory-"))) {
+    for (const path of [
+      "scripts/browser_analysis_storage_memory.mjs",
+      "spikes/browser_offline/memory_validation.py",
     ]) {
-      report.sourceDigests[name] = digest(
-        await readFile(join(root, "scripts", name)),
-      );
+      report.sourceDigests[path] = digest(await readFile(join(root, path)));
     }
+  }
+  if (groups.includes("ui")) {
+    for (const relativePath of [
+      "frontend/tests/documentation-screenshot.mjs",
+      "scripts/browser_analysis_policy_resilience.mjs",
+      "scripts/browser_analysis_storage_ui.mjs",
+    ])
+      report.sourceDigests[relativePath] = digest(
+        await readFile(join(root, relativePath)),
+      );
   }
   for (const group of groups) {
     assert(knownGroups.has(group), "Unknown scenario group " + group);
