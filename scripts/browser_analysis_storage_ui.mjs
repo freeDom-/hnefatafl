@@ -267,32 +267,59 @@ async function verifyArenaHeader(evidence, api) {
     const page = await api.context().newPage();
     const row = { viewport: spec.id };
     evidence.push(row);
+    let cdp;
+    let releaseChunk;
     try {
       await configureView(page, "saga-hall", "en", spec);
-      await page.goto(api.origin + "/dashboard");
       const desktop = spec.width >= 1024;
       const header = desktop ? ".arena-topbar" : ".site-header";
-      await page.locator(header + " .account-trigger").waitFor();
-      row.geometry = await page.evaluate((header) => {
-        const rect = (selector) =>
-          document.querySelector(selector)?.getBoundingClientRect().toJSON();
-        return {
-          width: innerWidth,
-          scrollWidth: document.documentElement.scrollWidth,
-          header: rect(header),
-          main: rect("main"),
-          rail: rect(".arena-sidebar"),
-          controls: rect(".arena-topbar-controls"),
-          brand: rect(".arena-topbar-brand"),
-          oppositeHeader: Boolean(
-            document.querySelector(
-              header === ".arena-topbar" ? ".site-header" : ".arena-topbar",
+      const measure = () =>
+        page.evaluate((header) => {
+          const rect = (selector) =>
+            document.querySelector(selector)?.getBoundingClientRect().toJSON();
+          return {
+            width: innerWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+            header: rect(header),
+            main: rect("main"),
+            rail: rect(".arena-sidebar"),
+            controls: rect(".arena-topbar-controls"),
+            brand: rect(".arena-topbar-brand"),
+            oppositeHeader: Boolean(
+              document.querySelector(
+                header === ".arena-topbar" ? ".site-header" : ".arena-topbar",
+              ),
             ),
-          ),
-        };
-      }, header);
+          };
+        }, header);
+      if (spec.id === "desktop") {
+        cdp = await api.context().newCDPSession(page);
+        await cdp.send("Network.setBypassServiceWorker", { bypass: true });
+        await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+        const held = new Promise((release) => {
+          releaseChunk = release;
+        });
+        await page.route("**/assets/ArenaTopBar-*.js", async (route) => {
+          row.heldChunk = new URL(route.request().url()).pathname;
+          await held;
+          await route.continue().catch(() => undefined);
+        });
+      }
+      await page.goto(api.origin + "/dashboard", {
+        waitUntil: "domcontentloaded",
+      });
+      if (releaseChunk) {
+        await page
+          .locator(header + '[aria-hidden="true"]')
+          .waitFor({ timeout: 12_000 });
+        row.placeholderGeometry = await measure();
+        releaseChunk();
+      }
+      await page.locator(header + " .account-trigger").waitFor();
+      row.geometry = await measure();
       const geometry = row.geometry;
       const box = geometry.header;
+      const placeholder = row.placeholderGeometry?.header;
       api.check(
         spec.id +
           " keeps the loaded Arena controls within the responsive header",
@@ -302,6 +329,12 @@ async function verifyArenaHeader(evidence, api) {
           box.right <= geometry.width + 1 &&
           box.height >= 36 &&
           geometry.main.top >= box.bottom - 1 &&
+          (!releaseChunk ||
+            (row.heldChunk &&
+              placeholder &&
+              Math.abs(placeholder.height - box.height) <= 1 &&
+              Math.abs(placeholder.left - box.left) <= 1 &&
+              Math.abs(placeholder.bottom - box.bottom) <= 1)) &&
           (!desktop ||
             (box.left >= geometry.rail.right - 1 &&
               geometry.main.left >= geometry.rail.right - 1 &&
@@ -312,6 +345,8 @@ async function verifyArenaHeader(evidence, api) {
       row.error = String(error.stack ?? error);
       api.check(spec.id + " loads the responsive Arena header", false);
     } finally {
+      releaseChunk?.();
+      await cdp?.detach().catch(() => undefined);
       await page.close();
     }
   }
