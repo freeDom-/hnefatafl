@@ -943,8 +943,11 @@ try {
     const addUnrelated = await gamePage(recordB.id);
     const unrelated = await unrelatedResource(addUnrelated);
     evidence.phase6BeforeRollback = await snapshot(addUnrelated);
-    await deploy(phase5, "browser_preferred", rollbackData);
+    // Close Phase 6 documents before replacing the listener. A late auth
+    // request against the independent fixture can otherwise revoke the old
+    // account and obscure this worker-only rollback check.
     await closePages();
+    await deploy(phase5, "browser_preferred", rollbackData);
     const loginPage = await login();
     await verifyLive(phase5);
     evidence.beforeAnalysis = await snapshot(loginPage);
