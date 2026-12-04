@@ -2451,6 +2451,23 @@ async function memoryScenario(evidence, profile) {
           (state) => state?.retired,
           "genuine server-only storage retirement",
         ),
+      waitForReactivation: async (page, retiredGeneration) => {
+        const active = await poll(
+          () => storagePolicy(page),
+          (state) =>
+            state && !state.retired && state.generation > retiredGeneration,
+          "genuine browser-analysis storage reactivation",
+        );
+        await page.waitForFunction((generation) => {
+          const worker = navigator.serviceWorker.controller;
+          return (
+            worker &&
+            new URL(worker.scriptURL).searchParams.get("generation") ===
+              String(generation)
+          );
+        }, active.generation);
+        return active;
+      },
       validate: (sample) => {
         const path = join(root, "spikes/browser_offline/memory_validation.py");
         const { status, stdout, stderr, error } = spawnSync(
