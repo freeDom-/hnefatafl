@@ -72,13 +72,14 @@ async function run(evidence, api, page, id, key) {
   return outcome;
 }
 
-const prepared = (state, build, runtimeId, groups) =>
+const prepared = (state, build, runtimeId, groups, generation) =>
   groups.every((group) =>
     state.stores.readiness.some(
       (row) =>
         row.group === group &&
         row.buildId === build &&
         row.runtimeId === runtimeId &&
+        (generation === undefined || row.storageGeneration === generation) &&
         row.complete,
     ),
   );
@@ -125,11 +126,18 @@ async function unavailableStorage(evidence, api) {
         "/browser-analysis/runtime/" + runtime.runtime_id + "/" + files[0].path;
       evidence.delivery = await page.evaluate(async (asset) => {
         const response = await fetch(asset, { cache: "no-store" });
+        const body = await response.arrayBuffer();
+        const digest = new Uint8Array(
+          await crypto.subtle.digest("SHA-256", body),
+        );
         return {
           status: response.status,
           integrity: response.headers.get("x-hnefatafl-integrity"),
           mime: response.headers.get("content-type"),
-          bytes: (await response.arrayBuffer()).byteLength,
+          bytes: body.byteLength,
+          sha256: Array.from(digest, (byte) =>
+            byte.toString(16).padStart(2, "0"),
+          ).join(""),
         };
       }, asset);
       evidence.shell = await api.workerMessage(page, {
@@ -145,7 +153,8 @@ async function unavailableStorage(evidence, api) {
         first.ok &&
           second.ok &&
           second.report?.evaluations?.some(
-            (result) => result.source === "neural" || result.simulations > 0,
+            (result) =>
+              result.source === "neural_search" && result.simulations > 0,
           ) &&
           evidence.underFault.localResults >= 2 &&
           evidence.policyReads.page.rejected > 0 &&
@@ -157,7 +166,9 @@ async function unavailableStorage(evidence, api) {
           evidence.onlinePins.persistent === false &&
           evidence.delivery.status === 200 &&
           evidence.delivery.integrity === "verified" &&
+          /^(text|application)\/javascript\b/.test(evidence.delivery.mime) &&
           evidence.delivery.bytes === files[0].bytes &&
+          evidence.delivery.sha256 === files[0].sha256 &&
           evidence.shell?.ready === false &&
           evidence.underFault.stores.readiness.length === 0 &&
           evidence.underFault.stores.grants.length === 0,
@@ -190,19 +201,23 @@ async function unavailableStorage(evidence, api) {
       const result = await api.runLocal(clean, neural);
       warm.push({ ok: result.ok, wallMs: performance.now() - started });
     }
+    const warmRead = await observedReads(clean);
+    const warmWorker = await observedReads(worker);
+    const readDelta = (after, before) => ({
+      reads: after.reads - before.reads,
+      rejected: after.rejected - before.rejected,
+      elapsedMs: after.elapsedMs - before.elapsedMs,
+    });
     evidence.policyReadCost = {
       preparation: {
         wallMs: evidence.healthyPreparation.wallMs,
         page: prepRead,
-        worker: {
-          reads: prepWorker.reads - startWorker.reads,
-          elapsedMs: prepWorker.elapsedMs - startWorker.elapsedMs,
-        },
+        worker: readDelta(prepWorker, startWorker),
       },
       warm: {
         attempts: warm,
-        page: await observedReads(clean),
-        worker: await observedReads(worker),
+        page: readDelta(warmRead, prepRead),
+        worker: readDelta(warmWorker, prepWorker),
       },
     };
     evidence.afterRecovery = await api.snapshot(clean);
@@ -324,6 +339,7 @@ async function durableWarmAuthorization(evidence, api) {
       (row) => row.grant.payload.game_id === freshId,
     );
     evidence.freshPreparation = {
+      runtimeId: newlyIssued?.grant.payload.runtime_id,
       storageGeneration: newlyIssued?.storageGeneration,
       readiness: state.stores.readiness,
     };
@@ -332,10 +348,13 @@ async function durableWarmAuthorization(evidence, api) {
       (first.ok || first.code === "disabled") &&
         evidence.reauthorized.ok &&
         newlyIssued?.storageGeneration === evidence.reactivated.generation &&
-        prepared(state, api.buildId, newlyIssued?.runtimeId, [
-          "base",
-          "recovery",
-        ]) &&
+        prepared(
+          state,
+          api.buildId,
+          newlyIssued?.grant.payload.runtime_id,
+          ["base", "recovery"],
+          evidence.reactivated.generation,
+        ) &&
         evidence.reactivated?.generation > evidence.durable.generation &&
         !evidence.reactivated.retired &&
         !evidence.superseded.ok &&
