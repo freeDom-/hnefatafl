@@ -239,8 +239,20 @@ async function openAnalytics(page) {
       const observed = { route: new URL(page.url()).pathname, state };
       (report.retries ??= []).push(observed);
       if (state.includes('Analysis is already running on this device.')) {
-        observed.heldBefore = await activeOwnership(page);
-        observed.heldAfter = await waitForExecutionSettlement(page);
+        observed.locksBefore = await page.evaluate(() => navigator.locks.query());
+        observed.locksAfter = await page.evaluate(async () => {
+          let lastOwner = performance.now();
+          const deadline = lastOwner + 30_000;
+          while (performance.now() < deadline) {
+            const locks = await navigator.locks.query();
+            if ([...locks.held, ...locks.pending].some(
+              ({ name }) => name.startsWith('hnefatafl-analysis-local-owner:'),
+            )) lastOwner = performance.now();
+            if (performance.now() - lastOwner >= 250) return locks;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          throw new Error('Analysis ownership did not settle before the retry');
+        });
       }
       if (!(await result.isVisible())) await retry.click();
     }
