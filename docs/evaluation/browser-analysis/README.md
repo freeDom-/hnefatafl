@@ -351,8 +351,8 @@ counters measured zero optional server analysis requests in both profiles.
 
 The first `c26b84b` trial opened another tab after cold recovery. Reusing the
 recovered tab reduced the renderer cohort at the subsequent RSS peaks from four
-to three processes. The final 10-minute RSS peak followed quota repair. The
-30-minute peak followed the signed-expiry transition, with about 929 MiB in
+to three processes. Both archived RSS peaks followed the signed-expiry
+transition. The 30-minute peak included about 929 MiB in
 renderers compared with about 611 MiB at the baseline. Its late mean RSS fell
 back to within 1.3 MB of the early mean. The JavaScript trace shows allocation
 steps and drops around initialization and reacquisition. After the measured
@@ -480,8 +480,223 @@ Initial JavaScript is **594,882 raw / 189,825 gzip bytes**. Initial CSS is
 bundle manifest confirms deferred runtime, recovery, account forms and the
 Arena top bar. The five required Verify jobs appear on [PR #135](https://github.com/freeDom-/hnefatafl/pull/135/checks).
 
-Keep Phase 6 open. The sustained browser RSS and JavaScript heap growth gates
+At `0670c12`, the sustained browser RSS and JavaScript heap growth gates had
 failed, live WASM capacity was unavailable, and the extended authorization run
-did not complete. Physical devices, OS-level suspension, verified GPU execution,
+had stopped early. Physical devices, OS-level suspension, verified GPU execution,
 competitive-model strength, redistribution licensing, Copenhagen depth-5 and K10
 owner approval remain open.
+
+## Phase 6 memory and authorization follow-up
+
+### NN01 sustained-memory analysis
+
+The recorded `c26b84b` RSS peaks occurred 6.021 and 4.588 seconds after the
+signed-expiry transition completed. In the 10-minute trace the renderer cohort
+grew from 641.64 to 950.87 MB, and in the 30-minute trace it grew from 640.29 to
+974.30 MB. Both peak samples had three analysis workers and zero outstanding
+document or worker cache operations. Native quota repair raised renderer RSS
+earlier in both windows. The runtime replacement and cold neural restoration
+had finished before those peaks. The 30-minute late RSS mean returned to within
+1.3 MB of its early mean. [Earlier sustained resource acceptance](#sustained-resource-acceptance)
+
+The short diagnostics repeated all eight real operations and mapped each page,
+service worker and dedicated worker to its Linux PID using Chromium trace
+marks. They sampled proportional set size (PSS), anonymous pages and JavaScript
+allocation stacks. The baseline trace showed a second dashboard restored from
+Chromium’s session history. That dashboard shared a renderer with the service
+worker. The active offline replay and its three analysis workers used another
+renderer. About 224 MB of the first renderer’s PSS was anonymous at the RSS
+peak. The workload now closes its previous dashboard before the browser process
+exits. The same profile cold-starts the exact signed neural replay, and the next
+document uses the controller without restoring a second dashboard.
+
+| Diagnostic | Restored dashboard alongside the replay | Peak RSS | Peak page heap | Page heap after disposal → diagnostic GC |
+| --- | --- | ---: | ---: | ---: |
+| Baseline `9afe6f9` | Yes | 1,370.08 MB | 13.21 MB | 9.80 → 6.18 MB |
+| Probe corrections on `9afe6f9` | No | 1,325.25 MB | 12.09 MB | 9.50 → 6.05 MB |
+| Final application `44b91a5` | No | 1,503.77 MB | 11.30 MB | 9.20 → 6.12 MB |
+
+The allocation trace includes normal React shell reconstruction, worker request
+serialization and browser probe overhead. Before the final change, one
+reacquisition sample showed about 15.24 MB of V8 backing storage separately
+from the roughly 12 MB page heap. Steady requests now return only status and
+provider to the probe. Transition observations retain full responses. Real UI
+login reacquires the fixture session in the existing document after logout and
+keeps the existing signed authorization checks.
+
+In the second diagnostic, the controller had read 185.87 MB of runtime bodies
+and called `Response.clone()` 150 times by the signed-expiry checkpoint. That
+branch consumed only the clone. The service worker now consumes the original
+cache-match response once and validates the same bytes, size, digest, MIME and
+durable policy before delivery. The final diagnostic made the same 179 body
+reads through the expiry checkpoint and recorded zero runtime response clones.
+The document still creates an
+owned buffer for verified cache writes. The trace recorded 46.80 MB of those
+copies during initial runtime preparation. Stored bytes can outlive the supplying
+buffer while the Cache Storage write settles.
+
+The final diagnostic’s RSS peak came 3.946 seconds after policy reactivation
+finished. One renderer held the dashboard and active workers. Dedicated
+analysis workers rose from one to three as real Jarl and neural work resumed.
+Chromium listed two service worker contexts during the generation handoff.
+The page’s V8 backing storage rose to 102.53 MB and fell to 0.95 MB in the next
+sample. The RSS peak and JavaScript heap peak occurred at different times.
+The correction removed the redundant responses and stale dashboard seen in
+the trace. Bounded runtime reconstruction still produces native peaks.
+
+The same checkpoint recorded 153 document and 4,264 service-worker policy
+reads after the cold restart, with summed intervals of 41.8 and 4,396.5 ms.
+Those intervals can overlap. The short sampling pass took a median of 17–19 ms
+per observation and recorded the Node probe’s memory separately from Chromium
+RSS. The raw traces retain allocation stacks, discarded samples, PSS and
+worker lifecycle ownership. Live Pyodide 0.27.7 heap views reported 20 MiB in
+each initialized Jarl and cooperative search worker. The pinned ORT Web 1.22.0
+worker loaded WASM successfully and exposed no supported live memory-capacity
+readout. The all-worker WASM capacity gate remains unavailable.
+[Diagnostic and allocation traces](evidence/browser-analysis-phase6-nn-memory-diagnostics-44b91a5-2026-12-05.json.gz)
+
+#### Final sustained runs
+
+Clean application `44b91a5dfd3d4b99d968f2b2fea2f90a38f91948` uses fingerprint
+`0aecd9266a0be36e21dbaffa7e440d10142ac4d80731875c98b2cf287a80b445` and service
+worker SHA-256 `c3be679ecdeeda1056d9b787e43b14e7fa3399a7307877468c0106c7564e8cf6`.
+The final browser run uses headless
+Chromium 154.0.8037.57 with Playwright 1.64.1, Node 24.19.0 and Python 3.12.14.
+It uses the original pinned runtime `f3ecddcc933ef130`, replacement
+`55a155d9e28d2f96` and published structural Brandubh model
+`36bf245b9c50534a5cc26411`. The raw reports record the exact program digests,
+launcher commands, fixture identities and native responses. Both acceptance
+runs use the 60-second warmup and the existing shared validator.
+
+| Metric | 10 minutes | 30 minutes |
+| --- | --- | --- |
+| Measured window and raw trace | [604.093 s](evidence/browser-analysis-phase6-nn-memory-10m-44b91a5-2026-12-05.json.gz) | [1,802.792 s](evidence/browser-analysis-phase6-nn-memory-30m-44b91a5-2026-12-05.json.gz) |
+| RSS baseline → peak and growth limit | 953.31 → 1,441.37 MB (+488.06, limit 238.33 MB) | 952.61 → 1,513.93 MB (+561.31, limit 238.15 MB) |
+| RSS early → late mean and slope | 955.22 → 979.59 MB, +23.605 MB/min | 964.33 → 1,332.98 MB, +14.312 MB/min |
+| Page heap baseline → peak and growth limit | 7.48 → 16.10 MB (+8.62, limit 1.87 MB) | 7.70 → 14.73 MB (+7.02, limit 1.93 MB) |
+| Page heap early → late mean and slope | 7.75 → 8.79 MB, +0.258 MB/min | 7.71 → 9.28 MB, +0.068 MB/min |
+| Page heap after disposal → diagnostic GC | 10.31 → 6.17 MB | 11.37 → 6.58 MB |
+| RSS coverage | 594/602 (98.67%), 8.997 s max gap | 1,791/1,800 (99.50%), 10.016 s max gap |
+| Page heap coverage | 594/602 (98.67%), 8.997 s max gap | 1,791/1,800 (99.50%), 10.016 s max gap |
+| Peak persistent storage and analysis workers | 68.40 MB, 3 workers | 67.86 MB, 3 workers |
+| Jarl and neural completions | 434 Jarl, 143 neural | 1,430 Jarl, 475 neural |
+| Successful-progress intervals | 252 (minimum 151) | 859 (minimum 450) |
+| Lifecycle transitions | 8/8 | 8/8 |
+| Controlled cancellations, unexpected failures, optional server requests | 1, 0, 0 | 1, 0, 0 |
+| WASM heap capacity | Unavailable | Unavailable |
+| Probe exit status | 1 | 1 |
+
+Both profiles completed all eight transitions, met the absolute budgets and
+coverage requirements, and verified disposal. The probe recorded zero analysis
+workers, neural sessions, managed runtime instances, outstanding downloads and
+cache operations, reserved bytes and active runtime leases after disposal. The
+RSS and page heap growth gates failed in each run, so both returned status `1`.
+
+The 10-minute RSS peak came 13.520 seconds after session reacquisition finished.
+There were zero dedicated analysis workers after logout, one after Jarl
+reconstructed, and three as neural work resumed. At the peak, the main renderer
+held 965.27 MB RSS and the cache-operation counters were zero. Page heap peaked
+later during policy reactivation and fell to 6.17 MB after post-window GC.
+
+The 30-minute RSS peak came 4.723 seconds after reactivation finished. The main
+renderer held 1,028.96 MB RSS with three dedicated analysis workers and two
+service worker contexts. Both contexts remained visible in all 190 subsequent
+samples. RSS settled near 1.32 GB for the rest of the window, producing a late
+mean of 1,332.98 MB versus 964.33 MB early. Page heap peaked during retirement
+before the dedicated workers were rebuilt and fell to 6.58 MB after post-window
+GC. The traces show a late resident plateau in the main Chromium renderer.
+The allocator ownership of that retained resident memory remains unresolved.
+A separate short diagnostic added 45 seconds of passive observation after
+actual disposal and before forced diagnostic GC. Chromium RSS fell from
+1,147.43 to 1,037.46 MB while the two service-worker targets remained visible
+and no dedicated analysis worker remained. Their simultaneous visibility alone
+cannot account for the elevated late RSS. The full 30-minute record still
+carries the late resident plateau, so the existing growth gate remains relevant.
+
+### NN02 and NN04 authorization and state inspection
+
+The earlier page-only barrier left other same-origin documents able to commit
+their real invalidations. In the focused control, the initiating document
+attempted epoch 1 and its transaction aborted. The already-authenticated peer
+received a genuine session rejection, committed epoch 1 and removed the old
+grant. Persisted state reported epoch 1 after the peer committed. A traced
+replay of the previous probe showed eight automatically restored application
+documents in the classical case and ten in the neural case. The old barriers
+fired in their selected pages. The restored pages committed epochs 6–11 and
+52–60, advancing the observed epochs from 5 to 11 and from 51 to 60. These are
+the same six- and nine-epoch advances recorded in the earlier results.
+
+The current probe logs attempts and commits or aborts with the originating
+browser, page, document and epoch. The origin-wide barrier aborts each real
+epoch write after the native `put` succeeds and before the transaction can
+commit, including the peer document’s write. Both classical and neural cases
+retain the exact old grant and denial through logout, login and an offline
+browser restart. Fresh signed preparation reconciles the denial and restores
+real local execution across the next browser restart. State inspection reads
+grants, contexts and metadata in one readonly transaction, waits for completion,
+and closes the connection in `finally`. The native abort check verifies that a
+failed inspection reports an error and closes the connection once.
+
+On `44b91a5`, the complete six-group run passed **110/110**, with zero
+optional server analysis requests and no restored application documents across
+22 Chromium launches. Fresh independent fixtures on `9afe6f9` passed **115/115**
+across the same groups. They recorded 28 legacy checks, 15 classical failed
+invalidation checks, 17 neural failed invalidation checks, 10 controlled
+lifecycle checks, 39 residual checks and six peer context checks. The combined
+run checks group completion once. The result retains exact scoped reauthorization,
+unrelated denial preservation, genuine revocation, actual worker-held expiry,
+Chromium history restoration and the deferred account forms. It reuses an
+existing genuine session when `/api/auth/me` succeeds and exercises the real
+logout and login UI in the required scenarios.
+[Final authorization, individual groups and historical replay](evidence/browser-analysis-phase6-nn-authorization-44b91a5-2026-12-05.json.gz) · [Earlier trials](evidence/browser-analysis-phase6-nn-authorization-trials-9afe6f9-2026-12-05.json.gz)
+
+### NN03 native ONNX Cache Storage writes
+
+With the same application, pinned runtime, model and bundled Chromium
+156.0.8078.4, both fresh `/tmp` profiles stored both ONNX Runtime WASM files and
+passed 28/28 core checks. The intervening workspace overlay profile had mode
+0700 and available disk and inodes. Both WASM writes failed with native
+`NetworkError`, leaving 15,019,767 runtime bytes retained versus 48,102,237 bytes
+on `/tmp`. The online neural calculation succeeded in the workspace case and
+the incomplete neural readiness check failed. The site quota was about 8.61 GB
+on the overlay, higher than the about 5.42 GB quota on the successful tmpfs runs.
+
+The follow-up used the same tmpfs profile filesystem and unchanged browser
+binary. A probe-only `statvfs64` interceptor returned about 1.70 GB available
+only for that Chromium profile’s blob directory, where native availability
+exceeded 5.1 GB. The normal control stored both files and passed 28/28. The
+limited control reproduced `NetworkError` on both writes and the same retained
+byte count as the overlay. Chromium’s pinned 64-bit blob backend reserves
+4,284,481,536 bytes of free disk before allowing additional file paging. That
+reserve exceeded the workspace availability. This classifies an environment
+limit in Chromium’s native blob paging path. The application preserves exact
+verified online execution and withholds persistent neural readiness when the
+writes fail. [Cache comparisons and control source](evidence/browser-analysis-phase6-nn-cache-native-9afe6f9-2026-12-05.json.gz)
+[Chromium disk reserve implementation](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.4/storage/browser/blob/blob_memory_controller.cc) · [Chromium blob stream allocation](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.4/storage/browser/blob/blob_builder_from_stream.cc)
+
+### Final targeted checks
+
+| Production regression on `44b91a5` | Checks |
+| --- | ---: |
+| Brandubh cold Jarl | 27/27 |
+| Cold structural neural MCTS | 28/28 |
+| Genuine receipt and local/server exclusion | 53/53 |
+| Runtime ownership, settlement and concurrent pins | 53/53 |
+| Two-build worker lifecycle and rollback | 42/42 |
+| Storage-policy failure and missed durable retirement | 8/8 |
+
+The full seven-case core matrix, retained-controller checks and 48-variant UI
+acceptance remain recorded on `9afe6f9`. The worker rollback still uses a
+compatible schema 26 fixture and the same browser profile. Full production
+database rollback remains unverified.
+[Targeted raw results](evidence/browser-analysis-phase6-nn-targeted-regression-44b91a5-2026-12-05.json.gz)
+
+Initial JavaScript is **594,882 raw / 189,825 gzip bytes**. Initial CSS is
+**115,626 raw / 24,152 gzip bytes**. Both meet the existing budgets, and the
+build still defers runtime, recovery, account forms and the Arena top bar.
+[Required Verify jobs on PR #135](https://github.com/freeDom-/hnefatafl/pull/135/checks)
+
+Keep Phase 6 open. The memory growth failures and unavailable complete WASM
+capacity prevent sustained-memory acceptance. Physical devices, OS-level
+suspension, verified GPU execution, competitive-model strength, redistribution
+licensing, Copenhagen depth-5 and K10 owner approval remain open.

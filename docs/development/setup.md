@@ -141,6 +141,17 @@ checks, start the authorization launcher with `--capture-account-mail` and pass
 authorization probe. The loopback fixture captures single-use account mail
 in the control directory. The report records route outcomes and signature digests.
 
+Run the extended authorization probe with `--group all`, or use a fresh marked
+fixture and owned control directory for each of `legacy`, `failed-classical`,
+`failed-neural`, `controlled-lifecycle`, `residual` and `invalidation-context`.
+Run those groups serially under `/run/lock/hnefatafl-tests.lock`. The combined
+run and the residual group use the captured account-mail file for the deferred
+forms and account replacement scenarios. The combined run reuses a session
+only after a genuine `/api/auth/me` response. Logout and
+the tested login paths still use the real account UI. The context comparison
+lets another real authenticated document commit while only the initiating
+document rolls back. The two full failure groups roll back writes from both.
+
 Run the Phase 6 storage-policy, sustained-memory and recovery UI probes against
 one clean staged release. Use a fresh copy of the marked fixture for each run.
 The fixture setup above supplies the pinned assets and a published structural
@@ -164,12 +175,20 @@ Exit status `1` reports a failed check, including a failed measurable memory
 gate. Status `2` reports incomplete acceptance when a remaining metric such as
 live WASM heap capacity is unavailable. The raw report is saved in both cases.
 
+`--groups memory-diagnostic` runs a separate short production workload with
+renderer attribution, Linux PSS, allocation sampling and runtime I/O counts.
+Use the full `memory-10m` and `memory-30m` profiles for acceptance. The
+diagnostic hooks do not run in those measured windows.
+
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The final
 production [core report](../evaluation/browser-analysis/README.md#consolidated-production-checks)
 records the launcher and flags for all seven scenarios. For the cold neural
 scenario, the passing run used bundled Chromium with `--neural` and a fresh
-`--profile` directory created by `mktemp -d` under `/tmp`. The actual-browser
+`--profile` directory created by `mktemp -d` under `/tmp`. The pinned Chromium
+desktop build needs enough free space for its native blob paging reserve even
+when the browser’s per-origin quota is available. The [controlled comparison](../evaluation/browser-analysis/evidence/browser-analysis-phase6-nn-cache-native-9afe6f9-2026-12-05.json.gz)
+records the two storage outcomes and the reserve test. The actual-browser
 suite also stages a second verified runtime and asserts immutable
 identity handling during activation. Source-checkout runtime staging requires
 `--development`. Never publish
