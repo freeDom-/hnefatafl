@@ -507,7 +507,7 @@ self.addEventListener('message', (event) => {
 /** Verify bytes before handing them to a parser, worker or WebAssembly loader. */
 async function verifiedRuntimeResponse(request, cached, pin) {
   const url = new URL(request.url);
-  const bytes = await cached.clone().arrayBuffer();
+  const bytes = await cached.arrayBuffer();
   if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) return null;
   const expectedType = runtimeType(url.pathname);
   const storedType = cached.headers.get('content-type') || '';

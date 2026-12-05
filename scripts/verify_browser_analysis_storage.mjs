@@ -42,6 +42,9 @@ const options = Object.fromEntries(
     return pairs;
   }, []),
 );
+const memoryDiagnostics = options.groups?.split(",").includes("memory-diagnostic")
+  ? await import("./browser_analysis_memory_diagnostics.mjs")
+  : null;
 assert(options["data-dir"] && options.output, "Supply --data-dir and --output");
 const release = resolve(options.build ?? root);
 const dataDir = resolve(options["data-dir"]);
@@ -259,6 +262,7 @@ async function launch(offline = false) {
   await browser.addInitScript(observeBrowserAnalysis, {
     maxEvents: sustained ? 512 : 0,
   });
+  if (memoryDiagnostics) await browser.addInitScript(memoryDiagnostics.observeMemoryIO);
   await browser.addInitScript(installFaultControls);
   await browser.setOffline(offline);
   browser.setDefaultTimeout(30_000);
@@ -278,6 +282,7 @@ async function launch(offline = false) {
       processes?.processInfo.find((process) => process.type === "browser")
         ?.id ?? null,
     offline,
+    startupPages: browser.pages().map((page) => page.url()),
     startedAt: new Date().toISOString(),
   });
   requests = new Map();
@@ -568,9 +573,9 @@ async function runLocal(page, id, cursor = 0) {
   return runPrepared(page, await localInput(id, cursor));
 }
 
-async function runPrepared(page, input) {
+async function runPrepared(page, input, progressOnly = false) {
   return page.evaluate(
-    async ({ integrationPath, game, settings, accountId, cursor }) => {
+    async ({ integrationPath, game, settings, accountId, cursor, progressOnly }) => {
       const application = await import(integrationPath);
       globalThis.__storageProbeActivity =
         application.__testing?.storageActivity;
@@ -596,7 +601,7 @@ async function runPrepared(page, input) {
           ok: true,
           stages,
           provider: result.provider,
-          report: result.report,
+          report: progressOnly ? { status: result.report.status } : result.report,
         };
       } catch (error) {
         return {
@@ -608,7 +613,7 @@ async function runPrepared(page, input) {
         };
       }
     },
-    input,
+    { ...input, progressOnly },
   );
 }
 
@@ -1325,6 +1330,7 @@ async function offlineGame(
   analyze = true,
   cutOrigin = false,
   reuseAfterRecovery,
+  observeBeforeResume,
 ) {
   if (cutOrigin) await stop();
   await launch(true);
@@ -1375,6 +1381,7 @@ async function offlineGame(
     }
     attempt.ui = (await page.locator("body").innerText()).slice(0, 1000);
     attempt.state = await snapshot(page);
+    if (observeBeforeResume) await observeBeforeResume();
   } catch (error) {
     attempt.error = String(error).split("\n")[0];
   } finally {
@@ -2295,6 +2302,18 @@ async function memoryScenario(evidence, profile) {
       Boolean(document.documentElement.dataset.workspace),
     );
   };
+  const reauthenticate = async (page) => {
+    const finished = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST");
+    await page.getByLabel("Username or email").fill("Odin");
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Log in" }).click();
+    const response = await finished;
+    assert(response.ok(), "The production login form restores a genuine fixture session");
+    session = await response.json();
+    await page.waitForFunction(() => Boolean(document.documentElement.dataset.workspace));
+    return response.status();
+  };
   const assetCache = options["asset-cache"];
   assert(assetCache, "Supply the pinned runtime source with --asset-cache");
   const runtimeCli = (args) =>
@@ -2458,6 +2477,7 @@ async function memoryScenario(evidence, profile) {
           try {
             if (!instrumentedWorkers.has(worker)) {
               await worker.evaluate(installFaultControls);
+              if (memoryDiagnostics) await worker.evaluate(memoryDiagnostics.observeMemoryIO);
               instrumentedWorkers.add(worker);
             }
             return await worker.evaluate(
@@ -2515,18 +2535,18 @@ async function memoryScenario(evidence, profile) {
       dispose,
       expire,
       localInput,
-      login,
       loadHost,
       loadReactivatedController,
       measure,
       measureCacheWork,
-      offlineGame: (id, usePage) =>
+      offlineGame: (id, usePage, observeBeforeResume) =>
         offlineGame(id, true, true, async (page) => {
           usePage(page);
           await loadHost(page);
-        }),
+        }, observeBeforeResume),
       openGame: () => openGame(null),
       pressureRepair,
+      reauthenticate,
       revoke,
       runLocal,
       runPrepared,
@@ -2680,6 +2700,11 @@ try {
       (evidence) => memoryScenario(evidence, profile),
     ]);
   }
+  knownGroups.set("memory-diagnostic", [
+    "NN01_memory_diagnostic",
+    "focused renderer and allocation diagnostics for the production lifecycle",
+    (evidence) => memoryScenario(evidence, "diagnostic"),
+  ]);
   knownGroups.set("ui", [
     "D_recovery_ui",
     "production recovery appearance and accessibility matrix",
@@ -2720,6 +2745,7 @@ try {
   if (groups.some((group) => group.startsWith("memory-"))) {
     for (const path of [
       "scripts/browser_analysis_storage_memory.mjs",
+      "scripts/browser_analysis_memory_diagnostics.mjs",
       "spikes/browser_offline/memory_validation.py",
     ]) {
       report.sourceDigests[path] = digest(await readFile(join(root, path)));

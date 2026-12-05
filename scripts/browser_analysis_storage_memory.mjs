@@ -2,6 +2,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  processMemoryDetail,
+  rendererCheckpoint,
+  sampledAllocations,
+} from "./browser_analysis_memory_diagnostics.mjs";
 
 const MiB = 1024 * 1024;
 const budgets = {
@@ -89,17 +94,21 @@ function stability(samples, metric, limit, start, duration) {
 }
 
 export async function sustainedStorageWorkload(evidence, profile, api) {
-  const duration = { "sustained-10m": 600_000, "sustained-30m": 1_800_000 }[
-    profile
-  ];
+  const duration = {
+    "sustained-10m": 600_000,
+    "sustained-30m": 1_800_000,
+    diagnostic: 144_000,
+  }[profile];
   assert(duration, "Use an existing sustained acceptance profile");
-  const warmup = 60_000;
+  const diagnostic = profile === "diagnostic";
+  const warmup = diagnostic ? 25_000 : 60_000;
   evidence.profile = profile;
   evidence.warmup_ms = warmup;
   evidence.requested_duration_ms = duration;
   evidence.budgets = budgets;
   evidence.samples = [];
   evidence.transitions = [];
+  if (diagnostic) evidence.diagnostics = [];
   evidence.work = {
     jarl: 0,
     neural: 0,
@@ -147,15 +156,24 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       await pageCdp?.detach().catch(() => undefined);
       pageCdp = await context.newCDPSession(page);
       await pageCdp.send("Performance.enable");
+      if (diagnostic) {
+        await pageCdp.send("HeapProfiler.startSampling", {
+          samplingInterval: 65536,
+          includeObjectsCollectedByMajorGC: true,
+          includeObjectsCollectedByMinorGC: true,
+        }).catch((error) => {
+          evidence.allocationSamplingError = String(error).split("\n")[0];
+        });
+      }
       await api.measureCacheWork(page);
     }
   }
 
-  async function run(kind) {
-    let result = await api.runPrepared(page, inputs[kind]);
+  async function run(kind, progressOnly = false) {
+    let result = await api.runPrepared(page, inputs[kind], progressOnly);
     if (result.code === "analysis_context_stale") {
       inputs[kind] = await api.localInput(games[kind], 0);
-      result = await api.runPrepared(page, inputs[kind]);
+      result = await api.runPrepared(page, inputs[kind], progressOnly);
     }
     if (result.ok && result.report?.status === "complete" && result.provider) {
       evidence.work[kind === "neural" ? "neural" : "jarl"]++;
@@ -227,9 +245,18 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
             worker.url().includes("/browser-analysis/runtime/"),
           ).length;
         sample.service_workers = api.context().serviceWorkers().length;
+        if (diagnostic) {
+          const [heap, renderers] = await Promise.all([
+            pageCdp.send("Runtime.getHeapUsage").catch(() => null),
+            Promise.all(rss.processes.filter(({ type }) => type === "renderer")
+              .map(async ({ id }) => ({ id, ...await processMemoryDetail(id) }))),
+          ]);
+          sample.diagnostic = { heap, renderers, probeMemory: process.memoryUsage() };
+        }
       } catch (error) {
         sample.unavailable = String(error).split("\n")[0];
       }
+      if (diagnostic) sample.sampling_ms = Math.round(performance.now() - tick);
       evidence.samples.push(sample);
       const next = 1000 - (performance.now() - tick);
       if (next > 0) await delay(next);
@@ -237,6 +264,14 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   };
 
   let samples;
+  async function checkpoint(name) {
+    const allocations = await sampledAllocations(pageCdp).catch(() => null);
+    const observed = await rendererCheckpoint(api.context(), name).catch((error) => ({
+      name, error: String(error).split("\n")[0],
+    }));
+    evidence.diagnostics.push({ timestamp_ms: Math.round(performance.now() - started),
+      ...observed, allocations });
+  }
   async function transition(name, task) {
     activeOperation = name;
     const record = {
@@ -245,12 +280,14 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     };
     evidence.transitions.push(record);
     try {
+      if (diagnostic) await checkpoint(name + " before");
       record.evidence = await task();
       record.ok = record.evidence?.ok === true;
     } catch (error) {
       record.ok = false;
       record.error = String(error.stack ?? error);
     } finally {
+      if (diagnostic) await checkpoint(name + " after");
       record.finished_ms = Math.round(performance.now() - started);
       activeOperation = null;
     }
@@ -291,11 +328,17 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       "cold neural model restoration",
       async () => {
         assert((await run("neural")).ok);
+        // A persistent Chromium profile can restore its open tabs on startup.
+        // The dashboard is the probe's workload host. Close it before exiting
+        // Chromium so the cold replay is the only application document restored
+        // by this transition.
+        await page.close();
         const recovered = await api.offlineGame(
           games.neural,
           (restoredPage) => {
             page = restoredPage;
           },
+          diagnostic ? () => checkpoint("cold recovery before returning online") : undefined,
         );
         return {
           ok:
@@ -368,12 +411,11 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       "genuine session revocation and reacquisition",
       async () => {
         const record = await api.revoke(page);
-        await api.login();
-        await api.loadHost(page);
+        const loginStatus = await api.reauthenticate(page);
         for (const [kind, game] of Object.entries(games))
           inputs[kind] = await api.localInput(game, 0);
         const reauthorized = await run("jarl");
-        return { ...record, reauthorized, ok: record.ok && reauthorized.ok };
+        return { ...record, loginStatus, reauthorized, ok: record.ok && reauthorized.ok };
       },
     ],
     [
@@ -409,6 +451,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   try {
     samples = collect();
     for (const kind of Object.keys(games)) await run(kind);
+    if (diagnostic) await checkpoint("initial runtime and neural session");
     const deadline = started + warmup + duration;
     let next = 0;
     while (performance.now() < deadline) {
@@ -421,7 +464,10 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       } else {
         const kind =
           Object.keys(games)[iteration++ % Object.keys(games).length];
-        await run(kind);
+        // Full results remain in the transition evidence. Steady progress only
+        // needs status and provider, so avoid serializing a replay result into
+        // the Playwright host for every successful search.
+        await run(kind, true);
         await delay(50);
       }
       if (iteration % 100 === 0) await api.save();
@@ -434,6 +480,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     await samples;
     const runtime = await api.dispose(page).catch(() => null);
     const observed = await api.measure(page).catch(() => null);
+    if (diagnostic) await checkpoint("after final resource settlement");
     evidence.afterDisposal = {
       runtime,
       observed,
@@ -544,6 +591,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       observed.pending_runtime_admission.length === 0,
     evidence.afterDisposal,
   );
+  if (diagnostic) return;
   evidence.acceptance = api.validate({
     profile,
     warmup_ms: warmup,
