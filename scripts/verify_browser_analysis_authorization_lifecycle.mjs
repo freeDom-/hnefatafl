@@ -1313,7 +1313,8 @@ async function verifyPriorRegression(accountId) {
 
 async function verifyFailedInvalidation(accountId, neural, initiatingDocumentOnly = false) {
   const label = neural ? 'neural' : 'classical';
-  const phase = report.phases[label] = {};
+  const phaseName = initiatingDocumentOnly ? 'invalidationContextControl' : label;
+  const phase = report.phases[phaseName] = {};
   const beforeMetrics = (await getJson('/api/analysis/metrics')).counters;
   const beforeRequests = report.optionalServerRequests;
   const { id: gameId } = await createGame();
@@ -1377,7 +1378,7 @@ async function verifyFailedInvalidation(accountId, neural, initiatingDocumentOnl
 
   const responseFor = (path, method, tab = page) => tab.waitForResponse((response) =>
     new URL(response.url()).pathname === path && response.request().method() === method);
-  const logoutLabel = `${label}-logout`;
+  const logoutLabel = `${phaseName}-logout`;
   const loginLabel = `${label}-login`;
   await setInvalidationBarrier(page, logoutLabel, initiatingDocumentOnly);
   const logout = responseFor('/api/auth/logout', 'POST');

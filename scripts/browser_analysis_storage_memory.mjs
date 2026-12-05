@@ -93,13 +93,35 @@ function stability(samples, metric, limit, start, duration) {
   };
 }
 
+async function observePassiveIdle(cdp) {
+  const observations = [];
+  const started = performance.now();
+  for (let second = 0; second <= 45; second += 5) {
+    if (second) await delay(Math.max(0, second * 1000 - (performance.now() - started)));
+    const [{ processInfo }, { targetInfos }] = await Promise.all([
+      cdp.send("SystemInfo.getProcessInfo"),
+      cdp.send("Target.getTargets"),
+    ]);
+    const rss = await processRss(processInfo);
+    observations.push({
+      elapsed_ms: Math.round(performance.now() - started),
+      process_rss_bytes: rss.bytes,
+      processes: rss.processes,
+      workerTargets: targetInfos.filter(({ type }) =>
+        ["service_worker", "worker"].includes(type))
+        .map(({ type, url }) => ({ type, url })),
+    });
+  }
+  return observations;
+}
+
 export async function sustainedStorageWorkload(evidence, profile, api) {
   const duration = {
     "sustained-10m": 600_000,
     "sustained-30m": 1_800_000,
     diagnostic: 144_000,
   }[profile];
-  assert(duration, "Use an existing sustained acceptance profile");
+  assert(duration, "Use a defined sustained or diagnostic memory profile");
   const diagnostic = profile === "diagnostic";
   const warmup = diagnostic ? 25_000 : 60_000;
   evidence.profile = profile;
@@ -120,7 +142,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   };
   evidence.unavailableMetrics = {
     wasm_heap_capacity_bytes:
-      "Pinned Pyodide and ORT Web do not expose live WebAssembly heap capacity through the production worker protocols.",
+      "ORT Web 1.22.0 exposes no supported live memory-capacity readout. Pyodide heap views alone cannot measure capacity across all analysis workers.",
   };
   const games = {
     jarl: await api.createGame(false),
@@ -493,6 +515,14 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       evidence.idleHeapAfterDisposal = await pageCdp
         .send("Runtime.getHeapUsage")
         .catch(() => null);
+      if (diagnostic) {
+        // Observe how the same browser settles when the probe stops querying
+        // its documents and workers. This happens after the workload and
+        // before any diagnostic garbage collection.
+        evidence.passiveIdle = await observePassiveIdle(browserCdp).catch((error) => ({
+          error: String(error).split("\n")[0],
+        }));
+      }
       // Run a distinct diagnostic after the measured window.
       if (
         await pageCdp.send("HeapProfiler.collectGarbage").then(
