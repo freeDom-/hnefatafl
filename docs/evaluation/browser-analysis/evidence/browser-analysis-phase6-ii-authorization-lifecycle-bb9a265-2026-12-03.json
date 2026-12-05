@@ -1,0 +1,934 @@
+{
+  "schema": 1,
+  "scenario": "authorization lifecycle: failed invalidation, reauthorization and recovery (A1)",
+  "baseUrl": "http://127.0.0.1:8842",
+  "dataDir": "/tmp/ii-auth-data",
+  "target": {
+    "port": 8842,
+    "fixtureDir": "/tmp/ii-auth-data",
+    "launcher": {
+      "pid": 115376,
+      "nonce": "a1395978311d4168b787874f803f85a5",
+      "startedAt": 1796309725840.8286,
+      "holdAdvisor": false,
+      "fixtureFingerprint": "702427cddf29df4d95b818bd5d831bedf96bd4577b53cb2dd4be6a812d52067b"
+    }
+  },
+  "build": {
+    "schema": 1,
+    "revision": "bb9a26597bf80207eb39296b715b2b82a6a3ed23",
+    "dirty": false,
+    "git": true,
+    "fingerprint": "c574b2589ebf250420db0a0656fe8989b8ad5feeb440991b1dce1c2d54858e7a",
+    "builtAt": "2026-12-03T14:55:03.771Z"
+  },
+  "environment": {
+    "node": "v22.23.4",
+    "platform": "linux-x64",
+    "chromium": "156.0.8078.4"
+  },
+  "phases": {
+    "prepared": {
+      "epoch": 0,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 0,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 0,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [],
+      "markers": []
+    },
+    "failedInvalidation": {
+      "injected": 1
+    },
+    "afterFailure": {
+      "epoch": 0,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 0,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 0,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [],
+      "markers": [
+        "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:175c47f6-56a6-4494-8050-672e4601b441",
+        "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:7dade3ed-ea95-4b8d-8d79-db8c8043376a"
+      ]
+    },
+    "afterLogin": {
+      "epoch": 1,
+      "grants": [],
+      "contexts": [],
+      "catalogue": [],
+      "markers": []
+    },
+    "offlineBeforeFresh": {
+      "heading": "HNEFATAFL"
+    },
+    "fresh": {
+      "epoch": 1,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [],
+      "markers": []
+    },
+    "offlineFresh": {
+      "heading": "Offline analysis recovery"
+    },
+    "second": {
+      "epoch": 1,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        },
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        },
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [],
+      "markers": []
+    },
+    "reauthorized": {
+      "epoch": 1,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        },
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        },
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [],
+      "markers": [
+        "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:scope:4737d227e01a437b84862fb510c36e8f%3A%2Fgames%3A2716e4623ab4457d90b63ba4b68528e6%3A2%3A1%3Af3ecddcc933ef130%3Ajarl:6b1d9d9c-57ee-4fcc-aec9-06b4cbade746"
+      ]
+    },
+    "neural": {
+      "epoch": 1,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        },
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        },
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2:f3ecddcc933ef130:ab67b0c808fdd6a16a571cc8:06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        },
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        },
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 2,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [
+        "06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9"
+      ],
+      "markers": [
+        "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:scope:4737d227e01a437b84862fb510c36e8f%3A%2Fgames%3A2716e4623ab4457d90b63ba4b68528e6%3A2%3A1%3Af3ecddcc933ef130%3Ajarl:6b1d9d9c-57ee-4fcc-aec9-06b4cbade746"
+      ]
+    },
+    "deniedReplayRestart": {
+      "heading": "HNEFATAFL",
+      "protected": 0
+    },
+    "allowedReplayRestart": {
+      "heading": "Offline analysis recovery"
+    },
+    "failedLoginInvalidation": {
+      "injectedLogout": 3,
+      "injectedLogin": 4,
+      "afterFailedLogin": {
+        "epoch": 1,
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2:f3ecddcc933ef130:ab67b0c808fdd6a16a571cc8:06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9",
+            "gameId": null
+          }
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "35b9e722162d4175a41996392b68c1a4",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 2,
+            "cursor": 2
+          }
+        ],
+        "catalogue": [
+          "06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9"
+        ],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:d21c22c0-d515-4365-9382-837bd6b48150",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:88b2b009-1ebc-4d33-8db4-7f18293eb072",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:scope:4737d227e01a437b84862fb510c36e8f%3A%2Fgames%3A2716e4623ab4457d90b63ba4b68528e6%3A2%3A1%3Af3ecddcc933ef130%3Ajarl:6b1d9d9c-57ee-4fcc-aec9-06b4cbade746",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:5e57b40e-ddf6-41d7-969f-06a9984fab75",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:cc73ddf7-247f-4784-b21e-f22a4220a6ee",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:a237a1c4-f5e2-4345-9486-d85fee4e8925"
+        ]
+      }
+    },
+    "deferredReconciliation": {
+      "epoch": 2,
+      "grants": [
+        {
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 2,
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1:f3ecddcc933ef130:jarl",
+          "gameId": null
+        }
+      ],
+      "contexts": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 2,
+          "gameId": "35b9e722162d4175a41996392b68c1a4",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ],
+      "catalogue": [],
+      "markers": []
+    },
+    "deferredOfflineRestart": {
+      "heading": "Offline analysis recovery"
+    }
+  },
+  "checks": [
+    {
+      "name": "account game is created",
+      "ok": true,
+      "detail": "{\"id\":\"874529d6c9f14c1f85a6024df6254aac\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"4737d227e01a437b84862fb510c36e8f\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":209372328,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":209372328,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-03T14:55:32.670294+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":3,\"target\":4},{\"source\":3,\"target\":5},{\"source\":10,\"target\":9},{\"source\":10,\"target\":8},{\"source\":10,\"target\":7},{\"source\":10,\"target\":11},{\"source\":10,\"target\":12},{\"source\":10,\"target\":13},{\"source\":21,\"target\":14},{\"source\":21,\"target\":7},{\"source\":21,\"target\":28},{\"source\":21,\"target\":35},{\"source\":22,\"target\":15},{\"source\":22,\"target\":8},{\"source\":22,\"target\":1},{\"source\":22,\"target\":29},{\"source\":22,\"target\":36},{\"source\":22,\"target\":43},{\"source\":26,\"target\":19},{\"source\":26,\"target\":12},{\"source\":26,\"target\":5},{\"source\":26,\"target\":33},{\"source\":26,\"target\":40},{\"source\":26,\"target\":47},{\"source\":27,\"target\":20},{\"source\":27,\"target\":13},{\"source\":27,\"target\":34},{\"source\":27,\"target\":41},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":45,\"target\":44},{\"source\":45,\"target\":43},{\"source\":45,\"target\":46},{\"source\":45,\"target\":47}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "replay has a second authorized position",
+      "ok": true,
+      "detail": "{\"id\":\"874529d6c9f14c1f85a6024df6254aac\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"4737d227e01a437b84862fb510c36e8f\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":209372328,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":209372328,\"moves\":[{\"source\":3,\"target\":2,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d7 → c7\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-03T14:55:32.670294+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":17,\"target\":16},{\"source\":17,\"target\":15},{\"source\":17,\"target\":14},{\"source\":17,\"target\":18},{\"source\":17,\"target\":19},{\"source\":17,\"target\":20},{\"source\":23,\"target\":16},{\"source\":23,\"target\":9},{\"source\":23,\"target\":30},{\"source\":23,\"target\":37},{\"source\":23,\"target\":44},{\"source\":25,\"target\":18},{\"source\":25,\"target\":11},{\"source\":25,\"target\":4},{\"source\":25,\"target\":32},{\"source\":25,\"target\":39},{\"source\":25,\"target\":46},{\"source\":31,\"target\":30},{\"source\":31,\"target\":29},{\"source\":31,\"target\":28},{\"source\":31,\"target\":32},{\"source\":31,\"target\":33},{\"source\":31,\"target\":34}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "Jarl analytics settings are saved",
+      "ok": true,
+      "detail": "{\"advisor\":{\"name\":\"Jarl advisor\",\"kind\":\"ai\",\"profile_id\":\"alpha_beta\",\"profile_name\":\"Jarl\",\"config\":{\"algorithm\":\"alpha_beta\",\"seed\":209372328,\"time_limit\":1.0,\"evaluation\":\"heuristic\",\"heuristic\":\"shield_maiden\",\"depth\":3},\"rune\":\"ᚦ\"},\"time_limit\":5.0,\"show_win_chances\":true,\"revision\":1,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}"
+    },
+    {
+      "name": "a valid offline grant and canonical context were persisted",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 0,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          }
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 0,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          }
+        ],
+        "catalogue": [],
+        "markers": []
+      }
+    },
+    {
+      "name": "the deterministic IndexedDB barrier fired",
+      "ok": true,
+      "detail": {
+        "injected": 1
+      }
+    },
+    {
+      "name": "the fail-closed denial marker survives the failed logout invalidation",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 0,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          }
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 0,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          }
+        ],
+        "catalogue": [],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:175c47f6-56a6-4494-8050-672e4601b441",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:7dade3ed-ea95-4b8d-8d79-db8c8043376a"
+        ]
+      }
+    },
+    {
+      "name": "the obsolete offline grant and epoch remain persisted after the failed logout",
+      "ok": true,
+      "detail": {
+        "epoch": 0,
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 0,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          }
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 0,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          }
+        ],
+        "catalogue": [],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:175c47f6-56a6-4494-8050-672e4601b441",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:7dade3ed-ea95-4b8d-8d79-db8c8043376a"
+        ]
+      }
+    },
+    {
+      "name": "interactive login committed the fail-closed invalidation and cleared its marker",
+      "ok": true,
+      "detail": {
+        "loginState": {
+          "epoch": 1,
+          "grants": [],
+          "contexts": [],
+          "catalogue": [],
+          "markers": []
+        },
+        "oldEpoch": 0
+      }
+    },
+    {
+      "name": "the obsolete grant was removed by the committed login invalidation",
+      "ok": true,
+      "detail": {
+        "epoch": 1,
+        "grants": [],
+        "contexts": [],
+        "catalogue": [],
+        "markers": []
+      }
+    },
+    {
+      "name": "no obsolete offline authorization is restored before fresh preparation",
+      "ok": true,
+      "detail": "HNEFATAFL"
+    },
+    {
+      "name": "fresh preparation left no retained invalidation evidence",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "fresh canonical context and grant bind to the same current account epoch",
+      "ok": true,
+      "detail": {
+        "epoch": 1,
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          }
+        ],
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "the fresh canonical context is committed for the prepared game",
+      "ok": true,
+      "detail": [
+        {
+          "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+          "account": "4737d227e01a437b84862fb510c36e8f",
+          "epoch": 1,
+          "gameId": "874529d6c9f14c1f85a6024df6254aac",
+          "version": 2,
+          "revision": 1,
+          "cursor": 2
+        }
+      ]
+    },
+    {
+      "name": "the first fresh preparation restores the offline recovery surface immediately",
+      "ok": true,
+      "detail": "Offline analysis recovery"
+    },
+    {
+      "name": "recovery analysis succeeds with the first fresh authorization",
+      "ok": true,
+      "detail": "Winning chances\n\nFor the current player: Attackers\n\nMove advisor\nJarl advisor\n52.4%\nHeuristic estimate · depth 3 / 3\n\n↗\nSuggested move: a4 → a3\n\nAgent estimates; draws count as half. These are not calibrated winning probabilities."
+    },
+    {
+      "name": "the fresh offline analysis needed no successful API response",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "account game is created",
+      "ok": true,
+      "detail": "{\"id\":\"2716e4623ab4457d90b63ba4b68528e6\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"4737d227e01a437b84862fb510c36e8f\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":337484253,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":337484253,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-03T14:55:53.941764+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":3,\"target\":4},{\"source\":3,\"target\":5},{\"source\":10,\"target\":9},{\"source\":10,\"target\":8},{\"source\":10,\"target\":7},{\"source\":10,\"target\":11},{\"source\":10,\"target\":12},{\"source\":10,\"target\":13},{\"source\":21,\"target\":14},{\"source\":21,\"target\":7},{\"source\":21,\"target\":28},{\"source\":21,\"target\":35},{\"source\":22,\"target\":15},{\"source\":22,\"target\":8},{\"source\":22,\"target\":1},{\"source\":22,\"target\":29},{\"source\":22,\"target\":36},{\"source\":22,\"target\":43},{\"source\":26,\"target\":19},{\"source\":26,\"target\":12},{\"source\":26,\"target\":5},{\"source\":26,\"target\":33},{\"source\":26,\"target\":40},{\"source\":26,\"target\":47},{\"source\":27,\"target\":20},{\"source\":27,\"target\":13},{\"source\":27,\"target\":34},{\"source\":27,\"target\":41},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":45,\"target\":44},{\"source\":45,\"target\":43},{\"source\":45,\"target\":46},{\"source\":45,\"target\":47}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "replay has a second authorized position",
+      "ok": true,
+      "detail": "{\"id\":\"2716e4623ab4457d90b63ba4b68528e6\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"4737d227e01a437b84862fb510c36e8f\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":337484253,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":337484253,\"moves\":[{\"source\":3,\"target\":2,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d7 → c7\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-03T14:55:53.941764+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":17,\"target\":16},{\"source\":17,\"target\":15},{\"source\":17,\"target\":14},{\"source\":17,\"target\":18},{\"source\":17,\"target\":19},{\"source\":17,\"target\":20},{\"source\":23,\"target\":16},{\"source\":23,\"target\":9},{\"source\":23,\"target\":30},{\"source\":23,\"target\":37},{\"source\":23,\"target\":44},{\"source\":25,\"target\":18},{\"source\":25,\"target\":11},{\"source\":25,\"target\":4},{\"source\":25,\"target\":32},{\"source\":25,\"target\":39},{\"source\":25,\"target\":46},{\"source\":31,\"target\":30},{\"source\":31,\"target\":29},{\"source\":31,\"target\":28},{\"source\":31,\"target\":32},{\"source\":31,\"target\":33},{\"source\":31,\"target\":34}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "Jarl analytics settings are saved",
+      "ok": true,
+      "detail": "{\"advisor\":{\"name\":\"Jarl advisor\",\"kind\":\"ai\",\"profile_id\":\"alpha_beta\",\"profile_name\":\"Jarl\",\"config\":{\"algorithm\":\"alpha_beta\",\"seed\":337484253,\"time_limit\":1.0,\"evaluation\":\"heuristic\",\"heuristic\":\"shield_maiden\",\"depth\":3},\"rune\":\"ᚦ\"},\"time_limit\":5.0,\"show_win_chances\":true,\"revision\":1,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}"
+    },
+    {
+      "name": "a genuinely prepared second grant exists for the second replay",
+      "ok": true,
+      "detail": {
+        "secondKeys": [
+          "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl"
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "the second replay grant is denied for offline recovery",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "reauthorizing the first replay leaves the unrelated denied scope unavailable",
+      "ok": true,
+      "detail": [
+        "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl"
+      ]
+    },
+    {
+      "name": "the offline recovery and fresh preparations added no server analysis computation",
+      "ok": true,
+      "detail": {
+        "metricsBefore": {
+          "active": 0,
+          "active_accounts": 0
+        },
+        "metricsAfter": {
+          "active": 0,
+          "active_accounts": 0
+        }
+      }
+    },
+    {
+      "name": "the neural preparation persisted the required model catalogue for the current epoch",
+      "ok": true,
+      "detail": {
+        "catalogue": [
+          "06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9"
+        ],
+        "expected": "06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9",
+        "epoch": 1
+      }
+    },
+    {
+      "name": "the denied second replay restores no protected recovery content after restart",
+      "ok": true,
+      "detail": {
+        "heading": "HNEFATAFL",
+        "protected": 0
+      }
+    },
+    {
+      "name": "the appropriately authorized first replay remains recoverable",
+      "ok": true,
+      "detail": "Offline analysis recovery"
+    },
+    {
+      "name": "account game is created",
+      "ok": true,
+      "detail": "{\"id\":\"35b9e722162d4175a41996392b68c1a4\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"4737d227e01a437b84862fb510c36e8f\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":593967748,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":593967748,\"moves\":[],\"cursor\":0,\"version\":0,\"created_at\":\"2026-12-03T14:56:22.165488+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"attackers\",\"ply\":0,\"winner\":null,\"reason\":null,\"total_moves\":0,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":0,\"legal_moves\":[{\"source\":3,\"target\":2},{\"source\":3,\"target\":1},{\"source\":3,\"target\":4},{\"source\":3,\"target\":5},{\"source\":10,\"target\":9},{\"source\":10,\"target\":8},{\"source\":10,\"target\":7},{\"source\":10,\"target\":11},{\"source\":10,\"target\":12},{\"source\":10,\"target\":13},{\"source\":21,\"target\":14},{\"source\":21,\"target\":7},{\"source\":21,\"target\":28},{\"source\":21,\"target\":35},{\"source\":22,\"target\":15},{\"source\":22,\"target\":8},{\"source\":22,\"target\":1},{\"source\":22,\"target\":29},{\"source\":22,\"target\":36},{\"source\":22,\"target\":43},{\"source\":26,\"target\":19},{\"source\":26,\"target\":12},{\"source\":26,\"target\":5},{\"source\":26,\"target\":33},{\"source\":26,\"target\":40},{\"source\":26,\"target\":47},{\"source\":27,\"target\":20},{\"source\":27,\"target\":13},{\"source\":27,\"target\":34},{\"source\":27,\"target\":41},{\"source\":38,\"target\":37},{\"source\":38,\"target\":36},{\"source\":38,\"target\":35},{\"source\":38,\"target\":39},{\"source\":38,\"target\":40},{\"source\":38,\"target\":41},{\"source\":45,\"target\":44},{\"source\":45,\"target\":43},{\"source\":45,\"target\":46},{\"source\":45,\"target\":47}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "replay has a second authorized position",
+      "ok": true,
+      "detail": "{\"id\":\"35b9e722162d4175a41996392b68c1a4\",\"ruleset\":\"brandubh\",\"ruleset_version\":1,\"mode\":\"human-ai\",\"human_side\":\"attackers\",\"players\":{\"attackers\":{\"name\":\"Odin\",\"account_id\":\"4737d227e01a437b84862fb510c36e8f\",\"kind\":\"human\",\"config\":{},\"username\":\"Odin\",\"rune\":\"ᚠ\"},\"defenders\":{\"name\":\"Shield bearer\",\"kind\":\"ai\",\"profile_id\":\"baseline\",\"profile_name\":\"Shield bearer\",\"config\":{\"algorithm\":\"baseline\",\"seed\":593967748,\"time_limit\":1.0,\"evaluation\":\"heuristic\"},\"variant_id\":\"ai:846ed51404db4f89279a0852\",\"rune\":\"ᚢ\"}},\"advisor\":null,\"analysis_enabled\":true,\"seed\":593967748,\"moves\":[{\"source\":3,\"target\":2,\"side\":\"attackers\",\"captured\":[],\"notation\":\"d7 → c7\"}],\"cursor\":1,\"version\":1,\"created_at\":\"2026-12-03T14:56:22.165488+00:00\",\"ended_at\":null,\"recorded_result\":null,\"creation_policy\":1,\"size\":7,\"board\":[\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\"A\",\"A\",\"D\",\"K\",\"D\",\"A\",\"A\",\".\",\".\",\".\",\"D\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\",\".\",\".\",\".\",\"A\",\".\",\".\",\".\"],\"turn\":\"defenders\",\"ply\":1,\"winner\":null,\"reason\":null,\"total_moves\":1,\"recorded_winner\":null,\"recorded_reason\":null,\"recorded_plies\":1,\"legal_moves\":[{\"source\":17,\"target\":16},{\"source\":17,\"target\":15},{\"source\":17,\"target\":14},{\"source\":17,\"target\":18},{\"source\":17,\"target\":19},{\"source\":17,\"target\":20},{\"source\":23,\"target\":16},{\"source\":23,\"target\":9},{\"source\":23,\"target\":30},{\"source\":23,\"target\":37},{\"source\":23,\"target\":44},{\"source\":25,\"target\":18},{\"source\":25,\"target\":11},{\"source\":25,\"target\":4},{\"source\":25,\"target\":32},{\"source\":25,\"target\":39},{\"source\":25,\"target\":46},{\"source\":31,\"target\":30},{\"source\":31,\"target\":29},{\"source\":31,\"target\":28},{\"source\":31,\"target\":32},{\"source\":31,\"target\":33},{\"source\":31,\"target\":34}],\"captured\":{\"attackers\":0,\"defenders\":0},\"analysis\":null,\"analytics\":{\"advisor\":null,\"time_limit\":5,\"show_win_chances\":true,\"revision\":0,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}}"
+    },
+    {
+      "name": "Jarl analytics settings are saved",
+      "ok": true,
+      "detail": "{\"advisor\":{\"name\":\"Jarl advisor\",\"kind\":\"ai\",\"profile_id\":\"alpha_beta\",\"profile_name\":\"Jarl\",\"config\":{\"algorithm\":\"alpha_beta\",\"seed\":593967748,\"time_limit\":1.0,\"evaluation\":\"heuristic\",\"heuristic\":\"shield_maiden\",\"depth\":3},\"rune\":\"ᚦ\"},\"time_limit\":5.0,\"show_win_chances\":true,\"revision\":1,\"execution\":{\"mode\":\"browser_preferred\",\"browser_delivery\":true,\"browser_execution\":true,\"server_computation\":true,\"fallback\":true,\"webgpu\":false,\"offline_authorization_seconds\":900,\"limits\":{\"max_concurrent\":16,\"max_per_user\":4,\"requests_per_minute\":240}}}"
+    },
+    {
+      "name": "a valid grant and context exist before the failed lifecycle invalidation",
+      "ok": true,
+      "detail": {
+        "epoch": 1,
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2:f3ecddcc933ef130:ab67b0c808fdd6a16a571cc8:06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9",
+            "gameId": null
+          }
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "35b9e722162d4175a41996392b68c1a4",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 2,
+            "cursor": 2
+          }
+        ],
+        "catalogue": [
+          "06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9"
+        ],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:scope:4737d227e01a437b84862fb510c36e8f%3A%2Fgames%3A2716e4623ab4457d90b63ba4b68528e6%3A2%3A1%3Af3ecddcc933ef130%3Ajarl:6b1d9d9c-57ee-4fcc-aec9-06b4cbade746"
+        ]
+      }
+    },
+    {
+      "name": "logout and login invalidation both failed under the deterministic barrier",
+      "ok": true,
+      "detail": {
+        "injectedLogout": 3,
+        "injectedLogin": 4
+      }
+    },
+    {
+      "name": "durable denial evidence and the old epoch remain after the failed login",
+      "ok": true,
+      "detail": {
+        "epoch": 1,
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          },
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2:f3ecddcc933ef130:ab67b0c808fdd6a16a571cc8:06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9",
+            "gameId": null
+          }
+        ],
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:2716e4623ab4457d90b63ba4b68528e6:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "2716e4623ab4457d90b63ba4b68528e6",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "35b9e722162d4175a41996392b68c1a4",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          },
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:874529d6c9f14c1f85a6024df6254aac:2:2",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 1,
+            "gameId": "874529d6c9f14c1f85a6024df6254aac",
+            "version": 2,
+            "revision": 2,
+            "cursor": 2
+          }
+        ],
+        "catalogue": [
+          "06af9930efa1d7e769917bde7a0432ea3e17e28146a49e2d7368ca45457a0ce9"
+        ],
+        "markers": [
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:d21c22c0-d515-4365-9382-837bd6b48150",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:88b2b009-1ebc-4d33-8db4-7f18293eb072",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:scope:4737d227e01a437b84862fb510c36e8f%3A%2Fgames%3A2716e4623ab4457d90b63ba4b68528e6%3A2%3A1%3Af3ecddcc933ef130%3Ajarl:6b1d9d9c-57ee-4fcc-aec9-06b4cbade746",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:5e57b40e-ddf6-41d7-969f-06a9984fab75",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:cc73ddf7-247f-4784-b21e-f22a4220a6ee",
+          "hnefatafl-analysis-denial-v1:4737d227e01a437b84862fb510c36e8f:global:a237a1c4-f5e2-4345-9486-d85fee4e8925"
+        ]
+      }
+    },
+    {
+      "name": "the first fresh preparation reconciles the deferred invalidation",
+      "ok": true,
+      "detail": {
+        "thirdEpoch": 1,
+        "reconciledState": {
+          "epoch": 2,
+          "grants": [
+            {
+              "account": "4737d227e01a437b84862fb510c36e8f",
+              "epoch": 2,
+              "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1:f3ecddcc933ef130:jarl",
+              "gameId": null
+            }
+          ],
+          "contexts": [
+            {
+              "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1",
+              "account": "4737d227e01a437b84862fb510c36e8f",
+              "epoch": 2,
+              "gameId": "35b9e722162d4175a41996392b68c1a4",
+              "version": 2,
+              "revision": 1,
+              "cursor": 2
+            }
+          ],
+          "catalogue": [],
+          "markers": []
+        }
+      }
+    },
+    {
+      "name": "the reconciled context and grant bind to the same new epoch and current game version",
+      "ok": true,
+      "detail": {
+        "epoch": 2,
+        "contexts": [
+          {
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1",
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 2,
+            "gameId": "35b9e722162d4175a41996392b68c1a4",
+            "version": 2,
+            "revision": 1,
+            "cursor": 2
+          }
+        ],
+        "grants": [
+          {
+            "account": "4737d227e01a437b84862fb510c36e8f",
+            "epoch": 2,
+            "key": "4737d227e01a437b84862fb510c36e8f:/games:35b9e722162d4175a41996392b68c1a4:2:1:f3ecddcc933ef130:jarl",
+            "gameId": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "the reconciled first preparation survives an immediate offline restart",
+      "ok": true,
+      "detail": "Offline analysis recovery"
+    },
+    {
+      "name": "deferred-reconciliation recovery analysis succeeds offline",
+      "ok": true,
+      "detail": "Winning chances\n\nFor the current player: Attackers\n\nMove advisor\nJarl advisor\n52.4%\nHeuristic estimate · depth 3 / 3\n\n↗\nSuggested move: g4 → g5\n\nAgent estimates; draws count as half. These are not calibrated winning probabilities."
+    }
+  ],
+  "measurements": {
+    "preparationMs": 5584,
+    "freshPreparationMs": 6632
+  },
+  "command": "node /root/.local/share/pi-worktrees/20261129005530/browser-analysis-p6-worktree-20261129/scripts/verify_browser_analysis_authorization_lifecycle.mjs --base-url http://127.0.0.1:8842 --dist frontend/dist --data-dir /tmp/ii-auth-data --control-dir /tmp/ii-auth-control --output /tmp/ii-auth-report.json",
+  "probe": {
+    "file": "verify_browser_analysis_authorization_lifecycle.mjs",
+    "sha256": "209aad38f03bea949401750361ebd57e35c43d4983817e60a7617b50e68488e8"
+  }
+}

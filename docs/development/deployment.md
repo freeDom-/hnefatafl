@@ -49,6 +49,46 @@ commands, warnings and incident procedures use [Updating](../installation/updati
   sibling `retained-<id>` directory. It never silently merges arbitrary game/model
   data or downgrades the database.
 
+## Browser analysis offline resources and rollback
+
+Browser analysis remains opt-in and server-policy controlled. Runtime snapshots and
+published model artifacts live in the persistent data root outside release
+directories; the offline ECDSA signing key is `secrets/analysis-grant-key.pem` (mode
+0600, created once). Rotation renames it to
+`secrets/analysis-grant-key.previous.pem` and restarts; keep both in the data-root
+backup until the previous grants expire. Browser-side caches are optional client
+storage and never require a new server process, database or external service.
+
+- Gameplay and replay remain available under all execution policies. Server
+  analysis is available under `server_only` and bounded compatibility under
+  `browser_preferred`. The online application shell advertises
+  recovery-worker support when the deployment permits browser execution and ships
+  a recovery inventory. A controlling worker that receives an online application
+  navigation without that support retires its own registration and analysis caches.
+  Requests from documents that retain the retiring controller go directly to the
+  origin. Registration, shell and pin caches are bound to the content-hashed build.
+  Installation verifies the matching shell and updates wait while older clients
+  hold control. The worker serves allowlisted, integrity-checked runtime assets
+  and preserves the security headers of the cached shell.
+- Runtime identity changes never mix assets. A previous verified snapshot remains
+  available for rollback; activation only publishes readiness after all mandatory
+  bytes are verified.
+- Rolling back to a Phase 5-compatible release keeps browser analysis working from
+  its existing runtime and model path. The earlier shell omits recovery-worker
+  support, so the first observed online application navigation retires the
+  Phase 6 worker before it can apply its pin protocol to the Phase 5 runtime.
+  Retirement is scoped to the analysis worker and its Cache Storage resources.
+- Updating the application or runtime does not extend an offline authorization.
+  Grants expire at their immutable server-issued deadline; reconnection always
+  revalidates against the current account, game, policy, runtime and publication.
+- Clearing site data, browser eviction or quota exhaustion is reported by the
+  analysis surface and recovered online by the normal verified download/authorize
+  path. Offline, the affected position is explicitly unavailable rather than
+  silently executed with missing, weaker or incompatible resources.
+
+Operational commands remain in [Updating](../installation/updating.md); runtime
+staging is in [Installation](../installation/installation.md#browser-local-analysis-distribution-optional).
+
 ## Invariants
 
 Preserve data over code convenience. Never force a schema downgrade, bypass the

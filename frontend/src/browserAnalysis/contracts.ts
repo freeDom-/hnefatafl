@@ -284,6 +284,8 @@ export interface RuntimeDisposalOutcome {
   transfers: number;
   queued: number;
   cacheVerifications: number;
+  /** Runtime Cache Storage verifications, evictions and writes still settling. */
+  cacheOperations?: number;
 }
 
 export interface ModelDownloadResult {
