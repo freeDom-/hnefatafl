@@ -6,7 +6,7 @@
  * login path and the production invalidation module:
  *
  *  A1. A valid offline grant is prepared. The persisted invalidation transaction
- *      is forced to fail through a deterministic in-page IndexedDB barrier, the
+ *      is forced to fail through a native IndexedDB transaction abort, the
  *      fail-closed marker survives and the obsolete grant remains persisted.
  *      After the barrier is removed the account genuinely re-authenticates
  *      through the login form, which repeats the invalidation and clears the
@@ -26,6 +26,11 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  invalidationBarrierKey,
+  observeAuthorizationTransactions,
+  readAuthorizationState,
+} from './browser_analysis_authorization_observation.mjs';
 import {
   assertControlFile,
   assertProbeTarget,
@@ -47,6 +52,7 @@ rejectUnknownArguments([
   'ruleset',
   'account-mail',
   'residual-only',
+  'group',
 ]);
 
 function argument(name, fallback = null) {
@@ -60,6 +66,12 @@ const output = argument('output');
 const controlArgument = argument('control-dir');
 const dataArgument = argument('data-dir');
 const ruleset = argument('ruleset', 'brandubh');
+const residualOnly = process.argv.includes('--residual-only');
+const group = argument('group', residualOnly ? 'residual' : 'all');
+if ((residualOnly && group !== 'residual') || ![
+  'all', 'legacy', 'failed-classical', 'failed-neural', 'controlled-lifecycle', 'residual',
+  'invalidation-context',
+].includes(group)) throw new Error('Unknown or conflicting authorization scenario group');
 const password = probePassword();
 if (!controlArgument || !dataArgument) {
   throw new Error('--control-dir and --data-dir are required for a validated probe target');
@@ -74,7 +86,6 @@ const faultFile = await assertControlFile({
   role: 'asset fault',
 });
 const accountMail = argument('account-mail');
-const residualOnly = process.argv.includes('--residual-only');
 if (accountMail) {
   await assertControlFile({ controlDir, filePath: resolve(accountMail), role: 'account mail' });
 }
@@ -90,13 +101,48 @@ const profile = profileHandle.path;
 const { chromium } = await import(
   pathToFileURL(resolve('frontend/node_modules/playwright/index.mjs')).href
 );
-const launchBrowser = () =>
-  chromium.launchPersistentContext(profile, {
+let browserNumber = 0;
+async function launchBrowser() {
+  const browser = await chromium.launchPersistentContext(profile, {
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
     args: ['--disable-dev-shm-usage', '--renderer-process-limit=3'],
     ignoreDefaultArgs: ['--disable-back-forward-cache'],
   });
+  const browserContext = ++browserNumber;
+  const startup = browser.pages();
+  report.launches.push({ browserContext, pages: startup.map((page) => {
+    const url = new URL(page.url());
+    return url.origin === 'null' ? url.protocol + url.pathname : url.pathname;
+  }) });
+  const pages = new WeakMap();
+  let pageNumber = 0;
+  await browser.exposeBinding('__recordAuthorizationTransaction', ({ page }, event) => {
+    if (!pages.has(page)) pages.set(page, ++pageNumber);
+    report.transactions.observed++;
+    if (report.transactions.events.length < 2048) {
+      report.transactions.events.push({ browserContext, page: pages.get(page), ...event });
+    }
+  });
+  const observationOptions = {
+    origin: new URL(baseUrl).origin,
+    barrierKey: invalidationBarrierKey,
+  };
+  await browser.addInitScript(observeAuthorizationTransactions, observationOptions);
+  for (const page of startup) {
+    if (new URL(page.url()).origin === baseUrl) {
+      await page.evaluate(observeAuthorizationTransactions, observationOptions);
+    }
+  }
+  browser.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.origin === baseUrl && request.method() === 'POST' &&
+      /^\/api\/(?:games|history\/online)\/[^/]+\/analysis$/.test(url.pathname)) {
+      report.optionalServerRequests++;
+    }
+  });
+  return browser;
+}
 const manifest = JSON.parse(await readFile(resolve(dist, '.vite', 'manifest.json'), 'utf8'));
 const invalidationChunk = manifest['src/browserAnalysis/sessionInvalidation.ts']?.file;
 if (!invalidationChunk) throw new Error('The sessionInvalidation chunk is not in the build');
@@ -107,6 +153,7 @@ const report = {
   schema: 1,
   scenario: 'Production authorization lifecycle and deferred authentication',
   residualOnly,
+  group,
   baseUrl,
   dataDir,
   target: {
@@ -123,6 +170,9 @@ const report = {
   phases: {},
   checks: [],
   measurements: {},
+  launches: [],
+  transactions: { observed: 0, events: [] },
+  optionalServerRequests: 0,
 };
 report.command = process.argv.map((value, index) => (index === 0 ? 'node' : value)).join(' ');
 const probeFile = fileURLToPath(import.meta.url);
@@ -131,6 +181,9 @@ report.probe = {
   sha256: createHash('sha256').update(await readFile(probeFile)).digest('hex'),
   observationSha256: createHash('sha256')
     .update(await readFile(new URL('./browser_analysis_probe_observation.mjs', import.meta.url)))
+    .digest('hex'),
+  authorizationObservationSha256: createHash('sha256')
+    .update(await readFile(new URL('./browser_analysis_authorization_observation.mjs', import.meta.url)))
     .digest('hex'),
 };
 const failures = [];
@@ -149,6 +202,19 @@ const log = (...values) => console.error('[authorization-lifecycle]', ...values)
 let context = null;
 let session = null;
 
+async function closeProbeBrowser() {
+  if (!context) return;
+  // A persistent Chromium profile can restore any application documents left
+  // open at shutdown. The test owns its tabs and opens the exact restart route
+  // explicitly. Leaving an earlier document open could produce unobserved work
+  // before offline mode or the transaction observer is installed.
+  for (const page of context.pages()) {
+    if (new URL(page.url()).origin === baseUrl) await page.close();
+  }
+  await context.close();
+  context = null;
+}
+
 function headers() {
   return {
     Origin: baseUrl,
@@ -157,7 +223,15 @@ function headers() {
   };
 }
 
-async function loginApi() {
+async function ensureFixtureSession() {
+  const existing = await context.request.get(`${baseUrl}/api/auth/me`);
+  if (existing.ok()) {
+    session = await existing.json();
+    return session;
+  }
+  if (![401, 403].includes(existing.status())) {
+    throw new Error(`Fixture session lookup failed: ${existing.status()}`);
+  }
   const response = await context.request.post(`${baseUrl}/api/auth/login`, {
     data: { identity: 'Odin', password },
     headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
@@ -271,83 +345,77 @@ async function openAnalytics(page) {
   }
 }
 
-const readState = (page, account) =>
-  page.evaluate(async (accountId) => {
-    const readStore = (store) =>
-      new Promise((resolve) => {
-        const open = indexedDB.open('hnefatafl-browser-analysis');
-        open.onsuccess = () => {
-          try {
-            const request = open.result.transaction(store, 'readonly').objectStore(store).getAll();
-            request.onsuccess = () => resolve(request.result ?? []);
-            request.onerror = () => resolve([]);
-          } catch {
-            resolve([]);
-          }
-        };
-        open.onerror = () => resolve([]);
-      });
-    const grants = await readStore('grants');
-    const contexts = await readStore('contexts');
-    const metadata = await readStore('metadata');
-    const epoch = metadata.find((entry) => entry.key === `epoch:${accountId}`);
-    const catalogue = metadata.find((entry) => entry.key === `models:${accountId}`);
-    const markers = [];
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (key && key.startsWith(`hnefatafl-analysis-denial-v1:${accountId}`))
-        markers.push(key);
-    }
-    return {
-      epoch: typeof epoch?.epoch === 'number' ? epoch.epoch : 0,
-      grants: grants.map((grant) => ({
-        account: grant.account ?? null,
-        epoch: grant.epoch ?? null,
-        key: String(grant.key ?? ''),
-        gameId: grant.gameId ?? null,
-        issuedAt: grant.issuedAt ?? null,
-        expiresAt: grant.expiresAt ?? null,
-        signature: grant.grant?.sig ?? null,
-      })),
-      contexts: contexts.map((context) => ({
-        key: String(context.key ?? ''),
-        account: context.account ?? null,
-        epoch: typeof context.epoch === 'number' ? context.epoch : null,
-        gameId: context.gameId ?? null,
-        version: context.version ?? null,
-        revision: context.revision ?? null,
-        cursor: context.cursor ?? null,
-      })),
-      catalogue: Array.isArray(catalogue?.models)
-        ? catalogue.models.map((model) => model?.onnx_sha256 ?? null)
-        : [],
-      markers,
-    };
-  }, account);
+const readState = (page, account) => page.evaluate(readAuthorizationState, account);
 
-const installIndexedDbFailure = (page) =>
-  page.evaluate(() => {
-    const original = IDBDatabase.prototype.transaction;
-    window.__ggInjected = 0;
+const setInvalidationBarrier = (page, label, initiatingDocumentOnly = false) => page.evaluate(({
+  key, label, initiatingDocumentOnly,
+}) => {
+  if (label === null) localStorage.removeItem(key);
+  else localStorage.setItem(key, JSON.stringify({
+    label,
+    documentId: initiatingDocumentOnly ? globalThis.__authorizationProbeDocument : null,
+  }));
+}, { key: invalidationBarrierKey, label, initiatingDocumentOnly });
+
+async function waitForInvalidationFailures(label) {
+  const deadline = Date.now() + 30_000;
+  let previousCount = 0;
+  let quietSince = Date.now();
+  while (Date.now() < deadline) {
+    const events = report.transactions.events.filter((event) => event.barrier === label);
+    if (events.length !== previousCount) {
+      previousCount = events.length;
+      quietSince = Date.now();
+    }
+    const attempts = events.filter((event) => event.outcome === 'attempt');
+    if (attempts.length && Date.now() - quietSince >= 350 && attempts.every((attempt) =>
+      events.some((event) => event.documentId === attempt.documentId &&
+        event.sequence === attempt.sequence && event.outcome !== 'attempt'))) return events;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`The ${label} invalidation attempts did not settle`);
+}
+
+const allFailed = (events) => events.some((event) => event.outcome === 'abort') &&
+  events.every((event) => event.outcome !== 'commit');
+
+async function verifyInspectionAbort(page, accountId) {
+  await page.evaluate(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    const close = IDBDatabase.prototype.close;
+    let inspected;
+    let closures = 0;
     IDBDatabase.prototype.transaction = function (...args) {
-      const [stores, mode] = args;
-      if (
-        this.name === 'hnefatafl-browser-analysis' && mode === 'readwrite' &&
-        Array.isArray(stores) && stores.length === 3 &&
-        ['metadata', 'grants', 'contexts'].every((name) => stores.includes(name))
-      ) {
-        window.__ggInjected += 1;
-        throw new Error('Injected IndexedDB invalidation transaction failure');
+      const tx = transaction.apply(this, args);
+      if (!inspected && this.name === 'hnefatafl-browser-analysis' &&
+        tx.mode === 'readonly' && tx.objectStoreNames.length === 3) {
+        inspected = this;
+        queueMicrotask(() => tx.abort());
       }
-      return original.apply(this, args);
+      return tx;
     };
-    window.__ggRestoreIndexedDb = () => {
-      IDBDatabase.prototype.transaction = original;
+    IDBDatabase.prototype.close = function () {
+      if (this === inspected) closures++;
+      close.call(this);
+    };
+    globalThis.__finishAuthorizationInspection = () => {
+      IDBDatabase.prototype.transaction = transaction;
+      IDBDatabase.prototype.close = close;
+      return closures;
     };
   });
-
-const restoreIndexedDb = (page) => page.evaluate(() => window.__ggRestoreIndexedDb?.());
-const injectedCount = (page) => page.evaluate(() => window.__ggInjected ?? 0);
+  let error;
+  let closures;
+  try {
+    await readState(page, accountId);
+  } catch (failure) {
+    error = failure.message;
+  } finally {
+    closures = await page.evaluate(() => globalThis.__finishAuthorizationInspection());
+  }
+  check('an aborted native inspection reports failure and closes its database connection',
+    /Authorization state inspection aborted/.test(error ?? '') && closures === 1, { error, closures });
+}
 
 async function addScopedDenial(page, account, scope) {
   await page.evaluate(
@@ -447,7 +515,7 @@ async function verifyExactScope(accountId) {
   require_('two exact replay scopes have genuine signed grants', original?.signature && other?.signature, prepared);
   await addScopedDenial(page, accountId, original.key);
   await unrelatedPage.close();
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(30000);
   await context.setOffline(true);
@@ -459,7 +527,7 @@ async function verifyExactScope(accountId) {
     negativeResponse.headers()['x-hnefatafl-offline-recovery'] === '1' &&
       await recoveryBoard(negative).count() === 0 && denied.markers.length > 0, denied);
   await context.setOffline(false);
-  await loginApi();
+  await ensureFixtureSession();
   const owner = await context.newPage();
   await owner.goto(baseUrl + '/dashboard');
   await authenticated(owner);
@@ -478,7 +546,7 @@ async function verifyExactScope(accountId) {
     await scopedDenied(freshPage, accountId, other.key) &&
       after.markers.length === 1 && before.markers.includes(after.markers[0]), after.markers);
 
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(30000);
   await context.setOffline(true);
@@ -699,7 +767,7 @@ async function verifyOriginatingLogout(accountId, gameId) {
       runningTrace.some(({ type }) => type === 'terminated') &&
       await recoveryBoard(running).count() === 0 && requests.length === 0);
 
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(30000);
   const restarted = await context.newPage();
@@ -713,7 +781,7 @@ async function verifyOriginatingLogout(accountId, gameId) {
       restartedState.epoch === committed.epoch && await recoveryBoard(restarted).count() === 0 &&
       offlineShell.headers()['x-hnefatafl-offline-recovery'] === '1');
   await context.setOffline(false);
-  await loginApi();
+  await ensureFixtureSession();
   const afterMetrics = (await getJson('/api/analysis/metrics')).counters;
   report.phases.originatingLogout.afterMetrics = afterMetrics;
   check('genuine revocation preserves optional server counters',
@@ -929,7 +997,7 @@ async function verifyDeferredAuthentication(accountId, gameId, otherAccount) {
   await startup.close();
   await rm(faultFile, { force: true });
 
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(30000);
   const denied = await context.newPage();
@@ -974,20 +1042,20 @@ async function verifyPriorRegression(accountId) {
   );
   const oldGrantKeys = prepared.grants.map((grant) => grant.key);
   const oldEpoch = prepared.epoch;
+  await verifyInspectionAbort(page, accountId);
 
   log('A1: logout with the persisted invalidation transaction forced to fail');
   await page.goto(`${baseUrl}/`, { waitUntil: 'load' });
   await authenticated(page);
-  await installIndexedDbFailure(page);
+  await setInvalidationBarrier(page, 'legacy-logout');
   await page.getByRole('button', { name: /Account menu for/ }).click();
   await page.getByRole('menuitem', { name: 'Log out' }).click();
   await page.getByLabel('Username or email').waitFor({ timeout: 120_000 });
-  await page.waitForTimeout(800);
-  const injected = await injectedCount(page);
+  const injected = await waitForInvalidationFailures('legacy-logout');
   const afterFailure = await readState(page, accountId);
-  await restoreIndexedDb(page);
+  await setInvalidationBarrier(page, null);
   report.phases.failedInvalidation = { injected };
-  check('the deterministic IndexedDB barrier fired', injected > 0, { injected });
+  check('the deterministic IndexedDB barrier rolled back real writes', allFailed(injected), injected);
   check(
     'the fail-closed denial marker survives the failed logout invalidation',
     afterFailure.markers.length >= 1,
@@ -1024,7 +1092,7 @@ async function verifyPriorRegression(accountId) {
   );
 
   log('A1: offline restart before fresh authorization must not restore recovery');
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -1038,12 +1106,12 @@ async function verifyPriorRegression(accountId) {
     !/Offline analysis recovery/.test(deniedHeading),
     deniedHeading,
   );
-  await context.close();
+  await closeProbeBrowser();
 
   log('A1: fresh applicable authorization with an immediate offline restart');
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
-  await loginApi();
+  await ensureFixtureSession();
   page = await context.newPage();
   await page.goto(`${baseUrl}/games/${gameId}`, { waitUntil: 'load' });
   await authenticated(page);
@@ -1085,7 +1153,7 @@ async function verifyPriorRegression(accountId) {
   );
   // No reload, analysis request or preparation between this preparation and the
   // restart: the first fresh preparation itself must survive.
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -1120,12 +1188,12 @@ async function verifyPriorRegression(accountId) {
       offlineResponses.slice(0, 5),
     );
   }
-  await context.close();
+  await closeProbeBrowser();
 
   log('A1: second prepared replay and unrelated denied scope');
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
-  await loginApi();
+  await ensureFixtureSession();
   const secondGame = await createGame();
   const secondGameId = secondGame.id;
   page = await context.newPage();
@@ -1211,7 +1279,7 @@ async function verifyPriorRegression(accountId) {
   }
 
   log('A1c: unrelated denied replay across a complete browser restart');
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -1239,274 +1307,196 @@ async function verifyPriorRegression(accountId) {
     /Offline analysis recovery/.test(allowedHeading),
     allowedHeading,
   );
-  await context.close();
+  await closeProbeBrowser();
 
-  log('A1a: deferred reconciliation after a failed login invalidation');
-  context = await launchBrowser();
-  context.setDefaultTimeout(120_000);
-  await loginApi();
-  const thirdGame = await createGame();
-  const thirdGameId = thirdGame.id;
-  const thirdPage = await context.newPage();
-  await thirdPage.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
-  await authenticated(thirdPage);
-  await openAnalytics(thirdPage);
-  const thirdPrepared = await readState(thirdPage, accountId);
-  const thirdEpoch = thirdPrepared.epoch;
-  require_(
-    'a valid grant and context exist before the failed lifecycle invalidation',
-    thirdPrepared.grants.length >= 1 &&
-      thirdPrepared.contexts.some((context) => context.gameId === thirdGameId),
-    thirdPrepared,
-  );
-  await installIndexedDbFailure(thirdPage);
-  await thirdPage.getByRole('button', { name: /Account menu for/ }).click();
-  await thirdPage.getByRole('menuitem', { name: 'Log out' }).click();
-  await thirdPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
-  await thirdPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, undefined, { timeout: 30_000 });
-  const injectedLogout = await injectedCount(thirdPage);
-  await thirdPage.getByLabel('Username or email').fill('Odin');
-  await thirdPage.getByLabel('Password').fill(password);
-  await thirdPage.getByRole('button', { name: 'Log in' }).click();
-  await authenticated(thirdPage);
-  await thirdPage
-    .waitForFunction(
-      (previous) => (window.__ggInjected ?? 0) > previous,
-      injectedLogout,
-      { timeout: 30_000 },
-    )
-    .catch(() => undefined);
-  const injectedLogin = await injectedCount(thirdPage);
-  const afterFailedLogin = await readState(thirdPage, accountId);
-  await restoreIndexedDb(thirdPage);
-  report.phases.failedLoginInvalidation = { injectedLogout, injectedLogin, afterFailedLogin };
-  check(
-    'logout and login invalidation both failed under the deterministic barrier',
-    injectedLogin > injectedLogout,
-    { injectedLogout, injectedLogin },
-  );
-  check(
-    'durable denial evidence and the old epoch remain after the failed login',
-    afterFailedLogin.markers.length >= 1 &&
-      afterFailedLogin.epoch === thirdEpoch &&
-      afterFailedLogin.grants.length >= 1,
-    afterFailedLogin,
-  );
-  await thirdPage.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
-  await authenticated(thirdPage);
-  await openAnalytics(thirdPage);
-  const reconciledState = await readState(thirdPage, accountId);
-  const currentThird = await getJson(`/api/games/${thirdGameId}`);
-  report.phases.deferredReconciliation = reconciledState;
-  check(
-    'the first fresh preparation reconciles the deferred invalidation',
-    reconciledState.markers.length === 0 && reconciledState.epoch > thirdEpoch,
-    { thirdEpoch, reconciledState },
-  );
-  check(
-    'the reconciled context and grant bind to the same new epoch and current game version',
-    reconciledState.contexts.length >= 1 &&
-      reconciledState.contexts.every(
-        (context) =>
-          context.epoch === reconciledState.epoch &&
-          context.gameId === thirdGameId &&
-          context.version === currentThird.version,
-      ) &&
-      reconciledState.grants.length >= 1 &&
-      reconciledState.grants.every((grant) => grant.epoch === reconciledState.epoch),
-    {
-      epoch: reconciledState.epoch,
-      contexts: reconciledState.contexts,
-      grants: reconciledState.grants,
-    },
-  );
-  await context.close();
-  context = await launchBrowser();
-  context.setDefaultTimeout(120_000);
-  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
-  const deferredOffline = await context.newPage();
-  await deferredOffline.goto(`${baseUrl}/games/${thirdGameId}`, { waitUntil: 'load' });
-  await recoveryBoard(deferredOffline).or(deferredOffline.getByLabel('Username or email')).first()
-    .waitFor({ timeout: 120_000 });
-  const deferredHeading = (await deferredOffline.locator('h1').first().textContent()) ?? '';
-  report.phases.deferredOfflineRestart = { heading: deferredHeading };
-  check(
-    'the reconciled first preparation survives an immediate offline restart',
-    /Offline analysis recovery/.test(deferredHeading),
-    deferredHeading,
-  );
-  if (/Offline analysis recovery/.test(deferredHeading)) {
-    await deferredOffline.getByRole('button', { name: 'Analyze this position' }).click();
-    await deferredOffline
-      .waitForSelector('.agent-estimate', { timeout: 180_000 })
-      .catch(() => undefined);
-    const text = await deferredOffline.locator('.agent-analysis').innerText();
-    check(
-      'deferred-reconciliation recovery analysis succeeds offline',
-      /Heuristic estimate/.test(text),
-      text.slice(0, 300),
-    );
-  }
+}
 
-  log('A1b: neural failed-invalidation restart');
-  await context.close();
-  context = await launchBrowser();
-  context.setDefaultTimeout(120_000);
-  await loginApi();
-  const neuralModels = await getJson('/api/browser-analysis/models');
-  const neuralPublished = neuralModels.models?.[0];
-  require_('a published neural smoke model is available', Boolean(neuralPublished?.registered_model_ids?.[0]), neuralModels);
-  const neuralGame = await createGame();
-  const neuralGameId = neuralGame.id;
-  await context.request.put(`${baseUrl}/api/games/${neuralGameId}/analytics`, {
-    data: {
-      advisor: {
-        name: neuralPublished.display_name,
-        profile_id: 'neural',
-        config: {
-          algorithm: 'neural',
-          model_id: neuralPublished.registered_model_ids[0],
-          search_wrapper: 'mcts',
-          iterations: 32,
-          time_limit: 1,
-          temperature: 0,
+async function verifyFailedInvalidation(accountId, neural, initiatingDocumentOnly = false) {
+  const label = neural ? 'neural' : 'classical';
+  const phase = report.phases[label] = {};
+  const beforeMetrics = (await getJson('/api/analysis/metrics')).counters;
+  const beforeRequests = report.optionalServerRequests;
+  const { id: gameId } = await createGame();
+  let model = null;
+  if (neural) {
+    model = (await getJson('/api/browser-analysis/models')).models?.[0];
+    require_('the published neural smoke model is available', Boolean(model?.registered_model_ids?.[0]));
+    const saved = await context.request.put(`${baseUrl}/api/games/${gameId}/analytics`, {
+      headers: headers(),
+      data: {
+        advisor: {
+          name: model.display_name,
+          profile_id: 'neural',
+          config: {
+            algorithm: 'neural', model_id: model.registered_model_ids[0],
+            search_wrapper: 'mcts', iterations: 32, time_limit: 1, temperature: 0,
+          },
         },
+        time_limit: 5, show_win_chances: true,
       },
-      time_limit: 5,
-      show_win_chances: true,
-    },
-    headers: headers(),
-  });
-  const neuralPage = await context.newPage();
-  await neuralPage.goto(`${baseUrl}/games/${neuralGameId}`, { waitUntil: 'load' });
-  await authenticated(neuralPage);
-  await openAnalytics(neuralPage);
-  const neuralPrepared = await readState(neuralPage, accountId);
-  const neuralEpoch = neuralPrepared.epoch;
-  report.phases.neuralPrepared = neuralPrepared;
-  check(
-    'a valid neural canonical context and catalogue exist',
-    neuralPrepared.contexts.some((context) => context.gameId === neuralGameId) &&
-      neuralPrepared.catalogue.includes(neuralPublished.onnx_sha256),
-    neuralPrepared,
-  );
-  await installIndexedDbFailure(neuralPage);
-  await neuralPage.getByRole('button', { name: /Account menu for/ }).click();
-  await neuralPage.getByRole('menuitem', { name: 'Log out' }).click();
-  await neuralPage.getByLabel('Username or email').waitFor({ timeout: 120_000 });
-  await neuralPage.waitForFunction(() => (window.__ggInjected ?? 0) > 0, undefined, { timeout: 30_000 });
-  const neuralLogoutInjected = await injectedCount(neuralPage);
-  await neuralPage.getByLabel('Username or email').fill('Odin');
-  await neuralPage.getByLabel('Password').fill(password);
-  await neuralPage.getByRole('button', { name: 'Log in' }).click();
-  await authenticated(neuralPage);
-  await neuralPage
-    .waitForFunction(
-      (previous) => (window.__ggInjected ?? 0) > previous,
-      neuralLogoutInjected,
-      { timeout: 30_000 },
-    )
-    .catch(() => undefined);
-  const neuralLoginInjected = await injectedCount(neuralPage);
-  const neuralAfterFailure = await readState(neuralPage, accountId);
-  await restoreIndexedDb(neuralPage);
-  report.phases.neuralAfterFailure = { neuralLogoutInjected, neuralLoginInjected, neuralAfterFailure };
-  check(
-    'neural logout and login invalidation both failed under the barrier',
-    neuralLoginInjected > neuralLogoutInjected &&
-      neuralAfterFailure.markers.length >= 1 &&
-      neuralAfterFailure.epoch === neuralEpoch,
-    { neuralLogoutInjected, neuralLoginInjected, neuralEpoch },
-  );
-  await neuralPage.goto(`${baseUrl}/games/${neuralGameId}`, { waitUntil: 'load' });
-  await authenticated(neuralPage);
-  await openAnalytics(neuralPage);
-  const neuralReconciled = await readState(neuralPage, accountId);
-  report.phases.neuralReconciled = neuralReconciled;
-  const neuralGrant = neuralReconciled.grants.find(
-    (grant) =>
-      grant.key.includes(neuralGameId) &&
-      grant.key.includes(neuralPublished.onnx_sha256),
-  );
-  check(
-    'the first fresh neural preparation reconciles and persists an epoch-bound exact neural grant',
-    neuralReconciled.markers.length === 0 &&
-      neuralReconciled.epoch > neuralEpoch &&
-      Boolean(neuralGrant) &&
-      neuralGrant.epoch === neuralReconciled.epoch &&
-      neuralReconciled.catalogue.includes(neuralPublished.onnx_sha256) &&
-      neuralReconciled.contexts.some(
-        (context) =>
-          context.gameId === neuralGameId && context.epoch === neuralReconciled.epoch,
-      ),
-    {
-      epoch: neuralReconciled.epoch,
-      grant: neuralGrant,
-      catalogue: neuralReconciled.catalogue,
-      expected: neuralPublished.onnx_sha256,
-    },
-  );
-  const neuralMetricsBefore = (await getJson('/api/analysis/metrics')).counters;
-  await context.close();
-  context = await launchBrowser();
-  context.setDefaultTimeout(120_000);
-  await context.route('**/api/**', (route) => route.abort('connectionfailed'));
-  const neuralOffline = await context.newPage();
-  await neuralOffline.addInitScript(holdProbe);
-  const neuralResponses = [];
-  neuralOffline.on('response', (response) => {
-    if (response.url().includes('/api/') && response.ok()) neuralResponses.push(response.url());
-  });
-  await neuralOffline.goto(`${baseUrl}/games/${neuralGameId}`, { waitUntil: 'load' });
-  await neuralOffline.waitForSelector('h1', { timeout: 120_000 });
-  const neuralHeading = (await neuralOffline.locator('h1').first().textContent()) ?? '';
-  report.phases.neuralOffline = { heading: neuralHeading };
-  check(
-    'the reconciled neural preparation restores recovery immediately',
-    /Offline analysis recovery/.test(neuralHeading),
-    neuralHeading,
-  );
-  if (/Offline analysis recovery/.test(neuralHeading)) {
-    await neuralOffline.getByRole('button', { name: 'Analyze this position' }).click();
-    await neuralOffline
-      .waitForSelector('.agent-estimate', { timeout: 180_000 })
-      .catch(() => undefined);
-    const text = await neuralOffline.locator('.agent-analysis').innerText();
-    const local = await neuralOffline.evaluate(() => window.__iiLocal);
-    report.phases.neuralExecution = { text: text.slice(0, 400), local };
-    check(
-      'offline neural MCTS executes with the exact published model',
-      /Neural search estimate/.test(text) && /32 simulations/.test(text),
-      text.slice(0, 300),
-    );
-    check(
-      'the neural search actually executed locally',
-      (local?.searches ?? 0) >= 1 ||
-        (local?.held ?? 0) >= 1 ||
-        (local?.actions ?? []).some((action) => /infer|analysis/i.test(action)),
-      local,
-    );
-    check(
-      'the neural recovery analysis needed no successful API response',
-      neuralResponses.length === 0,
-      neuralResponses.slice(0, 5),
-    );
+    });
+    require_('the exact published neural advisor is saved', saved.ok());
   }
-  await context.close();
-  context = await launchBrowser();
-  context.setDefaultTimeout(120_000);
-  await loginApi();
-  const neuralMetricsAfter = (await getJson('/api/analysis/metrics')).counters;
-  check(
-    'the neural lifecycle added no optional server analysis computation',
-    (neuralMetricsAfter.admitted ?? 0) === (neuralMetricsBefore.admitted ?? 0) &&
-      (neuralMetricsAfter.fallback_request ?? 0) === (neuralMetricsBefore.fallback_request ?? 0),
-    { neuralMetricsBefore, neuralMetricsAfter },
-  );
+  const game = await getJson(`/api/games/${gameId}`);
+  const settings = await getJson(`/api/games/${gameId}/analytics`);
+  const runtimeId = (await getJson('/api/browser-analysis/availability')).runtime.runtime_id;
+  phase.identity = { gameId, runtimeId, publicationId: model?.publication_id ?? null };
+  const boundGrant = (state) => {
+    const grant = state.grants.find((row) => row.account === accountId &&
+      row.gameId === gameId && row.version === game.version && row.revision === settings.revision &&
+      row.epoch === state.epoch && row.runtimeId === runtimeId &&
+      row.modelSha256 === (model?.onnx_sha256 ?? null) &&
+      row.modelPublicationId === (model?.publication_id ?? null));
+    const boundContext = state.contexts.some((row) => row.account === accountId &&
+      row.gameId === gameId && row.version === game.version && row.revision === settings.revision &&
+      row.epoch === state.epoch && row.positionKey);
+    if (!grant?.signature || !boundContext || !(grant.expiresAt > grant.issuedAt)) return null;
+    if (model && !state.cataloguePublications.some(({ publicationId, sha256 }) =>
+      publicationId === model.publication_id && sha256 === model.onnx_sha256)) return null;
+    const ready = state.readiness.filter((row) => row.runtimeId === runtimeId &&
+      row.storageGeneration === grant.storageGeneration).map((row) => row.group);
+    return ['base', 'recovery', ...(neural ? ['neural'] : [])].every((item) => ready.includes(item))
+      ? grant : null;
+  };
 
+  log(`${label}: prepare the exact replay and a second genuine authenticated document`);
+  let page = await context.newPage();
+  const gameUrl = `${baseUrl}/games/${gameId}`;
+  await page.goto(gameUrl);
+  await authenticated(page);
+  await openAnalytics(page);
+  const prepared = phase.prepared = await waitForState(page, accountId, boundGrant, 30_000);
+  const original = boundGrant(prepared);
+  require_('the exact signed grant, canonical context and runtime readiness were persisted', original, prepared);
+  await page.goto(`${baseUrl}/dashboard`);
+  await authenticated(page);
+  const peer = await context.newPage();
+  await peer.goto(`${baseUrl}/dashboard`);
+  await authenticated(peer);
+  await page.bringToFront();
+
+  const responseFor = (path, method, tab = page) => tab.waitForResponse((response) =>
+    new URL(response.url()).pathname === path && response.request().method() === method);
+  const logoutLabel = `${label}-logout`;
+  const loginLabel = `${label}-login`;
+  await setInvalidationBarrier(page, logoutLabel, initiatingDocumentOnly);
+  const logout = responseFor('/api/auth/logout', 'POST');
+  await page.getByRole('button', { name: /Account menu for/ }).click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  const logoutStatus = (await logout).status();
+  await page.getByLabel('Username or email').waitFor();
+  await peer.bringToFront();
+  await peer.getByLabel('Username or email').waitFor();
+  const logoutEvents = await waitForInvalidationFailures(logoutLabel);
+  phase.logout = { status: logoutStatus, events: logoutEvents, state: await readState(page, accountId) };
+  if (initiatingDocumentOnly) {
+    const rolledBack = logoutEvents.find((event) => event.injected && event.outcome === 'abort');
+    const committed = logoutEvents.find((event) => !event.injected && event.outcome === 'commit');
+    check('a peer session rejection can legitimately advance the epoch with a page-only fault',
+      logoutStatus === 200 && rolledBack && committed && rolledBack.documentId !== committed.documentId &&
+        phase.logout.state.epoch > prepared.epoch &&
+        !phase.logout.state.grants.some((grant) => grant.signature === original.signature), phase.logout);
+    return;
+  }
+  require_('genuine logout and a peer session rejection both rolled back their invalidations',
+    logoutStatus === 200 && allFailed(logoutEvents) &&
+      new Set(logoutEvents.map(({ documentId }) => documentId)).size >= 2, phase.logout);
+  check('the old epoch, exact grant and durable denial survive failed logout',
+    phase.logout.state.epoch === prepared.epoch && phase.logout.state.markers.length > 0 &&
+      boundGrant(phase.logout.state)?.signature === original.signature, phase.logout.state);
+
+  await page.bringToFront();
+  await setInvalidationBarrier(page, loginLabel);
+  const login = responseFor('/api/auth/login', 'POST');
+  await page.getByLabel('Username or email').fill('Odin');
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Log in' }).click();
+  const loginStatus = (await login).status();
+  await authenticated(page);
+  const loginEvents = await waitForInvalidationFailures(loginLabel);
+  phase.login = { status: loginStatus, events: loginEvents, state: await readState(page, accountId) };
+  require_('genuine login also attempted and rolled back the account invalidation',
+    loginStatus === 200 && allFailed(loginEvents), phase.login);
+  check('the exact grant, epoch and denial survive failed login in one database snapshot',
+    phase.login.state.epoch === prepared.epoch && phase.login.state.markers.length > 0 &&
+      boundGrant(phase.login.state)?.signature === original.signature, phase.login.state);
+
+  await closeProbeBrowser();
+  context = await launchBrowser();
+  context.setDefaultTimeout(90_000);
+  await context.setOffline(true);
+  page = await context.newPage();
+  const deniedShell = await page.goto(gameUrl);
+  await page.getByLabel('Username or email').waitFor();
+  phase.deniedRestart = await readState(page, accountId);
+  check('the durable marker prevents obsolete recovery after a full offline restart',
+    deniedShell.headers()['x-hnefatafl-offline-recovery'] === '1' &&
+      await recoveryBoard(page).count() === 0 && phase.deniedRestart.epoch === prepared.epoch &&
+      phase.deniedRestart.markers.length > 0 &&
+      boundGrant(phase.deniedRestart)?.signature === original.signature, phase.deniedRestart);
+
+  await setInvalidationBarrier(page, null);
+  await context.setOffline(false);
+  await ensureFixtureSession();
+  await page.goto(gameUrl);
+  await authenticated(page);
+  await openAnalytics(page);
+  const reconciled = phase.reconciled = await waitForState(page, accountId,
+    (state) => state.epoch > prepared.epoch && state.markers.length === 0 && boundGrant(state), 30_000);
+  const fresh = boundGrant(reconciled);
+  require_('the first fresh preparation reconciles denial and persists a new exact epoch-bound grant',
+    fresh?.signature && fresh.signature !== original.signature && reconciled.epoch > prepared.epoch &&
+      reconciled.markers.length === 0, reconciled);
+  const commits = report.transactions.events.filter((event) =>
+    event.browserContext === browserNumber && event.account === accountId && event.outcome === 'commit');
+  check('the restored storage records a genuine invalidation commit at the reconciled epoch',
+    commits.some(({ epoch }) => epoch === reconciled.epoch), commits);
+
+  await closeProbeBrowser();
+  context = await launchBrowser();
+  context.setDefaultTimeout(90_000);
+  await context.setOffline(true);
+  page = await context.newPage();
+  await page.addInitScript(holdProbe);
+  const analysisFailures = [];
+  page.on('requestfailed', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (analysisFailures.length < 24 && path.startsWith('/browser-analysis/')) {
+      analysisFailures.push({ path, error: request.failure()?.errorText });
+    }
+  });
+  const recoveredShell = await page.goto(gameUrl);
+  await recoveryBoard(page).waitFor();
+  const restored = phase.restored = await readState(page, accountId);
+  const restoredGrant = boundGrant(restored);
+  check('the new grant restores on immediate offline restart with its original signature and expiry',
+    recoveredShell.headers()['x-hnefatafl-offline-recovery'] === '1' &&
+      restoredGrant?.signature === fresh.signature && restoredGrant.expiresAt === fresh.expiresAt,
+    restored);
+  await analyzeButton(page).click();
+  const estimate = page.locator('.agent-estimate').first();
+  const retry = page.getByRole('button', { name: 'Retry evaluation' });
+  await estimate.or(retry).first().waitFor({ timeout: 45_000 }).catch(() => undefined);
+  const text = await page.locator('.agent-analysis').innerText();
+  const local = await page.evaluate(() => window.__iiLocal);
+  phase.analysis = { text, local, analysisFailures, workerUrls: page.workers().map((worker) => worker.url()) };
+  check(`actual cold local ${label} analysis completes with the applicable advisor`, await estimate.isVisible() && (neural
+    ? /Neural search estimate/.test(text) && /32 simulations/.test(text) &&
+      local.actions.some((action) => /infer/.test(action))
+    : /Heuristic estimate/.test(text) && local.searches > 0), phase.analysis);
+  await context.setOffline(false);
+  await ensureFixtureSession();
+  const afterMetrics = (await getJson('/api/analysis/metrics')).counters;
+  check('preparation, invalidation and offline recovery issue no optional server computation',
+    report.optionalServerRequests === beforeRequests &&
+      (afterMetrics.admitted ?? null) === (beforeMetrics.admitted ?? null) &&
+      (afterMetrics.fallback_request ?? null) === (beforeMetrics.fallback_request ?? null),
+    { beforeMetrics, afterMetrics, requests: report.optionalServerRequests - beforeRequests });
+}
+
+async function verifyControlledLifecycle(accountId) {
   log('A2/A3: live expiry, revocation and lifecycle transitions');
-  // A1b's reconciliation invalidated every account grant, including the earlier
-  // Jarl replays. Prepare a fresh Jarl replay for the lifecycle scenarios.
+  // Each group prepares its own real signed replay.
   const lifecycleRecord = await createGame();
   const lifecycleGame = lifecycleRecord.id;
   const lifecyclePrepare = await context.newPage();
@@ -1515,7 +1505,7 @@ async function verifyPriorRegression(accountId) {
   await openAnalytics(lifecyclePrepare);
   await lifecyclePrepare.close();
   // A2 regression: the outgoing request is held before native worker dispatch.
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -1557,7 +1547,7 @@ async function verifyPriorRegression(accountId) {
     null,
   );
   // A2 controlled notification response. The invented message is not durable revocation.
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -1602,7 +1592,7 @@ async function verifyPriorRegression(accountId) {
   );
 
   // A3: controlled visibility events and clock injection.
-  await context.close();
+  await closeProbeBrowser();
   context = await launchBrowser();
   context.setDefaultTimeout(120_000);
   await context.route('**/api/**', (route) => route.abort('connectionfailed'));
@@ -1651,20 +1641,7 @@ async function verifyPriorRegression(accountId) {
   );
 }
 
-try {
-  context = await launchBrowser();
-  context.setDefaultTimeout(30000);
-  report.environment.chromium = await context.pages()[0].evaluate(() => navigator.userAgent);
-  await loginApi();
-  const accountId = session.account.id;
-  if (!residualOnly) {
-    context.setDefaultTimeout(120_000);
-    await verifyPriorRegression(accountId);
-    await context.close();
-    context = await launchBrowser();
-    context.setDefaultTimeout(30000);
-    await loginApi();
-  }
+async function verifyResidual(accountId) {
   log('KK03: genuine reauthorization of the previously denied exact scope');
   await verifyExactScope(accountId);
   log('KK02: expiry inside real Python computation and with a completed result held');
@@ -1680,6 +1657,31 @@ try {
   log('B6: deferred forms, known startup rejection and account replacement');
   const otherAccount = accountMail ? await verifyRegistrationAndReset() : null;
   await verifyDeferredAuthentication(accountId, lifecycleGame, otherAccount);
+}
+
+const scenarioGroups = {
+  legacy: verifyPriorRegression,
+  'failed-classical': (account) => verifyFailedInvalidation(account, false),
+  'failed-neural': (account) => verifyFailedInvalidation(account, true),
+  'controlled-lifecycle': verifyControlledLifecycle,
+  residual: verifyResidual,
+  'invalidation-context': (account) => verifyFailedInvalidation(account, false, true),
+};
+
+try {
+  report.completedGroups = [];
+  for (const name of group === 'all' ? Object.keys(scenarioGroups) : [group]) {
+    context = await launchBrowser();
+    context.setDefaultTimeout(name === 'residual' ? 30_000 : 90_000);
+    report.environment.chromium ??= await context.pages()[0].evaluate(() => navigator.userAgent);
+    await ensureFixtureSession();
+    await scenarioGroups[name](session.account.id);
+    await closeProbeBrowser();
+    report.completedGroups.push(name);
+  }
+  check('the selected groups completed with a complete invalidation ledger',
+    report.completedGroups.length === (group === 'all' ? Object.keys(scenarioGroups).length : 1) &&
+    report.transactions.events.length === report.transactions.observed);
 } catch (error) {
   report.error = { message: error?.message ?? String(error) };
   check('the authorization lifecycle probe completed every phase', false, report.error);
@@ -1687,7 +1689,7 @@ try {
 } finally {
   log('teardown');
   try {
-    await context?.close();
+    await closeProbeBrowser();
   } catch {
     /* Already closed. */
   }
