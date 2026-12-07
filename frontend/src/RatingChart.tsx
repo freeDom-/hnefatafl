@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
 import { useI18n } from './i18n';
+import { useMeasuredWidth } from './useMeasuredWidth';
 
 /** Lightweight SVG rating line, so no charting dependency is added.
  *
@@ -94,18 +94,7 @@ export default function RatingChart({
   label: string;
 }) {
   const { locale } = useI18n();
-  const chart = useRef<SVGSVGElement>(null);
-  const [width, setWidth] = useState(RATING_CHART_WIDTH);
-  // The fixed viewBox is scaled into a narrow card, so tick text would render
-  // unreadably small. Match the viewBox to the measured card width instead.
-  useEffect(() => {
-    if (!chart.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) =>
-      setWidth(Math.max(270, Math.round(entry.contentRect.width))),
-    );
-    observer.observe(chart.current);
-    return () => observer.disconnect();
-  }, []);
+  const [chart, width] = useMeasuredWidth<SVGSVGElement>(RATING_CHART_WIDTH);
   const geometry = ratingGeometry(entries, width);
   if (!geometry) return null;
   const number = new Intl.NumberFormat(locale);
