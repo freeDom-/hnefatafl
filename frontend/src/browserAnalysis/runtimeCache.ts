@@ -293,6 +293,12 @@ export class RuntimeAssetCache {
         } else if ((await response.arrayBuffer()).byteLength !== file.bytes) {
           return false;
         }
+        // Cheap metadata pre-check: an entry that records a different self
+        // digest is never treated as ready. The delivery worker still verifies
+        // the actual bytes against the durable pin, so a missing header only
+        // means the durable-readiness shortcut is skipped.
+        const recordedDigest = response.headers.get('x-content-sha256');
+        if (recordedDigest !== null && recordedDigest !== file.sha256) return false;
       }
       return true;
     } catch {

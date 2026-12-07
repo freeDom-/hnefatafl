@@ -163,6 +163,38 @@ describe('persistent runtime Cache Storage', () => {
     ).toBe('text/javascript; charset=utf-8');
   });
 
+  it('treats a recorded self-digest that contradicts the manifest as not ready', async () => {
+    const caches = new FakeCaches();
+    await caches.open('hnefatafl-analysis-runtime-v1');
+    seed(caches);
+    const cache = new RuntimeAssetCache(caches, undefined, async () => digest);
+    const file = {
+      path: 'runtime/pyodide.js',
+      bytes: payload.byteLength,
+      sha256: digest,
+    };
+    const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+    const key = new URL(url, 'http://localhost').href;
+    bucket.entries.get(key)!.headers = new Headers({
+      'content-length': String(payload.byteLength),
+      'x-content-sha256': digest,
+    });
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(true);
+    bucket.entries.get(key)!.headers = new Headers({
+      'content-length': String(payload.byteLength),
+      'x-content-sha256': 'b'.repeat(64),
+    });
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(false);
+    // A legacy entry without the self-digest header still passes the cheap
+    // pre-check; delivery verification remains the integrity boundary.
+    bucket.entries.get(key)!.headers = new Headers({
+      'content-length': String(payload.byteLength),
+    });
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(true);
+    bucket.entries.delete(key);
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(false);
+  });
+
   it('retains one compatible runtime identity and never the active one', async () => {
     const caches = new FakeCaches();
     await caches.open('hnefatafl-analysis-runtime-v1');
