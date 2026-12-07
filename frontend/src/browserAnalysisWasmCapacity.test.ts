@@ -8,5 +8,5 @@ it('measures live worker WASM capacity and reports unavailable observations', ()
     [resolve(process.cwd(), '..', 'scripts', 'test_browser_analysis_wasm_capacity.mjs')],
     { encoding: 'utf8' },
   );
-  expect(JSON.parse(output.trim())).toEqual({ checks: 45, ok: true });
+  expect(JSON.parse(output.trim())).toEqual({ checks: 47, ok: true });
 });

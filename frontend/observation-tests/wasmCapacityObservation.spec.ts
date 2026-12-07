@@ -45,6 +45,13 @@ const lateWorkerSource = `
   postMessage({ bytes: memory.buffer.byteLength });
 `;
 
+const legacyWorkerSource = `
+  globalThis.__hnefataflWasmCapacity = { version: 1 };
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  self.onmessage = () => postMessage(memory.buffer.byteLength);
+  postMessage({ bytes: memory.buffer.byteLength });
+`;
+
 let server: ReturnType<typeof createServer>;
 let origin: string;
 const contexts: BrowserContext[] = [];
@@ -71,6 +78,11 @@ test.beforeAll(async () => {
     if (path === `${runtimeBase}/late.js`) {
       response.setHeader('content-type', 'text/javascript');
       response.end(lateWorkerSource);
+      return;
+    }
+    if (path === `${runtimeBase}/legacy.js`) {
+      response.setHeader('content-type', 'text/javascript');
+      response.end(legacyWorkerSource);
       return;
     }
     response.statusCode = 404;
@@ -163,6 +175,55 @@ test('observes a worker before its first script, follows growth and disposes', a
   expect(deduped.total_bytes).toBe(2 * 65536);
   expect(deduped.instances).toHaveLength(1);
 
+  // A duplicate attachment that installs through its own session keeps the
+  // target instrumented; it does not duplicate capacity.
+  const trackedAgain = observer.__targets()[0];
+  await observer.__attachForTest({
+    sessionId: trackedAgain.sessionId,
+    targetInfo: {
+      targetId: trackedAgain.targetId,
+      type: 'worker',
+      url: trackedAgain.url,
+    },
+    waitingForDebugger: false,
+  });
+  const duplicate = await observer.observe({ expectedAnalysisWorkers: 1 });
+  expect(duplicate.total_bytes).toBe(2 * 65536);
+  expect(duplicate.targets[0].instrumentation).toBe('early');
+
+  // A synthetic paused duplicate whose install cannot succeed must not turn a
+  // post-start realm into "early" instrumentation.
+  const lateResult = await observer.__attachForTest({
+    sessionId: 'missing-session',
+    targetInfo: {
+      targetId: trackedAgain.targetId,
+      type: 'worker',
+      url: trackedAgain.url,
+    },
+    waitingForDebugger: true,
+  });
+  expect(lateResult).toBeUndefined();
+  const afterFailedDuplicate = await observer.observe({ expectedAnalysisWorkers: 1 });
+  expect(afterFailedDuplicate.total_bytes).toBe(2 * 65536);
+  expect(afterFailedDuplicate.targets[0].instrumentation).toBe('early');
+
+  // Execution-context replacement removes the install token; the observation
+  // becomes incomplete instead of silently claiming a measured total.
+  const worker = page.workers()[0];
+  await worker.evaluate(() => {
+    (globalThis as Record<string, unknown>).__hnefataflWasmCapacity = undefined;
+  });
+  // The next fresh report request observes the missing tracker in the realm and
+  // reports a replaced execution context instead of a measured total.
+  await expect
+    .poll(async () => (await observer.observe({ expectedAnalysisWorkers: 1 })).available)
+    .toBe(false);
+  const replaced = await observer.observe({ expectedAnalysisWorkers: 1 });
+  expect(replaced.total_bytes).toBeNull();
+  expect(replaced.incomplete.join(' ')).toMatch(
+    /lost the instrumented execution context|could not be instrumented/,
+  );
+
   await observer.close();
 });
 
@@ -194,15 +255,33 @@ test('observes nested workers and reports missing targets', async () => {
   await observer.close();
 });
 
+test('reports a failed pre-installation tracker as unavailable', async () => {
+  // The worker starts before the observer attaches and already exposes a legacy
+  // tracker object, so the observer cannot install its own tracker pre-execution.
+  const { page, profile } = await launch();
+  expect((await spawnWorker(page, 'legacy.js')).bytes).toBe(2 * 65536);
+  // The static import at the top of this file provides attachWasmCapacity.
+  const observer = await attachWasmCapacity({ userDataDir: profile, label: 'legacy' });
+  const observation = await observer.observe({ expectedAnalysisWorkers: 1 });
+  expect(observation.available).toBe(false);
+  expect(observation.total_bytes).toBeNull();
+  expect(observation.incomplete.join(' ')).toMatch(
+    /legacy tracker was already installed|could not be instrumented/,
+  );
+  await observer.close();
+});
+
 test('reports late instrumentation, missing realms and unavailable observations', async () => {
   // A realm that started before attachment cannot be proven instrumented early.
   const { page, profile } = await launch();
   await spawnWorker(page, 'late.js');
   const late = await attachWasmCapacity({ userDataDir: profile, label: 'late' });
+  await expect
+    .poll(async () => (await late.observe({ expectedAnalysisWorkers: 1 })).incomplete.join(' '))
+    .toMatch(/after their first script/);
   const lateObservation = await late.observe({ expectedAnalysisWorkers: 1 });
   expect(lateObservation.available).toBe(false);
   expect(lateObservation.total_bytes).toBeNull();
-  expect(lateObservation.incomplete.join(' ')).toMatch(/after their first script/);
   await late.close();
 
   // A brand-new browser that never saw an analysis realm must not report zero.

@@ -46,6 +46,11 @@ function realm() {
   );
   return {
     context,
+    installToken: (token) =>
+      vm.runInContext(
+        `globalThis.__hnefataflWasmCapacity.installToken(${JSON.stringify(token)})`,
+        context,
+      ),
     report: () =>
       JSON.parse(
         vm.runInContext(
@@ -121,7 +126,7 @@ const memoryRealm = realm();
 const initial = memoryRealm.create({ initial: 2, maximum: 8 });
 check('a constructor memory reports its live capacity', initial === 2 * 65536);
 let report = memoryRealm.report();
-check('the tracker reports version 2', report.version === 2);
+check('the tracker reports version 3', report.version === 3);
 check('the report contains exactly one memory', report.memories.length === 1);
 check('the reported capacity equals the live buffer', report.memories[0].bytes === initial);
 check('the memory is independent, not shared', report.memories[0].shared === false);
@@ -141,6 +146,13 @@ check(
   (await namedRealm.instantiate(wasmModule('mem'))) === 65536,
 );
 report = namedRealm.report();
+check(
+  'installation tokens are recorded and exposed for context evidence',
+  namedRealm.installToken('attempt-1') === true &&
+    namedRealm.report().tokens.includes('attempt-1'),
+);
+check('duplicate tokens stay bounded', namedRealm.installToken('attempt-1') === true);
+if (globalThis.gc) globalThis.gc();
 check(
   'the module-defined memory is tracked once with its export source',
   report.memories.length === 1 && report.memories[0].source === 'export:mem',

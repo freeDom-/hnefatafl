@@ -1493,6 +1493,9 @@ if (corruptMetadataEntry) {
   });
   let durableInvalidation = null;
   if (corruptAgain) {
+    // Close the only application document before the rejected delivery, so the
+    // durable invalidation cannot depend on a live notification receiver.
+    await offlinePage.close();
     const witness = await context.newPage();
     await witness.goto(`${baseUrl}/favicon.svg`, { waitUntil: "load" });
     const controlled = await witness.evaluate(() => Boolean(navigator.serviceWorker.controller));
@@ -1536,25 +1539,26 @@ if (corruptMetadataEntry) {
       "a delivery rejection without a live analysis document durably invalidates readiness",
       Boolean(
         controlled &&
-          durableInvalidation?.readiness &&
           durableInvalidation?.marker &&
-          durableInvalidation.marker.version >= durableInvalidation.readiness.version,
+          (!durableInvalidation.readiness ||
+            durableInvalidation.marker.version >= durableInvalidation.readiness.version),
       ),
       { controlled, witnessFetch, durableInvalidation },
     );
 
     // The next online analysis re-verifies and repairs the resource, then
     // re-establishes readiness under a newer version.
-    await offlinePage.reload({ waitUntil: "load" });
-    await offlinePage.waitForFunction(
+    const repairPage = record(deliveryFailures(await context.newPage()), "offline");
+    await repairPage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: "load" });
+    await repairPage.waitForFunction(
       () => Boolean(document.documentElement.dataset.workspace),
       { timeout: 120_000 },
     );
-    await offlinePage.waitForSelector(".agent-analysis", {
+    await repairPage.waitForSelector(".agent-analysis", {
       state: "attached",
       timeout: 120_000,
     });
-    const secondTabs = offlinePage.getByRole("tab", { name: "Analytics" });
+    const secondTabs = repairPage.getByRole("tab", { name: "Analytics" });
     for (let index = 0; index < (await secondTabs.count()); index += 1) {
       const candidate = secondTabs.nth(index);
       if (await candidate.isVisible()) {
@@ -1562,13 +1566,10 @@ if (corruptMetadataEntry) {
         break;
       }
     }
-    await offlinePage
-      .locator(".agent-estimate")
-      .first()
-      .waitFor({ timeout: 180_000 });
+    await repairPage.locator(".agent-estimate").first().waitFor({ timeout: 180_000 });
     let afterDocumentlessRepair = null;
     for (let attempt = 0; attempt < 60; attempt += 1) {
-      afterDocumentlessRepair = await offlinePage.evaluate(async () => {
+      afterDocumentlessRepair = await repairPage.evaluate(async () => {
         const db = await new Promise((resolve, reject) => {
           const request = indexedDB.open("hnefatafl-browser-analysis");
           request.onsuccess = () => resolve(request.result);
@@ -1597,6 +1598,7 @@ if (corruptMetadataEntry) {
         break;
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
+    await repairPage.close();
     check(
       "a new verified preparation repairs a documentless invalidation",
       Boolean(

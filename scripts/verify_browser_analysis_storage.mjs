@@ -289,7 +289,10 @@ async function launch(offline = false) {
   await browser.addInitScript(observeBrowserAnalysis, {
     maxEvents: sustained ? 512 : 0,
   });
-  if (memoryDiagnostics) await browser.addInitScript(memoryDiagnostics.observeMemoryIO);
+  if (memoryDiagnostics) {
+    await browser.addInitScript(memoryDiagnostics.observeMemoryIO);
+    await browser.addInitScript(memoryDiagnostics.observeDeliveryMessages);
+  }
   await browser.addInitScript(installFaultControls);
   await browser.setOffline(offline);
   browser.setDefaultTimeout(30_000);

@@ -1,5 +1,28 @@
 /** Diagnostics are run separately from the sustained acceptance windows. */
 import { once } from 'node:events';
+
+/** Diagnostic-only record of durable readiness invalidations. */
+export function observeDeliveryMessages() {
+  const events = [];
+  globalThis.__analysisDeliveryMessages = events;
+  try {
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      if (event.data?.type !== 'RUNTIME_RESOURCE_INVALID') return;
+      events.push({
+        runtimeId: event.data.runtimeId,
+        path: event.data.path,
+        group: event.data.group,
+        reason: event.data.reason,
+        version: event.data.version,
+        invalidation: event.data.invalidation,
+        at: Date.now(),
+      });
+      if (events.length > 40) events.shift();
+    });
+  } catch {
+    /* No service worker in this document. */
+  }
+}
 import { readFile } from 'node:fs/promises';
 
 export function observeMemoryIO() {
@@ -201,6 +224,7 @@ export async function rendererCheckpoint(context, name) {
                 capacityBinding:
                   typeof globalThis.__hnefataflWasmCapacityReport ?? "undefined",
                 io: globalThis.__analysisMemoryIO ?? null,
+                deliveryMessages: globalThis.__analysisDeliveryMessages?.slice?.() ?? null,
                 wasmMemoryBytes:
                   memory instanceof WebAssembly.Memory
                     ? memory.buffer.byteLength

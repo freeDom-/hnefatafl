@@ -38,6 +38,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const MIB = 1024 * 1024;
 const MAX_TRACKED_MEMORIES = 64;
+const MAX_INSTALL_TOKENS = 16;
 const ANALYSIS_RUNTIME_URL = /\/browser-analysis\/runtime\//;
 const BINDING_NAME = '__hnefataflWasmCapacityReport';
 const REPORT_INTERVAL_MS = 500;
@@ -47,11 +48,12 @@ const REPORT_STALE_LIMIT_MS = 30_000;
 /** Installed in a paused realm before its first script runs. */
 export const WASM_CAPACITY_SOURCE = `(() => {
   const existing = globalThis.__hnefataflWasmCapacity;
-  if (existing && existing.version === 2) return 'installed';
+  if (existing && existing.version === 3) return 'installed';
   if (existing) return 'legacy';
   const NativeMemory = WebAssembly.Memory;
   const NativeInstance = WebAssembly.Instance;
   const records = [];
+  const tokens = new Set();
   let truncated = false;
   const track = (memory, source) => {
     if (!(memory instanceof NativeMemory)) return;
@@ -130,9 +132,18 @@ export const WASM_CAPACITY_SOURCE = `(() => {
     });
   }
   globalThis.__hnefataflWasmCapacity = {
-    version: 2,
+    version: 3,
     isolated: globalThis.crossOriginIsolated === true,
     reportInterval: null,
+    installToken(token) {
+      if (typeof token !== 'string') return false;
+      if (!tokens.has(token) && tokens.size >= ${MAX_INSTALL_TOKENS}) {
+        truncated = true;
+        return false;
+      }
+      tokens.add(token);
+      return true;
+    },
     start(bindingName, intervalMs) {
       if (this.reportInterval !== null) return;
       const send = () => {
@@ -176,10 +187,11 @@ export const WASM_CAPACITY_SOURCE = `(() => {
         });
       }
       return {
-        version: 2,
+        version: 3,
         isolated: globalThis.crossOriginIsolated === true,
         truncated,
         memories,
+        tokens: [...tokens],
       };
     },
   };
@@ -449,6 +461,7 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
   const pageAttachFailures = new Set();
   const nestedAttachFailures = new Set();
   let markSequence = 0;
+  let installSequence = 0;
   let observedAnalysisTarget = false;
   let closed = false;
   let lock = Promise.resolve();
@@ -457,18 +470,27 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     `hnefatafl-wasm-capacity-${label}-${targetId.slice(0, 8)}-${++markSequence}`;
 
   const install = async (sessionId, targetId, paused) => {
+    const token = `install-${targetId.slice(0, 8)}-${++installSequence}`;
     let installError = null;
+    let status = 'failed';
     try {
       await cdp.send('Runtime.addBinding', { name: BINDING_NAME }, sessionId);
       const { result } = await cdp.send(
         'Runtime.evaluate',
         {
-          expression: WASM_CAPACITY_SOURCE,
+          expression: `${WASM_CAPACITY_SOURCE} && (() => {
+            const tracker = globalThis.__hnefataflWasmCapacity;
+            if (!tracker || tracker.version !== 3) return 'legacy';
+            return tracker.installToken(${JSON.stringify(token)}) ? 'token' : 'truncated';
+          })()`,
           returnByValue: true,
         },
         sessionId,
       );
-      if (result?.value === 'legacy') installError = 'a legacy tracker was already installed';
+      status = result?.value ?? 'failed';
+      if (status === 'legacy') installError = 'a legacy tracker was already installed';
+      else if (status === 'truncated') installError = 'the tracker token bound was exceeded';
+      else if (status !== 'token') installError = 'the tracker token was not recorded';
       else {
         // The realm pushes its live report on its own event loop, so sampling
         // never waits behind a long synchronous computation.
@@ -487,13 +509,18 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     // The mark is only emitted if shared memory appears and renderer identity
     // becomes necessary, so the common non-shared configuration pays nothing.
     return {
+      sessionId,
+      token,
+      status,
+      paused: paused === true,
       installError,
+      installedAt: Date.now(),
       mark: installError ? null : markNameFor(targetId),
-      beforeFirstScript: paused === true,
     };
   };
 
-  const record = (sessionId, targetInfo, extra) => {
+  const MAX_ATTEMPTS = 4;
+  const record = (sessionId, targetInfo, attempt) => {
     targets.set(targetInfo.targetId, {
       sessionId,
       targetId: targetInfo.targetId,
@@ -501,9 +528,31 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       url: targetInfo.url ?? '',
       processId: null,
       detached: false,
-      pendingMark: extra.mark,
-      ...extra,
+      attempts: [attempt],
     });
+  };
+  const appendAttempt = (target, attempt) => {
+    if (!target) return;
+    target.attempts.push(attempt);
+    // Keep paused evidence and the newest fallback within a bounded record.
+    if (target.attempts.length > MAX_ATTEMPTS) {
+      const paused = target.attempts.filter((entry) => entry.paused);
+      target.attempts = [...paused.slice(-2), ...target.attempts.slice(-2)].slice(-MAX_ATTEMPTS);
+    }
+  };
+  /** Serialize attachment handling per target so duplicate events cannot race. */
+  const attachmentChains = new Map();
+  const serializedAttachment = (params) => {
+    const targetId = params.targetInfo?.targetId ?? 'unknown';
+    const previous = attachmentChains.get(targetId) ?? Promise.resolve();
+    const next = previous
+      .then(() => handleAttachment(params))
+      .catch(() => undefined);
+    attachmentChains.set(targetId, next);
+    void next.finally(() => {
+      if (attachmentChains.get(targetId) === next) attachmentChains.delete(targetId);
+    });
+    return next;
   };
 
   const resume = (sessionId) =>
@@ -531,11 +580,20 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       if (type === 'worker' || type === 'shared_worker') {
         if (ANALYSIS_RUNTIME_URL.test(targetInfo.url ?? '')) observedAnalysisTarget = true;
         if (targets.has(targetInfo.targetId)) {
-          // Duplicate attachment session: keep the first record, but adopt a
-          // pre-first-script observation if this session is the paused one.
+          // Duplicate attachment session. It proves early instrumentation only
+          // when this session is genuinely paused and the install performed
+          // through this exact session succeeds; another session's paused flag
+          // is not evidence.
           const existing = targets.get(targetInfo.targetId);
-          if (waitingForDebugger) existing.beforeFirstScript = true;
+          const attempt = await install(
+            sessionId,
+            targetInfo.targetId,
+            waitingForDebugger,
+          );
+          appendAttempt(existing, attempt);
+          existing.sessionId = sessionId;
           if (waitingForDebugger) await resume(sessionId);
+          if (!attempt.installError) void requestReport(existing);
           return;
         }
         const installed = await install(sessionId, targetInfo.targetId, waitingForDebugger);
@@ -544,10 +602,13 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         await enableAutoAttach(sessionId, nestedAttachFailures);
         if (waitingForDebugger) await resume(sessionId);
         // The paused-context install can precede the realm's final execution
-        // context. Re-run the idempotent install after resume and take one
-        // immediate report so a new realm never starts without a measurement.
+        // context. Record a separate post-resume attempt so a replaced context
+        // is detectable; it never counts as pre-execution instrumentation.
         void install(sessionId, targetInfo.targetId, false)
-          .then(() => requestReport(targets.get(targetInfo.targetId)))
+          .then((fallback) => {
+            appendAttempt(targets.get(targetInfo.targetId), fallback);
+            requestReport(targets.get(targetInfo.targetId));
+          })
           .catch(() => undefined);
         return;
       }
@@ -556,15 +617,20 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
           if (waitingForDebugger) await resume(sessionId);
           return;
         }
-        record(sessionId, targetInfo, {
-          installError: null,
-          mark: null,
-          beforeFirstScript: false,
-        });
         const targetId = targetInfo.targetId;
+        const placeholder = {
+          sessionId,
+          token: null,
+          status: 'pending',
+          paused: false,
+          installError: null,
+          installedAt: Date.now(),
+          mark: null,
+        };
+        record(sessionId, targetInfo, placeholder);
         install(sessionId, targetId, false).then((installed) => {
           const target = targets.get(targetId);
-          if (target) Object.assign(target, installed);
+          if (target) target.attempts = [installed];
         });
         if (waitingForDebugger) await resume(sessionId);
         return;
@@ -590,7 +656,7 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       return undefined;
     }
     if (message.method === 'Target.attachedToTarget') {
-      return handleAttachment(message.params);
+      return serializedAttachment(message.params);
     }
     if (message.method === 'Target.detachedFromTarget') {
       for (const target of targets.values()) {
@@ -677,8 +743,18 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       .send(
         'Runtime.evaluate',
         {
-          expression:
-            'JSON.stringify(globalThis.__hnefataflWasmCapacity ? globalThis.__hnefataflWasmCapacity.report() : null)',
+          expression: `JSON.stringify({
+            present:
+              typeof globalThis.__hnefataflWasmCapacity === 'object' &&
+              globalThis.__hnefataflWasmCapacity !== null &&
+              globalThis.__hnefataflWasmCapacity.version === 3,
+            report:
+              typeof globalThis.__hnefataflWasmCapacity === 'object' &&
+              globalThis.__hnefataflWasmCapacity !== null &&
+              globalThis.__hnefataflWasmCapacity.version === 3
+                ? globalThis.__hnefataflWasmCapacity.report()
+                : null,
+          })`,
           returnByValue: true,
         },
         target.sessionId,
@@ -686,8 +762,10 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       .then(({ result }) => {
         if (!result?.value) return;
         try {
+          const probe = JSON.parse(result.value);
           latestReports.set(target.targetId, {
-            report: JSON.parse(result.value),
+            report: probe.present ? probe.report : null,
+            absent: !probe.present,
             receivedAt: Date.now(),
           });
         } catch {
@@ -760,21 +838,45 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       const results = [];
       for (const target of [...targets.values()]) {
         if (target.detached || !liveIds.has(target.targetId)) continue;
-        if (target.installError) {
+        const attempts = target.attempts ?? [];
+        const currentTokens = (report) => new Set(report?.tokens ?? []);
+        const successful = (attempt) =>
+          Boolean(attempt) && !attempt.installError && typeof attempt.token === 'string';
+        const evaluateInstrumentation = (report) => {
+          const tokens = currentTokens(report);
+          const early = attempts.some(
+            (attempt) => attempt.paused && successful(attempt) && tokens.has(attempt.token),
+          );
+          if (early) return 'early';
+          const hadPausedInstall = attempts.some(
+            (attempt) => attempt.paused && successful(attempt),
+          );
+          if (hadPausedInstall) return 'replaced';
+          const current = attempts.some(
+            (attempt) => successful(attempt) && tokens.has(attempt.token),
+          );
+          return current ? 'post-start' : 'unverified';
+        };
+        const failedAttempt = attempts.find(
+          (attempt) => attempt.installError && !attempt.paused,
+        );
+        if (!attempts.length || (failedAttempt && !attempts.some(successful))) {
           results.push({
             type: target.type,
             targetId: target.targetId,
             url: target.url,
             processId: target.processId,
-            beforeFirstScript: target.beforeFirstScript,
-            unavailable: target.installError,
+            instrumentation: 'failed',
+            beforeFirstScript: false,
+            unavailable: failedAttempt?.installError ?? 'the tracker was not installed',
           });
           continue;
         }
         const pushed = latestReports.get(target.targetId);
         const fresh = pushed && Date.now() - pushed.receivedAt <= REPORT_FRESH_MS;
         try {
-          let report = pushed?.report ?? null;
+          const trackerAbsent = pushed?.absent === true;
+          let report = trackerAbsent ? null : (pushed?.report ?? null);
           const age = pushed ? Date.now() - pushed.receivedAt : null;
           if (!fresh) {
             // Never block the sampler behind a realm that is busy with a long
@@ -788,19 +890,27 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
               targetId: target.targetId,
               url: target.url,
               processId: target.processId,
-              beforeFirstScript: target.beforeFirstScript,
+              instrumentation: evaluateInstrumentation(report),
+              beforeFirstScript: false,
               unavailable: 'the last capacity report is ' + age + ' ms old',
             });
             continue;
           }
           if (!report) {
+            const hadPausedInstall = attempts.some(
+              (attempt) => attempt.paused && successful(attempt),
+            );
             results.push({
               type: target.type,
               targetId: target.targetId,
               url: target.url,
               processId: target.processId,
-              beforeFirstScript: target.beforeFirstScript,
-              unavailable: 'no capacity report was received from this realm',
+              instrumentation:
+                trackerAbsent && hadPausedInstall ? 'replaced' : 'unavailable',
+              beforeFirstScript: false,
+              unavailable: trackerAbsent
+                ? 'the instrumented execution context was replaced'
+                : 'no capacity report was received from this realm',
             });
             continue;
           }
@@ -809,36 +919,25 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
                 .send('Runtime.getHeapUsage', {}, target.sessionId)
                 .catch(() => null)
             : null;
-          if (!report) {
-            results.push({
-              type: target.type,
-              targetId: target.targetId,
-              url: target.url,
-              processId: target.processId,
-              beforeFirstScript: target.beforeFirstScript,
-              unavailable:
-                'no capacity report was received from this realm (' +
-                JSON.stringify(diagnostics.get(target.targetId) ?? null) +
-                ')',
-            });
-            continue;
-          }
+          const instrumentation = evaluateInstrumentation(report);
           results.push({
             type: target.type,
             targetId: target.targetId,
             url: target.url,
             processId: target.processId,
-            beforeFirstScript: target.beforeFirstScript,
+            beforeFirstScript: instrumentation === 'early',
+            instrumentation,
             report_age_ms: age,
             capacity: report,
-            heap: heap
-              ? {
-                  used_bytes: heap.usedSize ?? null,
-                  total_bytes: heap.totalSize ?? null,
-                  backing_storage_bytes: heap.backingStorageSize ?? null,
-                  embedder_bytes: heap.embedderHeapUsedSize ?? null,
-                }
-              : null,
+            heap:
+              heap && includeHeap
+                ? {
+                    used_bytes: heap.usedSize ?? null,
+                    total_bytes: heap.totalSize ?? null,
+                    backing_storage_bytes: heap.backingStorageSize ?? null,
+                    embedder_bytes: heap.embedderHeapUsedSize ?? null,
+                  }
+                : null,
           });
         } catch (error) {
           results.push({
@@ -846,7 +945,8 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
             targetId: target.targetId,
             url: target.url,
             processId: target.processId,
-            beforeFirstScript: target.beforeFirstScript,
+            instrumentation: 'unavailable',
+            beforeFirstScript: false,
             unavailable: String(error.message ?? error),
           });
         }
@@ -870,7 +970,7 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         (info) => !results.some((result) => result.targetId === info.targetId),
       );
       const lateInstrumented = analysisResults.filter(
-        (result) => result.beforeFirstScript !== true,
+        (result) => result.instrumentation !== 'early',
       );
       const incomplete = [];
       if (unobservedLive.length) {
@@ -884,10 +984,20 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         );
       }
       if (lateInstrumented.length) {
-        incomplete.push(
-          lateInstrumented.length +
-            ' analysis realm(s) were instrumented after their first script',
-        );
+        const replaced = lateInstrumented.filter(
+          (result) => result.instrumentation === 'replaced',
+        ).length;
+        const unavailable = lateInstrumented.filter(
+          (result) => result.instrumentation === 'unavailable' || result.instrumentation === 'failed',
+        ).length;
+        const postStart = lateInstrumented.length - replaced - unavailable;
+        const parts = [];
+        if (postStart)
+          parts.push(postStart + ' instrumented after their first script');
+        if (replaced)
+          parts.push(replaced + ' lost the instrumented execution context');
+        if (unavailable) parts.push(unavailable + ' could not be instrumented');
+        incomplete.push(parts.join('; '));
       }
       if (pageAttachFailures.size) {
         incomplete.push(
@@ -947,6 +1057,7 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
           targetId: result.targetId,
           url: result.url,
           processId: result.processId,
+          instrumentation: result.instrumentation ?? null,
           beforeFirstScript: result.beforeFirstScript,
           report_age_ms: result.report_age_ms ?? null,
           memories: result.capacity?.memories ?? null,
@@ -979,7 +1090,13 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         type: target.type,
         url: target.url,
         processId: target.processId,
-        beforeFirstScript: target.beforeFirstScript,
+        attempts: (target.attempts ?? []).map((attempt) => ({
+          sessionId: attempt.sessionId,
+          token: attempt.token,
+          status: attempt.status,
+          paused: attempt.paused,
+          installError: attempt.installError,
+        })),
         detached: target.detached,
       }));
     },
