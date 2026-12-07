@@ -39,6 +39,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 const MIB = 1024 * 1024;
 const MAX_TRACKED_MEMORIES = 64;
 const ANALYSIS_RUNTIME_URL = /\/browser-analysis\/runtime\//;
+const BINDING_NAME = '__hnefataflWasmCapacityReport';
+const REPORT_INTERVAL_MS = 500;
+const REPORT_FRESH_MS = 2_000;
+const REPORT_STALE_LIMIT_MS = 30_000;
 
 /** Installed in a paused realm before its first script runs. */
 export const WASM_CAPACITY_SOURCE = `(() => {
@@ -128,6 +132,32 @@ export const WASM_CAPACITY_SOURCE = `(() => {
   globalThis.__hnefataflWasmCapacity = {
     version: 2,
     isolated: globalThis.crossOriginIsolated === true,
+    reportInterval: null,
+    start(bindingName, intervalMs) {
+      if (this.reportInterval !== null) return;
+      const send = () => {
+        try {
+          const report = globalThis.__hnefataflWasmCapacity.report();
+          const binding = globalThis[bindingName];
+          if (typeof binding === 'function') binding(JSON.stringify(report));
+        } catch {
+          /* The host may have detached. */
+        }
+      };
+      // Growth is reported as soon as the realm regains its event loop, so a
+      // long synchronous search only delays the periodic heartbeat, not a
+      // capacity change.
+      const grow = NativeMemory.prototype.grow;
+      if (typeof grow === 'function') {
+        NativeMemory.prototype.grow = function (...args) {
+          const result = grow.apply(this, args);
+          setTimeout(send, 0);
+          return result;
+        };
+      }
+      this.reportInterval = setInterval(send, intervalMs);
+      send();
+    },
     report() {
       const seen = new Set();
       const memories = [];
@@ -412,6 +442,10 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
 
   /** targetId -> live target record (deduplicates duplicate sessions). */
   const targets = new Map();
+  /** targetId -> most recent pushed capacity report. */
+  const latestReports = new Map();
+  /** targetId -> why a direct read did not return a report. */
+  const diagnostics = new Map();
   const pageAttachFailures = new Set();
   const nestedAttachFailures = new Set();
   let markSequence = 0;
@@ -425,6 +459,7 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
   const install = async (sessionId, targetId, paused) => {
     let installError = null;
     try {
+      await cdp.send('Runtime.addBinding', { name: BINDING_NAME }, sessionId);
       const { result } = await cdp.send(
         'Runtime.evaluate',
         {
@@ -434,6 +469,18 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         sessionId,
       );
       if (result?.value === 'legacy') installError = 'a legacy tracker was already installed';
+      else {
+        // The realm pushes its live report on its own event loop, so sampling
+        // never waits behind a long synchronous computation.
+        await cdp.send(
+          'Runtime.evaluate',
+          {
+            expression: `globalThis.__hnefataflWasmCapacity.start(${JSON.stringify(BINDING_NAME)}, ${REPORT_INTERVAL_MS})`,
+            returnByValue: true,
+          },
+          sessionId,
+        );
+      }
     } catch (error) {
       installError = String(error.message ?? error);
     }
@@ -496,6 +543,12 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         // Nested workers of this worker are also paused before their first script.
         await enableAutoAttach(sessionId, nestedAttachFailures);
         if (waitingForDebugger) await resume(sessionId);
+        // The paused-context install can precede the realm's final execution
+        // context. Re-run the idempotent install after resume and take one
+        // immediate report so a new realm never starts without a measurement.
+        void install(sessionId, targetInfo.targetId, false)
+          .then(() => requestReport(targets.get(targetInfo.targetId)))
+          .catch(() => undefined);
         return;
       }
       if (type === 'service_worker') {
@@ -521,6 +574,21 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     }
   };
   cdp.on((message) => {
+    if (message.method === 'Runtime.bindingCalled' && message.params.name === BINDING_NAME) {
+      const target = [...targets.values()].find(
+        (entry) => entry.sessionId === message.params.sessionId,
+      );
+      if (!target) return undefined;
+      try {
+        latestReports.set(target.targetId, {
+          report: JSON.parse(message.params.payload),
+          receivedAt: Date.now(),
+        });
+      } catch {
+        /* Ignore a malformed report; the next push replaces it. */
+      }
+      return undefined;
+    }
     if (message.method === 'Target.attachedToTarget') {
       return handleAttachment(message.params);
     }
@@ -600,6 +668,36 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     }
   };
 
+  const reportRequests = new Set();
+  function requestReport(target) {
+    if (!target || reportRequests.has(target.targetId)) return;
+    reportRequests.add(target.targetId);
+    reportRequests.add(target.targetId);
+    cdp
+      .send(
+        'Runtime.evaluate',
+        {
+          expression:
+            'JSON.stringify(globalThis.__hnefataflWasmCapacity ? globalThis.__hnefataflWasmCapacity.report() : null)',
+          returnByValue: true,
+        },
+        target.sessionId,
+      )
+      .then(({ result }) => {
+        if (!result?.value) return;
+        try {
+          latestReports.set(target.targetId, {
+            report: JSON.parse(result.value),
+            receivedAt: Date.now(),
+          });
+        } catch {
+          /* A malformed report is replaced by the next observation. */
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => reportRequests.delete(target.targetId));
+  }
+
   const observe = async ({ expectedAnalysisWorkers = null, includeHeap = false } = {}) => {
     if (closed) {
       return {
@@ -673,28 +771,65 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
           });
           continue;
         }
+        const pushed = latestReports.get(target.targetId);
+        const fresh = pushed && Date.now() - pushed.receivedAt <= REPORT_FRESH_MS;
         try {
-          const [{ result }, heap] = await Promise.all([
-            cdp.send(
-              'Runtime.evaluate',
-              {
-                expression:
-                  'JSON.stringify(globalThis.__hnefataflWasmCapacity ? globalThis.__hnefataflWasmCapacity.report() : null)',
-                returnByValue: true,
-              },
-              target.sessionId,
-            ),
-            includeHeap
-              ? cdp.send('Runtime.getHeapUsage', {}, target.sessionId).catch(() => null)
-              : Promise.resolve(null),
-          ]);
-          const report = result?.value ? JSON.parse(result.value) : null;
+          let report = pushed?.report ?? null;
+          const age = pushed ? Date.now() - pushed.receivedAt : null;
+          if (!fresh) {
+            // Never block the sampler behind a realm that is busy with a long
+            // synchronous search: request a fresh report in the background and
+            // use the last real observation while it is still meaningful.
+            requestReport(target);
+          }
+          if (report && age !== null && age > REPORT_STALE_LIMIT_MS) {
+            results.push({
+              type: target.type,
+              targetId: target.targetId,
+              url: target.url,
+              processId: target.processId,
+              beforeFirstScript: target.beforeFirstScript,
+              unavailable: 'the last capacity report is ' + age + ' ms old',
+            });
+            continue;
+          }
+          if (!report) {
+            results.push({
+              type: target.type,
+              targetId: target.targetId,
+              url: target.url,
+              processId: target.processId,
+              beforeFirstScript: target.beforeFirstScript,
+              unavailable: 'no capacity report was received from this realm',
+            });
+            continue;
+          }
+          const heap = includeHeap
+            ? await cdp
+                .send('Runtime.getHeapUsage', {}, target.sessionId)
+                .catch(() => null)
+            : null;
+          if (!report) {
+            results.push({
+              type: target.type,
+              targetId: target.targetId,
+              url: target.url,
+              processId: target.processId,
+              beforeFirstScript: target.beforeFirstScript,
+              unavailable:
+                'no capacity report was received from this realm (' +
+                JSON.stringify(diagnostics.get(target.targetId) ?? null) +
+                ')',
+            });
+            continue;
+          }
           results.push({
             type: target.type,
             targetId: target.targetId,
             url: target.url,
             processId: target.processId,
             beforeFirstScript: target.beforeFirstScript,
+            report_age_ms: age,
             capacity: report,
             heap: heap
               ? {
@@ -803,12 +938,17 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
           ? expectedAnalysisWorkers
           : null,
         observed_analysis_workers: analysisResults.length,
+        maximum_report_age_ms: results.reduce(
+          (maximum, result) => Math.max(maximum, result.report_age_ms ?? 0),
+          0,
+        ),
         targets: results.map((result) => ({
           type: result.type,
           targetId: result.targetId,
           url: result.url,
           processId: result.processId,
           beforeFirstScript: result.beforeFirstScript,
+          report_age_ms: result.report_age_ms ?? null,
           memories: result.capacity?.memories ?? null,
           isolated: result.capacity?.isolated ?? null,
           heap: result.heap ?? null,

@@ -196,6 +196,10 @@ export async function rendererCheckpoint(context, name) {
                 typeof ortLib !== 'undefined' ? ortLib?.env?.wasm : null;
               return {
                 timeOrigin: performance.timeOrigin,
+                capacityTracker:
+                  typeof globalThis.__hnefataflWasmCapacity ?? "undefined",
+                capacityBinding:
+                  typeof globalThis.__hnefataflWasmCapacityReport ?? "undefined",
                 io: globalThis.__analysisMemoryIO ?? null,
                 wasmMemoryBytes:
                   memory instanceof WebAssembly.Memory

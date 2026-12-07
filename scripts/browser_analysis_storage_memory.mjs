@@ -294,6 +294,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
             incomplete: capacity?.incomplete ?? [],
             expected_analysis_workers:
               capacity?.expected_analysis_workers ?? null,
+            maximum_report_age_ms: capacity?.maximum_report_age_ms ?? null,
             observed_analysis_workers:
               capacity?.observed_analysis_workers ?? null,
             targets: (capacity?.targets ?? []).map((target) => ({
@@ -301,6 +302,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
               url: target.url,
               processId: target.processId ?? null,
               beforeFirstScript: target.beforeFirstScript ?? null,
+              report_age_ms: target.report_age_ms ?? null,
               memories: target.memories,
               heap: target.heap,
               unavailable: target.unavailable ?? null,

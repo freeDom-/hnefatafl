@@ -179,15 +179,31 @@ report is saved in both cases.
 
 For `memory-*` groups the probe launches the disposable profile with an
 ephemeral Chromium DevTools endpoint, auto-attaches to pages, workers and
-service workers, and installs a passive `WebAssembly.Memory` tracker before new
-realms run their first script. The measured samples therefore contain each
-realm's actual live linear-memory capacity, the deduplicated total, shared and
-independent parts, per-worker JS heaps, renderer PSS/anonymous PSS and DOM
-counters. The tracker is probe-only and never part of the application bundle.
-It reports an explicit unavailable reason instead of zero when a realm cannot be
-read. Each memory profile declares
+service workers, and installs a passive `WebAssembly.Memory`/`Instance` tracker
+before new dedicated workers run their first script. Realms push their live
+capacity report on a short heartbeat and immediately after `memory.grow`; the
+acceptance sampler only reads the latest report, records its age and never blocks
+behind a long synchronous search. Independent memories are counted per instance.
+Shared memory is exact only when its identity is unambiguous for a known
+renderer; otherwise the exact total is withheld as ambiguous. A realm
+instrumented late, a live analysis worker that was not attached, an auto-attach
+failure or an empty observation without a genuine disposal is reported as
+incomplete, never as zero. The tracker is probe-only and never part of the
+application bundle. Each memory profile declares
 `budgets.max_wasm_heap_capacity_bytes` (128 MiB, more than twice the measured
 maximum) and the shared validator applies coverage and peak checks.
+
+Per-sample renderer PSS, DOM counters and worker heap reads are diagnostic-only.
+For controlled overhead comparisons run the diagnostic profile with
+`--observation full`, `--observation minimal` (capacity only) or
+`--observation off`. The comparison is diagnostic; acceptance always uses the
+full capacity observation.
+
+The readiness boundary is fail-closed: a verified-delivery rejection makes the
+document delete the stale readiness record, ignore superseded notifications and
+repair online through the verified preparation path before re-asserting
+readiness. Offline starts with a rejected resource report a missing-resource
+failure instead of claiming readiness.
 
 A new runtime instance reuses the durable readiness record (written only after
 full size/digest/MIME verification for the current runtime identity, build and
@@ -205,13 +221,16 @@ I/O counters and mapping attribution do not run in those measured windows; the
 per-second PSS, DOM and capacity reads are the only additional probe work.
 
 The WASM-capacity tracker has a Node regression test that evaluates the exact
-realm source in an isolated VM context:
+realm source in an isolated VM context, and a Chromium integration suite that
+launches disposable profiles with an ephemeral DevTools endpoint:
 
 ```sh
 node scripts/test_browser_analysis_wasm_capacity.mjs
+npm --prefix frontend run test:observation   # needs the Playwright Chromium build
 ```
 
-The frontend suite executes it, and `make check` covers it in CI.
+The frontend suite executes the unit script; CI's browser job runs both after
+`npx playwright install`.
 
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The final

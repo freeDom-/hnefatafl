@@ -168,16 +168,66 @@ Sustained-memory probes observe the production application from outside; none of
 the instrumentation ships in the bundle. Beyond per-process RSS and the page heap,
 the diagnostic profile attributes renderer memory through Linux `smaps` mapping
 groups (for example `[anon:partition_alloc]` and `[anon:v8]`), DOM counters and
-per-worker JS heaps. Live WebAssembly capacity is read from a passive tracker
-installed in each analysis realm before its first script through a disposable
-DevTools endpoint: it wraps the `WebAssembly.Memory` constructor and the two
-instantiate entry points, keeps `WeakRef`s and reports the live buffer length of
-each instance, including module-defined exported memories. Shared memories are
-marked and counted once per renderer and source, and a realm that cannot be read
-is reported as unavailable with its reason rather than as zero or an estimate.
-The acceptance sampler declares a capacity budget and evaluates the measured
-total; diagnostics add allocation sampling, PSS and `smaps` groups that are never
-enabled in the acceptance windows.
+per-worker JS heaps. Those per-sample diagnostic reads are not part of the
+acceptance sampler, which keeps the one-second cadence.
+
+Live WebAssembly capacity is read from a passive tracker installed in each
+analysis realm. Dedicated and shared workers are paused before their first
+script, instrumented with a `WebAssembly.Memory`/`Instance` wrapper and a DevTools
+binding, and then resumed; a nested worker is attached the same way. A realm
+that was instrumented only after its first script, a live analysis worker that
+was not attached, or a page/worker auto-attach failure makes the observation
+explicitly incomplete. An empty observation is never reported as zero unless the
+page reports no active analysis workers and the observer previously saw an
+analysis realm. Service workers are instrumented after attaching because a
+paused service worker cannot be evaluated; they are reported but never required
+for completeness and never host an analysis runtime.
+
+Accounting rules: independent memories are counted once per live instance even
+when capacities match; module-exported memories are tracked under any export
+name and for direct instance construction; tracking is bounded with an explicit
+truncation result. Shared memories are de-duplicated inside a realm, but their
+identity across realms cannot be proven from equal capacity, renderer identity or
+allocation source. Shared capacity is therefore exact only when each observed
+shared allocation is the sole one for a known renderer process; otherwise it is
+reported as ambiguous, and the exact total is withheld instead of under-counted.
+Renderer process identifiers are attributed lazily, only after shared memory
+appears, so the pinned non-shared configuration pays no attribution cost.
+
+Realm reports are pushed on a short heartbeat and immediately after
+`memory.grow`, and capacity is sampled without blocking the acceptance loop; a
+busy synchronous search delays the next heartbeat, so each sample records the
+report age and age beyond a bounded limit is unavailable. The acceptance sampler
+declares a capacity budget and evaluates the measured total; diagnostics add
+allocation sampling, PSS and `smaps` groups that are never enabled in the
+acceptance windows.
+
+## Readiness invalidation and repair (Phase 6)
+
+Persistent offline readiness is a claim about bytes that passed size, digest and
+MIME verification under one runtime identity, build and storage generation. It is
+not authorization by itself, and it is invalidated when delivery proves it wrong.
+
+The delivery worker verifies every cached and network runtime byte against the
+trusted pin before handing it to a parser, worker or WebAssembly loader. A
+cached rejection (`size-mismatch`, `digest-mismatch`, `unreadable`) deletes that
+entry and reports the runtime identity, path, expected digest/size, build,
+storage generation and observation time to controlled documents, bounded per
+resource and reason. The verified network fallback still runs, so online analysis
+can complete with verified bytes.
+
+A document invalidates the affected group's in-memory verification and readiness
+and deletes the durable readiness record only when that record predates the
+observed failure. Notifications for another runtime identity, build or controller
+generation, and notifications superseded by a newer local verification, are
+ignored, so a late failure from an obsolete generation cannot invalidate a
+prepared replacement. Offline it does not attempt a repair, and the next offline
+start fails closed with a precise missing-resource error. Online it re-runs the
+existing verified preparation and admission path (pin publication, admission,
+size/digest/MIME verification, persistent write, readiness acknowledgement) and
+re-asserts readiness only after that acknowledgement succeeds. A missing size or
+self-digest header is not readiness evidence: it takes the full path, which
+re-verifies the bytes and repairs the metadata.
 
 ## Admission error classification (S01)
 
@@ -201,11 +251,13 @@ pass for Jarl on all three rulesets and for neural MCTS with the authorized
 structural smoke model at a different cursor. The
 [Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
 records the two-build worker lifecycle and residual authorization evidence.
-Browser storage resilience and the complete UI matrix are recorded; the
-sustained-memory follow-up on `fb31efc` measured complete live WASM capacity and
-removed the 30-minute late growth plateau, but transient peak RSS and page-heap
-growth still exceed the established limits. A browser-profile rollback across a
-genuine populated Phase 5 deployment remains unverified. Competitive checkpoints,
+Browser storage resilience and the complete UI matrix are recorded; the PP
+follow-up on `dd5b7a6` made durable readiness fail closed and repair itself after
+a verified-delivery rejection, completed live WASM capacity measurement and
+restored the one-second acceptance sampling cadence, but peak RSS and page-heap
+growth still exceed the established limits without sustained late growth. A
+browser-profile rollback across a genuine populated Phase 5 deployment remains
+unverified. Competitive checkpoints,
 physical devices, verified GPU execution, sustained memory, distribution
 licensing and production acceptance remain open. Offline application startup, single-tree
 batching, subtree reuse and server-analysis decommissioning are deferred. The

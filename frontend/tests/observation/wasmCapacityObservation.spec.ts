@@ -121,8 +121,12 @@ test('observes a worker before its first script, follows growth and disposes', a
   const observer = await attachWasmCapacity({ userDataDir: profile, label: 'early' });
   expect(observer.available).toBe(true);
   expect((await spawnWorker(page)).bytes).toBe(2 * 65536);
+  // The first observation may precede the realm's first report; later samples
+  // are complete and non-blocking.
+  await expect
+    .poll(async () => (await observer.observe({ expectedAnalysisWorkers: 1 })).available)
+    .toBe(true);
   const initial = await observer.observe({ expectedAnalysisWorkers: 1 });
-  expect(initial.available).toBe(true);
   expect(initial.total_bytes).toBe(2 * 65536);
   expect(initial.targets[0].beforeFirstScript).toBe(true);
   expect(initial.incomplete).toEqual([]);
@@ -144,6 +148,9 @@ test('observes a worker before its first script, follows growth and disposes', a
 
   // Duplicate attachment events for the same target must not double count.
   await spawnWorker(page);
+  await expect
+    .poll(async () => (await observer.observe({ expectedAnalysisWorkers: 1 })).total_bytes)
+    .toBe(2 * 65536);
   const observed = await observer.observe({ expectedAnalysisWorkers: 1 });
   expect(observed.total_bytes).toBe(2 * 65536);
   const [tracked] = observer.__targets();

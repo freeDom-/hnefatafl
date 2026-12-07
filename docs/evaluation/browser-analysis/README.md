@@ -866,3 +866,185 @@ Details are in [the OO checks record](evidence/browser-analysis-phase6-oo-checks
 
 Keep Phase 6 open: sustained-memory acceptance and the genuine-deployment
 browser rollback remain unsatisfied, and the external gates above are unchanged.
+
+## Phase 6 PP follow-up — readiness correctness, observation and acceptance
+
+This round used clean application revision
+`dd5b7a6d64d9ac89b29799903dce3b7d6d215998` (dist fingerprint
+`87a75b9e6f17059e4224f1c39aeb62cfc3dc23795786dba89aa10b3096b2d1f2`) with
+Node 22.23.4, Python 3.12.16, Playwright 1.64.1 and bundled Chromium
+156.0.8078.4. Probe, evidence and documentation commits carry their own
+provenance. The runtime identity, model publication and disposable fixture were
+prepared by `scripts/prepare_browser_analysis_fixture.py` from the pinned
+assets; every raw report records its command, source digests, fixture identities
+and browser identity.
+
+### PP01 durable readiness and corruption recovery
+
+The durable-readiness shortcut could confirm offline readiness from a historical
+record while a cached resource later changed bytes without changing its size or
+self-digest headers. The delivery worker already rejected such bytes, but its
+verified network fallback neither repaired the entry nor invalidated the stale
+readiness record.
+
+The corrected boundary is explicit at every level:
+
+- **Delivery.** The worker classifies a cached rejection as `size-mismatch`,
+  `digest-mismatch` or `unreadable`, deletes the invalid entry, and reports
+  `RUNTIME_RESOURCE_INVALID` with the runtime identity, path, expected digest and
+  size, build, storage generation and observation time. Notifications are bounded
+  per resource and reason (10-second window, 64-entry cap). The verified network
+  fallback still serves only bytes that match the trusted pin.
+- **Document.** The runtime invalidates the affected group's in-memory
+  verification and readiness, deletes the durable readiness record only when it
+  predates the observed failure, ignores notifications for another runtime
+  identity, build or controller generation, and ignores a late notification
+  superseded by a newer verification. Offline it does not attempt a repair, so a
+  later cold start fails closed with a precise missing-resource error.
+- **Repair.** Online it re-runs the existing verified preparation and admission
+  path (pin publication, cache admission, size/digest/MIME verification,
+  persistent write, readiness acknowledgement) and only then re-asserts
+  readiness. Missing size or self-digest metadata now consistently takes that
+  full path; a successful full verification repairs the metadata so later
+  readiness checks can use it without re-reading every byte.
+
+Production-browser validation on `dd5b7a6` covers a same-size corruption whose
+size and self-digest headers stay valid: the delivery worker rejects the cached
+bytes, the verified fallback completes the analysis, the entry is rewritten to
+the manifest digest, readiness is re-established with a newer `verifiedAt`, and a
+cold offline restart afterwards completes local analysis. The earlier
+self-consistent-substitution, wrong-pin and missing-resource scenarios still fail
+closed offline. Unit coverage adds strict metadata semantics, legacy metadata
+repair, same-size corruption deletion, notification classification and bounding,
+obsolete-notification rejection, offline invalidation without repair, and
+fail-closed behaviour when a repair fails.
+[Core reports including the PP01 scenarios](evidence/browser-analysis-phase6-pp-core-dd5b7a6-2026-12-07.json.gz)
+
+### PP02 and PP03 WASM capacity accounting and completeness
+
+The observer now counts independent memories once per live instance even when
+sizes and allocation sources match, and never proves shared-allocation identity
+from equal capacity, renderer identity or constructor source. Shared memory is
+exact only when each observed shared allocation is the sole one for a known
+renderer process; otherwise the shared capacity and the exact total are reported
+as ambiguous/unavailable instead of being under-counted. Renderer process IDs are
+attributed lazily through Chromium tracing only when shared memory actually
+appears, so the pinned non-shared configuration pays no attribution cost.
+
+Measurement completeness is enforced rather than assumed:
+
+- Dedicated and shared workers are paused before their first script, instrumented
+  and then resumed; service workers are instrumented on attach and reported but
+  never treated as an analysis runtime.
+- Nested workers are attached the same way. Duplicate attachment sessions are
+  de-duplicated by target id, detached targets are dropped, and live analysis
+  workers from `Target.getTargets` are reconciled against observed targets.
+- A realm instrumented after its first script, an unattached live analysis
+  worker, a page/worker auto-attach failure or a page-reported worker count above
+  the observed count makes the observation explicitly incomplete. An empty
+  observation is never reported as zero unless the page reports no active
+  analysis workers and this observer previously saw an analysis realm.
+- Module-exported memories are tracked under any export name and for direct
+  `WebAssembly.Instance` construction as well as the `WebAssembly.Memory`
+  constructor. Tracking is bounded (64 records) with an explicit truncation
+  result. Closing the observer settles pending requests and closes the DevTools
+  connection.
+
+Measured capacities on `dd5b7a6`: 20.06 MiB for each Jarl/cooperative-search
+Pyodide realm and 16.78 MiB for the neural ORT realm; the maximum total was
+58.85 MB in the 10-minute window and 63.05 MB in the 30-minute window, with zero
+shared and zero ambiguous bytes. Capacity coverage is 585/600 (97.5%) and
+1,783/1,800 (99.1%); the largest accepted report age is about 5 seconds because a
+worker busy with a long synchronous search pushes its next report only when it
+regains its event loop. Capacity is pushed from each realm on a 500 ms heartbeat
+and immediately after `memory.grow`, and is sampled without blocking the
+acceptance loop. Three Playwright Chromium tests cover early and late
+attachment, nested workers, duplicate sessions, growth, disposal, missing
+targets, a missing endpoint and unavailable observations; 45 unit checks cover
+the tracker and accounting rules.
+[Capacity and sustained windows](evidence/browser-analysis-phase6-pp-memory-10m-dd5b7a6-2026-12-07.json.gz) · [30-minute window](evidence/browser-analysis-phase6-pp-memory-30m-dd5b7a6-2026-12-07.json.gz)
+
+### PP05 observer overhead and throughput
+
+Three diagnostic runs used the same application, fixture, browser and workload
+with the full observation, capacity-only observation and observation disabled.
+All three fail the same diagnostic-only productive-work assertion (33–35 of 37
+required active intervals), so that failure is host/workload duration behaviour,
+not observation overhead. The measurements show the reduced overhead:
+
+| Observation | Jarl + neural | Samples | Median sampling | Maximum sampling | Capacity coverage |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full (capacity + PSS/DOM/heap) | 44 + 14 | 146 | 23 ms | 106 ms | 121/146 (83%) |
+| Capacity only | 44 + 13 | 147 | 6 ms | 75 ms | 134/147 (91%) |
+| Disabled | 47 + 14 | 147 | 5 ms | 70 ms | not measured |
+
+Per-sample renderer PSS, DOM counters and worker heap reads moved out of the
+acceptance sampler into the diagnostic profile; capacity sampling is push-based
+and non-blocking. The sustained workloads recovered the one-second cadence
+(600/600 and 1,800/1,800 samples, median sampling 6 ms) and completed 457 and
+1,457 local searches, compared with 445 and 1,380 on `fb31efc`.
+[Comparison reports](evidence/browser-analysis-phase6-pp-observation-dd5b7a6-2026-12-07.json.gz)
+
+### PP04 sustained-memory acceptance
+
+| Metric | 10 minutes | 30 minutes |
+| --- | --- | --- |
+| Measured window | [601.621 s](evidence/browser-analysis-phase6-pp-memory-10m-dd5b7a6-2026-12-07.json.gz) | [1,802.079 s](evidence/browser-analysis-phase6-pp-memory-30m-dd5b7a6-2026-12-07.json.gz) |
+| RSS baseline → peak and growth limit | 901.41 → 1,375.16 MB (+473.75, limit 225.35 MB) | 907.95 → 1,387.88 MB (+479.93, limit 226.99 MB) |
+| RSS early → late mean | 904.50 → 904.70 MB | 913.50 → 872.20 MB |
+| Page heap baseline → peak and growth limit | 7.53 → 11.40 MB (+3.86, limit 1.88 MB) | 7.59 → 11.66 MB (+4.07, limit 1.90 MB) |
+| Sampled intervals | 600/600 (99.7%), median 1,000 ms | 1,800/1,800 (99.9%), median 1,000 ms |
+| Live WASM capacity maximum / coverage | 58.85 MB, 585/600 (97.5%) | 63.05 MB, 1,783/1,800 (99.1%) |
+| Jarl + neural completions | 344 + 113 | 1,094 + 363 |
+| Lifecycle transitions / failures / optional server requests | 8/8, 0, 0 | 8/8, 0, 0 |
+| Probe exit status | 1 | 1 |
+
+The peak in both windows follows the genuine session reacquisition transition
+(about 14 and 20 seconds after it finishes) and persists while the rebuilt
+analysis workers stay alive; the 30-minute late mean is again below the early
+mean, so there is no sustained growth. Live JS heaps (8–12 MB per worker), DOM
+and WASM capacities stay flat; the diagnostic mapping attribution places most of
+the added native memory in the renderer's `[anon:partition_alloc]` regions, and
+the same renderer drops by hundreds of megabytes when the document is replaced.
+The measurements therefore still fail the peak-growth gate while showing no
+sustained leak; the gate is not redefined and the limit is unchanged. The
+sampling fidelity is now complete, so the higher measured peak than on
+`fb31efc` (446.65/458.45 MB with only 401/1,113 samples) reflects previously
+unsampled peaks rather than a new allocation source.
+
+### PP06 consolidated regressions
+
+| Production scenario on `dd5b7a6` | Result |
+| --- | ---: |
+| Seven-scenario core matrix (adds the PP01 repair checks to each) | **185/185** |
+| Genuine receipt lifecycle and local/server exclusion | **53/53** |
+| Runtime ownership, concurrent pins, eviction and settlement | **53/53** |
+| Storage-policy failure and missed durable retirement | **8/8** |
+| Extended authorization lifecycle, group `all` | **109/110** |
+
+The single authorization failure is the back-forward-cache assertion; Chromium
+reported `BackForwardCacheDisabledForDelegate` and `BrowsingInstanceNotSwapped`
+for the headless shell, so the document was never eligible for restoration. The
+freeze/resume lifecycle was likewise unavailable. The assertion is retained; this
+is a browser-policy/environment limitation, not an application result. All other
+authorization checks, including genuine logout/login, failed invalidation,
+offline denial and recovery, and the deferred account paths, passed.
+[Core](evidence/browser-analysis-phase6-pp-core-dd5b7a6-2026-12-07.json.gz) ·
+[Receipt](evidence/browser-analysis-phase6-pp-receipt-dd5b7a6-2026-12-07.json.gz) ·
+[Ownership](evidence/browser-analysis-phase6-pp-ownership-dd5b7a6-2026-12-07.json.gz) ·
+[Policy](evidence/browser-analysis-phase6-pp-policy-dd5b7a6-2026-12-07.json.gz) ·
+[Authorization](evidence/browser-analysis-phase6-pp-authorization-dd5b7a6-2026-12-07.json.gz)
+
+The two-build worker lifecycle browser probe and the genuine populated Phase 5
+deployment rollback with a persistent browser profile were **not** re-executed on
+`dd5b7a6`. The supported rollback contract remains snapshot restoration with the
+previous release; the genuine historical cross-version suite continues to cover
+that mechanism at the deployment/schema level. The browser-profile rollback gate
+therefore stays open with this precise limitation, and no reverse migration or
+production data change was performed.
+
+Checks for this round are recorded in [the PP checks
+record](evidence/browser-analysis-phase6-pp-checks-dd5b7a6-2026-12-07.json.gz).
+
+Keep Phase 6 open: the peak-growth acceptance gate and the genuine-deployment
+browser rollback remain unsatisfied, and the external gates above are unchanged.
