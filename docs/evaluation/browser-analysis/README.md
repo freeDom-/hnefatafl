@@ -696,7 +696,173 @@ Initial JavaScript is **594,882 raw / 189,825 gzip bytes**. Initial CSS is
 build still defers runtime, recovery, account forms and the Arena top bar.
 [Required Verify jobs on PR #135](https://github.com/freeDom-/hnefatafl/pull/135/checks)
 
-Keep Phase 6 open. The memory growth failures and unavailable complete WASM
-capacity prevent sustained-memory acceptance. Physical devices, OS-level
-suspension, verified GPU execution, competitive-model strength, redistribution
-licensing, Copenhagen depth-5 and K10 owner approval remain open.
+Keep Phase 6 open. The remaining transient peak-growth failures prevent
+sustained-memory acceptance. Physical devices, OS-level suspension, verified GPU
+execution, competitive-model strength, redistribution licensing, Copenhagen
+depth-5 and K10 owner approval remain open.
+
+## Phase 6 OO follow-up — memory, capacity and final regressions
+
+This follow-up used clean application revision
+`fb31efcd68c7f786fbc81a9398dcf770fb74ad48` (fingerprint
+`df59849437eeedb7ece881e0f6d122ca86cce0c4d4be9f16cec4c6f07e074c36`) with
+Node 22.23.4, Python 3.12.16, Playwright 1.64.1 and bundled Chromium
+156.0.8078.4. Every browser run used a fresh disposable fixture prepared by
+`scripts/prepare_browser_analysis_fixture.py` from the pinned assets and the
+published structural Brandubh model. Each raw report records its command,
+program digests, fixture identities and browser identity.
+
+### OO01 sustained-memory follow-up
+
+The investigation separated four candidate sources with direct measurements.
+The probe now samples, in the measured window, the per-process RSS, every
+renderer's Linux PSS and anonymous PSS, the DOM counters, every worker's JS heap
+and the live WebAssembly capacity of every analysis realm. The diagnostic
+profile additionally aggregates each renderer's virtual mappings by name.
+
+Measured attribution at the diagnostic peak (three analysis realms live): the
+three workers' JS heaps are 8.12–11.3 MB each, the neural worker's ORT session
+3.3 MB, total live WASM capacity 56.12 MB, page heap 8–11 MB, 670 DOM nodes and
+three documents. The same renderer's `[anon:partition_alloc]` mapping holds
+557 MB of its 834 MB PSS, with 90–169 MB in `[anon:v8]` regions. When the
+document is destroyed the renderer PSS falls from 834 MB to 347 MB in the same
+process, so the retained memory is native renderer allocation tied to the
+document and worker lifetime, not JS objects, DOM, WASM capacity or a live
+application data structure. The remaining peak is Chromium's native allocator
+retaining freed pages from legitimate Pyodide/ORT initialization and analysis
+churn.
+
+Two application changes reduce that churn:
+
+- A durable readiness record (written only after full size, digest and MIME
+  verification for the current storage generation, build and runtime identity)
+  plus the exact per-file size and recorded self-digest metadata now satisfies a
+  new runtime instance instead of re-reading and re-hashing every cached byte.
+  The delivery worker still verifies every byte against the durable pins before
+  a runtime executes it, so integrity is unchanged. Page-side runtime body reads
+  fell from 70 MB cumulative by reactivation to zero after the warmup, with only
+  8 MB and 14 MB for the two preparations that established a new generation.
+- Cache writes use a view of the verified buffer instead of a second copy, and
+  streaming downloads fill one exactly-sized buffer instead of accumulating
+  chunks and copying them. The probe's large-copy counter no longer records the
+  previous 46.8 MB of per-preparation copies.
+
+| Metric | 10 minutes | 30 minutes |
+| --- | --- | --- |
+| Measured window | [602.742 s](evidence/browser-analysis-phase6-oo-memory-10m-fb31efc-2026-12-07.json.gz) | [1,801.027 s](evidence/browser-analysis-phase6-oo-memory-30m-fb31efc-2026-12-07.json.gz) |
+| RSS baseline → peak and growth limit | 896.85 → 1,343.50 MB (+446.65, limit 224.21 MB) | 898.51 → 1,356.96 MB (+458.45, limit 224.63 MB) |
+| RSS early → late mean and slope | 899.20 → 912.60 MB, +21.04 MB/min | 902.90 → 879.10 MB, +6.47 MB/min |
+| Page heap baseline → peak and growth limit | 7.56 → 11.01 MB (+3.44, limit 1.89 MB) | 6.87 → 11.56 MB (+4.69, limit 1.72 MB) |
+| Page heap early → late mean | 7.80 → 8.10 MB | 7.70 → 8.60 MB |
+| Page heap after disposal → diagnostic GC | 9.19 → 5.71 MB | 7.95 → 6.07 MB |
+| RSS and heap coverage | 393/401 (98.0%), 8.996 s max gap | 1,104/1,113 (99.2%), 10.0 s max gap |
+| Live WASM capacity maximum / budget | 63.05 MB / 128 MiB | 63.05 MB / 128 MiB |
+| Peak analysis workers and service-worker contexts | 3, 2 during handoff | 3, 2 during handoff |
+| Jarl and neural completions | 335 Jarl, 110 neural | 1,036 Jarl, 344 neural |
+| Successful-progress intervals | 309 (minimum 100) | 1,012 (minimum 278) |
+| Lifecycle transitions | 8/8 | 8/8 |
+| Controlled cancellations, unexpected failures, optional server analysis requests | 1, 0, 0 | 1, 0, 0 |
+| Probe exit status | 1 | 1 |
+
+Both profiles preserve the 60-second warmup, complete all eight lifecycle
+transitions, run genuine local Jarl and neural MCTS, satisfy the productive-work,
+coverage, absolute-memory, WASM-capacity and disposal gates, and record zero
+optional server analysis requests and zero unexpected failures. Compared with the
+`44b91a5` NN evidence, RSS growth fell by 41.41 MB (10 m) and 102.86 MB (30 m);
+the 30-minute late mean fell from 1,332.98 MB to 879.10 MB, so the previously
+unresolved late resident plateau is gone. Heap growth fell from 8.62 to 3.44 MB
+and from 7.02 to 4.69 MB. The remaining failure is the maximum sample: the
+transient native allocator peak during runtime reinitialization still exceeds 25%
+of the warmup baseline, so both profiles return status `1`. [Diagnostic mapping
+attribution](evidence/browser-analysis-phase6-oo-memory-diagnostic-fb31efc-2026-12-07.json.gz)
+
+### OO02 live WASM memory capacity
+
+The pinned ORT Web 1.22.0 build keeps its `WebAssembly.Memory` private, so the
+probe now installs a passive tracker in every dedicated worker, shared worker and
+service-worker realm *before* its first script runs. Chromium's disposable
+profile is launched with an ephemeral DevTools endpoint; the probe auto-attaches,
+pauses new realms, evaluates the tracker and resumes them. The tracker wraps the
+`WebAssembly.Memory` constructor and the two instantiate entry points, records
+`WeakRef`s and reports each live buffer's current `byteLength`; it also records
+module-defined exported memories. Shared memories are marked and counted once per
+renderer and source, and every realm reports `crossOriginIsolated`, so shared and
+independent allocations cannot be double counted. This instrumentation runs only
+in the probe and is never part of the application bundle or the production API.
+
+Measured capacities on `fb31efc`: the two Jarl/cooperative-search Pyodide realms
+hold 20.06 MiB each (20 MiB linear memory plus a 64 KiB instance) and the neural
+ORT realm holds 16.78 MiB; the maximum total live capacity is 63.05 MB with zero
+shared bytes in both windows. The service worker creates no WASM memory and is
+reported as a measured zero. When every analysis realm is disposed the sample
+records a measured zero rather than a missing value, and a realm that cannot be
+read is reported as unavailable with its reason. Observation coverage is 98.0%
+and 99.2% in the measured windows. Regression coverage for the measurement
+correctness, module-defined memories, shared-memory de-duplication, unavailable
+reports and the budget lives in
+`scripts/test_browser_analysis_wasm_capacity.mjs`, executed by the frontend
+suite. The acceptance validator now evaluates the measured capacity against the
+declared 128 MiB budget instead of carrying an unavailable reason.
+
+### OO03 consolidated final regressions
+
+All seven offline core scenarios ran on clean `fb31efc` through the validated
+launcher with a fresh fixture and profile per scenario: **160/160** checks.
+Brandubh, Tablut and Copenhagen cold/restarted Jarl passed 27/27 each, the
+restarted structural neural MCTS 28/28, origin-unreachable entry 27/27, startup
+denial and restart 12/12, and the seeded outstanding receipt through restart
+12/12. Cold analysis times were 6.589 s, 3.324 s, 3.343 s and 5.331 s
+respectively. The focused storage-policy group passed **8/8** on the same
+revision. [Combined core report](evidence/browser-analysis-phase6-oo-core-fb31efc-2026-12-07.json.gz)
+· [Policy report](evidence/browser-analysis-phase6-oo-policy-fb31efc-2026-12-07.json.gz)
+
+The genuine receipt lifecycle (53/53), runtime ownership and concurrent pins
+(53/53), two-build worker lifecycle and rollback (42/42) and the extended
+authorization groups (110/110) remain attached to their own application
+revisions as recorded in [Final targeted checks](#final-targeted-checks) and
+[NN02 and NN04](#nn02-and-nn04-authorization-and-state-inspection). No new
+authorization, receipt or ownership run was claimed for `fb31efc`; those
+subsystems are unchanged by this follow-up and their earlier evidence is not
+restated as new validation. The recovery UI matrix was not rerun because no
+visible behaviour, layout, shared style, shell behaviour or recovery state
+changed; the existing 48-combination evidence remains applicable and the two
+recovery-relevant core scenarios above were re-executed.
+
+Initial JavaScript is **594,882 raw / 189,823 gzip bytes** and initial CSS is
+**115,626 raw / 24,152 gzip bytes**, inside the unchanged budgets. The deferred
+runtime, recovery, account-form and Arena top-bar chunks remain deferred.
+
+### OO04 supported database rollback
+
+The supported contract is **snapshot restoration with the previous release**, not
+an in-place schema downgrade: `hnefatafl-update --rollback` stops writers,
+verifies the matching pre-deployment snapshot and release, and restores the data
+directory. [Rollback and recovery](../../installation/updating.md#rollback-and-recovery)
+
+`make deployment-cross-version` with pinned historical sources (0.40.0, 0.41.0,
+0.41.1, 0.42 and 0.43 fetched by `scripts/fetch_historical_refs.py`) passed
+**10/10** in 48.39 s. That suite creates databases with the genuine historical
+code, upgrades the released 0.43 schema with populated accounts, games, history,
+ratings, progression and tournament authority, activates the current release,
+and exercises the supported rollback/refusal paths with real Uvicorn
+subprocesses. [Cross-version record](evidence/browser-analysis-phase6-oo-checks-fb31efc-2026-12-07.json.gz)
+
+The browser-profile half of OO04 remains unverified: the two-build worker probe
+still uses a schema-26-compatible fixture rather than a database created by a
+genuine populated Phase 5 deployment, so service-worker retirement and
+replacement across an actual snapshot restore, and the subsequent Phase 6
+redeployment, are not claimed. The rollback gate stays open with that precise
+limitation; no reverse migration or production data change was performed.
+
+### OO follow-up checks
+
+`make docs`, lint, formatting, MyPy and TypeScript pass; the production build
+passes the bundle budgets. The backend suite reached 89% locally without failures
+before the task's time budget ended, so the complete suite runs in CI.
+`make deployment-check` reported 284 passed, 1 skipped and 1 failure caused by
+the private uv CPython being executed as an unprivileged uid on this host; CI's
+privileged job runs that case under native systemd with a copied runtime.
+Details are in [the OO checks record](evidence/browser-analysis-phase6-oo-checks-fb31efc-2026-12-07.json.gz).
+
+Keep Phase 6 open: sustained-memory acceptance and the genuine-deployment
+browser rollback remain unsatisfied, and the external gates above are unchanged.

@@ -172,13 +172,46 @@ done
 The runner starts and verifies the loopback listener itself. Each memory
 profile records a 60-second warmup followed by its full measurement window.
 Exit status `1` reports a failed check, including a failed measurable memory
-gate. Status `2` reports incomplete acceptance when a remaining metric such as
-live WASM heap capacity is unavailable. The raw report is saved in both cases.
+gate. Status `2` reports incomplete acceptance when a required metric stays
+unavailable; live WASM capacity is normally measurable, so this now means the
+disposable DevTools endpoint or a realm tracker could not be observed. The raw
+report is saved in both cases.
+
+For `memory-*` groups the probe launches the disposable profile with an
+ephemeral Chromium DevTools endpoint, auto-attaches to pages, workers and
+service workers, and installs a passive `WebAssembly.Memory` tracker before new
+realms run their first script. The measured samples therefore contain each
+realm's actual live linear-memory capacity, the deduplicated total, shared and
+independent parts, per-worker JS heaps, renderer PSS/anonymous PSS and DOM
+counters. The tracker is probe-only and never part of the application bundle.
+It reports an explicit unavailable reason instead of zero when a realm cannot be
+read. Each memory profile declares
+`budgets.max_wasm_heap_capacity_bytes` (128 MiB, more than twice the measured
+maximum) and the shared validator applies coverage and peak checks.
+
+A new runtime instance reuses the durable readiness record (written only after
+full size/digest/MIME verification for the current runtime identity, build and
+storage generation) together with the exact size and recorded self-digest
+metadata instead of re-hashing unchanged cached bytes. The delivery worker still
+verifies every delivered byte against the durable pins, and a recorded digest
+that contradicts the manifest forces the full verification path. Probes that
+simulate cache corruption therefore still fail closed.
 
 `--groups memory-diagnostic` runs a separate short production workload with
-renderer attribution, Linux PSS, allocation sampling and runtime I/O counts.
-Use the full `memory-10m` and `memory-30m` profiles for acceptance. The
-diagnostic hooks do not run in those measured windows.
+renderer mapping attribution (`smaps` groups), Linux PSS, per-worker heap and
+WASM capacity, allocation sampling and runtime I/O counts. Use the full
+`memory-10m` and `memory-30m` profiles for acceptance. The allocation sampler,
+I/O counters and mapping attribution do not run in those measured windows; the
+per-second PSS, DOM and capacity reads are the only additional probe work.
+
+The WASM-capacity tracker has a Node regression test that evaluates the exact
+realm source in an isolated VM context:
+
+```sh
+node scripts/test_browser_analysis_wasm_capacity.mjs
+```
+
+The frontend suite executes it, and `make check` covers it in CI.
 
 The seeded receipt restart regression remains available through
 `scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The final

@@ -32,7 +32,7 @@ Browser-restart recovery uses four separate stores, each with an explicit budget
 
 | Store | Contents | Budget / rule |
 | --- | --- | --- |
-| Cache Storage `hnefatafl-analysis-runtime-v1` | Verified runtime bytes keyed by immutable runtime URL | Entire pinned runtime; entries re-verified by size and SHA-256 before use |
+| Cache Storage `hnefatafl-analysis-runtime-v1` | Verified runtime bytes keyed by immutable runtime URL | Entire pinned runtime; delivery re-verifies every byte against the pinned digest and size, and an entry whose recorded self-digest contradicts the manifest is never treated as ready |
 | IndexedDB `artifacts` | Published ONNX bytes | 96 MiB / 4 entries (`ArtifactCache`) |
 | IndexedDB `contexts` | Canonical serialized positions for authorized games | 64 entries / 8 MiB, account scoped |
 | IndexedDB `grants` | Server-issued offline grants and their bindings | 64 entries / 256 KiB, account scoped |
@@ -79,7 +79,16 @@ different runtime identities are never mixed. An interrupted transfer, cache
 admission or verification never publishes readiness. Online initialization reuses
 already verified entries instead of downloading them again; offline
 initialization reuses only them and reports a precise missing/corrupt-resource
-error instead of touching the network. Aggregate runtime-cache admission reserves
+error instead of touching the network. A durable readiness record is written only
+after a full size, digest and MIME verification for the current runtime identity,
+build and storage generation. A new runtime instance (for example after logout
+and fresh authorization) satisfies readiness from that record plus the exact size
+and recorded self-digest metadata instead of re-reading and re-hashing identical
+cached bytes; the delivery worker still verifies every delivered byte against the
+durable pins, so executable integrity has one cryptographic boundary per
+delivery rather than an additional page-side pre-hash. A stale generation,
+different build, missing size/digest contradiction, or an unavailable service
+worker takes the full verification path. Aggregate runtime-cache admission reserves
 only the bytes that are not already verified, evicts non-active identities under a
 shared lock and never evicts the active identity. A group verified online-only can
 later be promoted to persistent readiness only after every required resource is
@@ -153,6 +162,23 @@ The exact guarantees against ordinary application misuse, and the limitations
 against a determined user controlling storage and the system clock, are recorded
 in [security](security.md#offline-authorization).
 
+## Sustained-resource observation
+
+Sustained-memory probes observe the production application from outside; none of
+the instrumentation ships in the bundle. Beyond per-process RSS and the page heap,
+the diagnostic profile attributes renderer memory through Linux `smaps` mapping
+groups (for example `[anon:partition_alloc]` and `[anon:v8]`), DOM counters and
+per-worker JS heaps. Live WebAssembly capacity is read from a passive tracker
+installed in each analysis realm before its first script through a disposable
+DevTools endpoint: it wraps the `WebAssembly.Memory` constructor and the two
+instantiate entry points, keeps `WeakRef`s and reports the live buffer length of
+each instance, including module-defined exported memories. Shared memories are
+marked and counted once per renderer and source, and a realm that cannot be read
+is reported as unavailable with its reason rather than as zero or an estimate.
+The acceptance sampler declares a capacity budget and evaluates the measured
+total; diagnostics add allocation sampling, PSS and `smaps` groups that are never
+enabled in the acceptance windows.
+
 ## Admission error classification (S01)
 
 `AnalysisUnavailable` is reserved for confirmed pre-admission rejection
@@ -175,10 +201,13 @@ pass for Jarl on all three rulesets and for neural MCTS with the authorized
 structural smoke model at a different cursor. The
 [Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
 records the two-build worker lifecycle and residual authorization evidence.
-Browser storage resilience, sustained memory and the complete UI matrix remain
-open. Competitive checkpoints, physical
-devices, verified GPU execution, sustained memory, distribution licensing and
-production acceptance remain open. Offline application startup, single-tree
+Browser storage resilience and the complete UI matrix are recorded; the
+sustained-memory follow-up on `fb31efc` measured complete live WASM capacity and
+removed the 30-minute late growth plateau, but transient peak RSS and page-heap
+growth still exceed the established limits. A browser-profile rollback across a
+genuine populated Phase 5 deployment remains unverified. Competitive checkpoints,
+physical devices, verified GPU execution, sustained memory, distribution
+licensing and production acceptance remain open. Offline application startup, single-tree
 batching, subtree reuse and server-analysis decommissioning are deferred. The
 [roadmap](roadmap/browser-analysis.md) is the canonical phase/evidence record;
 phase reports and raw evidence are under
