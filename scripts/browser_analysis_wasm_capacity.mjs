@@ -666,9 +666,13 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     return undefined;
   });
   try {
+    // Pause every new target until this connection has enabled its own
+    // auto-attach. Otherwise a page created by a reload can start its first
+    // script before worker auto-attach is active and a worker would be
+    // instrumented only after execution.
     await cdp.send('Target.setAutoAttach', {
       autoAttach: true,
-      waitForDebuggerOnStart: false,
+      waitForDebuggerOnStart: true,
       flatten: true,
     });
   } catch (error) {
