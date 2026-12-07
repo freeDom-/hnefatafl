@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BrowserAnalysisError, type RuntimeManifest, type SearchRequest } from './contracts';
-import { computeRuntimeId, validateModelManifest } from './manifests';
-import { BrowserAnalysisRuntime, JARL_SETTINGS, normalizeJarlSettings } from './runtime';
+import { computeRuntimeId, validateAvailability, validateModelManifest } from './manifests';
+import {
+  BrowserAnalysisRuntime,
+  durableRuntimeReadinessSatisfied,
+  JARL_SETTINGS,
+  normalizeJarlSettings,
+} from './runtime';
+import { AnalysisPersistence } from './persistence';
 import { ArtifactCache, MemoryArtifactStore } from './storage';
+import { ANALYSIS_BUILD_ID } from './serviceWorker';
+import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
 import {
   availabilityWire,
   bytesFor,
@@ -131,6 +139,8 @@ function harness(
     enabled?: boolean;
     runtime?: boolean;
     tamperAsset?: string;
+    persistence?: unknown;
+    runtimeCache?: unknown;
   } = {},
 ) {
   let current = options.runtime === false ? null : manifest;
@@ -415,6 +425,8 @@ function harness(
     },
     loadModule,
     cache,
+    persistence: options.persistence as never,
+    runtimeCache: options.runtimeCache as never,
   });
 
   return {
@@ -480,6 +492,7 @@ function harness(
         },
         loadModule,
         cache,
+        runtimeCache: options.runtimeCache as never,
       });
     },
   };
@@ -518,6 +531,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('durable runtime readiness fast path', () => {
+  const base = {
+    controllerBuild: 'build-a',
+    buildId: 'build-a',
+    storageGeneration: 4 as number | null | undefined,
+    recorded: true,
+    filesPresent: true,
+  };
+
+  it('accepts only a current controller, recorded generation and exact sizes', () => {
+    expect(durableRuntimeReadinessSatisfied(base)).toBe(true);
+    expect(durableRuntimeReadinessSatisfied({ ...base, controllerBuild: null })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, controllerBuild: 'build-b' })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, storageGeneration: null })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, storageGeneration: undefined })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, recorded: false })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, filesPresent: false })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, storageGeneration: 0 })).toBe(true);
+  });
+});
+
 describe('browser analysis runtime — availability and initialization', () => {
   it('stays disabled when the server flag is off and loads nothing', async () => {
     const env = harness({ enabled: false });
@@ -535,16 +569,26 @@ describe('browser analysis runtime — availability and initialization', () => {
     expect(env.workers.jarlCreated).toBe(0);
   });
 
-  it('verifies every asset, imports lazily and probes the engine once', async () => {
+  it('verifies the classical asset set before ready and defers neural assets', async () => {
     const env = await ready();
     expect(env.workers.jarlCreated).toBe(1);
-    expect(env.requests.filter((url) => url.startsWith(manifest.basePath))).toHaveLength(
-      RUNTIME_FILES.length,
-    );
+    const baseRequests = () =>
+      env.requests.filter((url) => url.startsWith(manifest.basePath)).length;
+    expect(baseRequests()).toBeLessThan(RUNTIME_FILES.length);
+    expect(baseRequests()).toBeGreaterThan(0);
+    expect(env.requests.some((url) => url.includes('/ort/'))).toBe(false);
     expect(env.requests).not.toContain(
       `/api/browser-analysis/models/${model.publicationId}/artifact`,
     );
     expect(env.runtime.getStatus().engine).not.toBeNull();
+    await env.runtime.runSearch({
+      state: STATE,
+      algorithm: 'neural_mcts',
+      model,
+      provider: 'wasm',
+      settings: { iterations: 8 },
+    });
+    expect(baseRequests()).toBe(RUNTIME_FILES.length);
   });
 
   it('is idempotent and never accumulates workers on repeated initialization', async () => {
@@ -1736,6 +1780,79 @@ describe('browser analysis runtime — initialization and admission coordination
   }, 20000);
 });
 
+class LeaseLocks {
+  held = new Map<string, Set<number>>();
+  private sequence = 0;
+  async request(
+    name: string,
+    _options: { mode?: 'shared' | 'exclusive'; signal?: AbortSignal },
+    callback: () => Promise<unknown>,
+  ) {
+    const id = (this.sequence += 1);
+    const owners = this.held.get(name) ?? new Set<number>();
+    owners.add(id);
+    this.held.set(name, owners);
+    try {
+      return await callback();
+    } finally {
+      owners.delete(id);
+      if (owners.size === 0) this.held.delete(name);
+    }
+  }
+  owners(name: string): number[] {
+    return [...(this.held.get(name) ?? [])];
+  }
+  async query() {
+    return { held: [...this.held.keys()].map((name) => ({ name })) };
+  }
+}
+
+class MemoryCache implements CacheLike {
+  entries = new Map<string, { bytes: Uint8Array; headers: Headers }>();
+  putGate: { match: string; started: () => void; wait: Promise<unknown> } | null = null;
+  private key(value: string) {
+    return new URL(value, 'http://localhost').href;
+  }
+  async match(request: string) {
+    const entry = this.entries.get(this.key(request));
+    return entry
+      ? ({ headers: entry.headers, arrayBuffer: async () => entry.bytes.buffer } as Response)
+      : undefined;
+  }
+  async put(request: string, response: Response) {
+    const gate = this.putGate;
+    if (gate && String(request).includes(gate.match)) {
+      this.putGate = null;
+      gate.started();
+      await gate.wait;
+    }
+    this.entries.set(this.key(request), {
+      bytes: new Uint8Array(await response.arrayBuffer()),
+      headers: response.headers,
+    });
+  }
+  async delete(request: string) {
+    return this.entries.delete(this.key(request));
+  }
+  async keys() {
+    return [...this.entries.keys()].map((url) => new Request(url));
+  }
+}
+
+class MemoryCaches implements CacheStorageLike {
+  buckets = new Map<string, MemoryCache>();
+  async open(name: string) {
+    if (!this.buckets.has(name)) this.buckets.set(name, new MemoryCache());
+    return this.buckets.get(name)!;
+  }
+  async delete(name: string) {
+    return this.buckets.delete(name);
+  }
+  async keys() {
+    return [...this.buckets.keys()];
+  }
+}
+
 describe('browser analysis runtime — managed disposal admission (H2)', () => {
   it('retains the singleton reservation until active downloads retire', async () => {
     const env = harness();
@@ -1754,6 +1871,29 @@ describe('browser analysis runtime — managed disposal admission (H2)', () => {
     expect(await download).toBeInstanceOf(BrowserAnalysisError);
     const replacement = await waitForManagedCreate(env);
     await replacement.dispose();
+  }, 20000);
+
+  it('keeps the runtime lease until a bounded outstanding drain settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const env = harness();
+    const managed = await env.createManagedRuntime();
+    await managed.initialize();
+    const runtimeId = managed.getStatus().runtimeId;
+    expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${runtimeId}`)).toBe(true);
+    const gate = deferred();
+    env.setDigestGate(gate);
+    const download = managed.downloadModel(model).catch((error) => error);
+    await vi.waitFor(() => expect(env.modelRequests).toBe(1));
+    const outcome = await managed.dispose();
+    expect(outcome.drained).toBe(false);
+    expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${runtimeId}`)).toBe(true);
+    gate.resolve(undefined);
+    expect(await download).toBeInstanceOf(BrowserAnalysisError);
+    await vi.waitFor(() =>
+      expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${runtimeId}`)).toBe(false),
+    );
+    delete (navigator as { locks?: unknown }).locks;
   }, 20000);
 
   it('coordinates dispose with an active transfer and releases after retirement', async () => {
@@ -1781,6 +1921,234 @@ describe('browser analysis runtime — managed disposal admission (H2)', () => {
     expect(repeated).toBe(outcome);
     await replacement.dispose();
   });
+
+  it('keeps the lease through disposal while a persistent runtime-cache write settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const runtimeCache = new RuntimeAssetCache(caches, undefined, nodeDigest);
+    const env = harness({ runtimeCache: runtimeCache as never });
+    const managed = await env.createManagedRuntime();
+    const lease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const initialization = managed.initialize().catch((error) => error);
+      await started.promise;
+      expect(locks.held.has(lease)).toBe(true);
+      expect((await bucket.keys()).length).toBeGreaterThan(0);
+      const outcome = await managed.dispose();
+      expect(outcome.drained).toBe(false);
+      expect(outcome.cacheOperations).toBeGreaterThan(0);
+      expect(locks.held.has(lease)).toBe(true);
+      await expect(env.createManagedRuntime()).rejects.toMatchObject({ code: 'quota-exceeded' });
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      await vi.waitFor(() => expect(locks.held.has(lease)).toBe(false));
+      const replacement = await waitForManagedCreate(env);
+      await replacement.dispose();
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('retains the previous lease through identity replacement until its pending cache work settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const firstLease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const initialization = managed.initialize().catch((error) => error);
+      await started.promise;
+      const variant = await variantRuntime();
+      env.setRuntime(variant);
+      await managed.availability();
+      expect(locks.held.has(firstLease)).toBe(true);
+      expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${variant.runtimeId}`)).toBe(
+        false,
+      );
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      await vi.waitFor(() => expect(locks.held.has(firstLease)).toBe(false));
+      const status = await managed.initialize();
+      expect(status.state).toBe('ready');
+      expect(status.runtimeId).toBe(variant.runtimeId);
+      expect(locks.held.has(`hnefatafl-analysis-active-runtime-v1:${variant.runtimeId}`)).toBe(
+        true,
+      );
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('keeps A to B to A ownership exact when an obsolete lease handle settles late', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const leaseA = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    const started = deferred();
+    const gate = deferred();
+    try {
+      await managed.initialize();
+      const firstOwners = locks.owners(leaseA);
+      expect(firstOwners).toHaveLength(1);
+      const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+      const assetUrl = new URL(`${manifest.basePath}/analysis-client.js`, 'http://localhost').href;
+      bucket.entries.delete(assetUrl);
+      bucket.putGate = {
+        match: 'analysis-client.js',
+        started: () => started.resolve(undefined),
+        wait: gate.promise,
+      };
+      const verified = managed as unknown as {
+        verifiedGroups: Set<string>;
+        offlineReadyGroups: Set<string>;
+      };
+      verified.verifiedGroups.clear();
+      verified.offlineReadyGroups.clear();
+      const promotion = managed.promoteOfflineReadiness().catch(() => false);
+      await started.promise;
+      const variant = await variantRuntime();
+      const leaseB = `hnefatafl-analysis-active-runtime-v1:${variant.runtimeId}`;
+      env.setRuntime(variant);
+      await managed.availability();
+      expect(locks.owners(leaseA)).toEqual(firstOwners);
+      env.setRuntime(manifest);
+      await managed.availability();
+      const secondStatus = await managed.initialize();
+      expect(secondStatus.runtimeId).toBe(manifest.runtimeId);
+      const secondOwners = locks.owners(leaseA);
+      expect(secondOwners).toHaveLength(2);
+      expect(secondOwners).toContain(firstOwners[0]);
+      gate.resolve(undefined);
+      await promotion;
+      await vi.waitFor(() =>
+        expect(locks.owners(leaseA)).toEqual(secondOwners.filter((id) => id !== firstOwners[0])),
+      );
+      const search = await managed.runSearch({ state: STATE, algorithm: 'jarl' });
+      expect(search.analysis.completed_depth).toBe(3);
+      expect(locks.owners(leaseA)).toHaveLength(1);
+      expect(locks.held.has(leaseB)).toBe(false);
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      await vi.waitFor(() => expect(locks.held.has(leaseA)).toBe(false));
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('cancels preparation without releasing the lease before the pending write settles', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const lease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const controller = new AbortController();
+      const initialization = managed
+        .initialize({ signal: controller.signal })
+        .catch((error) => error);
+      await started.promise;
+      controller.abort();
+      expect(locks.held.has(lease)).toBe(true);
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      expect(locks.held.has(lease)).toBe(true);
+      // The caller-facing cancellation is bounded; the internal preparation and
+      // its persistent write are still settling and keep the lease.
+      await vi.waitFor(async () => {
+        const retried = await managed.initialize().catch(() => null);
+        expect(retried?.state).toBe('ready');
+      });
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      await vi.waitFor(() => expect(locks.held.has(lease)).toBe(false));
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
+
+  it('retains the lease when disposal itself fails while cache work is outstanding', async () => {
+    const locks = new LeaseLocks();
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    const caches = new MemoryCaches();
+    const bucket = await caches.open('hnefatafl-analysis-runtime-v1');
+    const started = deferred();
+    const gate = deferred();
+    bucket.putGate = {
+      match: 'worker.js',
+      started: () => started.resolve(undefined),
+      wait: gate.promise,
+    };
+    const env = harness({
+      runtimeCache: new RuntimeAssetCache(caches, undefined, nodeDigest) as never,
+    });
+    const managed = await env.createManagedRuntime();
+    const lease = `hnefatafl-analysis-active-runtime-v1:${manifest.runtimeId}`;
+    try {
+      const initialization = managed.initialize().catch((error) => error);
+      await started.promise;
+      const downloads = (
+        managed as unknown as {
+          downloads: { drain: (timeoutMs: number) => Promise<never> };
+        }
+      ).downloads;
+      const originalDrain = downloads.drain.bind(downloads);
+      downloads.drain = async () => {
+        throw new Error('synthetic drain failure');
+      };
+      const outcome = await managed.dispose();
+      downloads.drain = originalDrain;
+      expect(outcome.drained).toBe(false);
+      expect(locks.held.has(lease)).toBe(true);
+      gate.resolve(undefined);
+      expect(await initialization).toBeInstanceOf(BrowserAnalysisError);
+      await vi.waitFor(() => expect(locks.held.has(lease)).toBe(false));
+      const replacement = await waitForManagedCreate(env);
+      await replacement.dispose();
+    } finally {
+      gate.resolve(undefined);
+      await managed.dispose().catch(() => undefined);
+      delete (navigator as { locks?: unknown }).locks;
+    }
+  }, 20000);
 
   it('waits for delayed cache admission before releasing the singleton', async () => {
     const env = harness();
@@ -1851,8 +2219,12 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
     await env.cache.admit(`model:${model.onnxSha256}`, fixture.bytes, {
       publicationId: model.publicationId,
     });
-    const digestGate = deferred();
-    env.setDigestGate(digestGate);
+    const modelGate = deferred();
+    const original = env.cache.getVerified.bind(env.cache);
+    env.cache.getVerified = async (key, ...args) => {
+      if (String(key).startsWith('model:')) await modelGate.promise;
+      return original(key, ...args);
+    };
     const pending = managed
       .runSearch({
         state: STATE,
@@ -1868,7 +2240,7 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
     expect(outcome.drained).toBe(false);
     expect(outcome.cacheVerifications).toBe(1);
     expect(await pending).toBeInstanceOf(BrowserAnalysisError);
-    digestGate.resolve(undefined);
+    modelGate.resolve(undefined);
     const replacement = await waitForManagedCreate(env);
     await replacement.dispose();
   }, 20000);
@@ -1883,9 +2255,11 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
       provider: 'wasm',
       settings: { iterations: 8 },
     });
-    expect(spy).toHaveBeenCalledTimes(1);
+    const modelLookups = () =>
+      spy.mock.calls.filter(([key]) => String(key).startsWith('model:')).length;
+    expect(modelLookups()).toBe(1);
     expect(env.modelRequests).toBe(1);
-    const afterCold = spy.mock.calls.length;
+    const afterCold = modelLookups();
     await env.runtime.runSearch({
       state: STATE,
       algorithm: 'neural_mcts',
@@ -1893,7 +2267,7 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
       provider: 'wasm',
       settings: { iterations: 8 },
     });
-    expect(spy).toHaveBeenCalledTimes(afterCold);
+    expect(modelLookups()).toBe(afterCold);
     expect(env.modelRequests).toBe(1);
   });
 
@@ -1912,7 +2286,7 @@ describe('browser analysis runtime — tracked cache verification (I1)', () => {
       settings: { iterations: 8 },
     });
     expect(result.model?.sha256).toBe(model.onnxSha256);
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls.filter(([key]) => String(key).startsWith('model:')).length).toBe(1);
     expect(env.modelRequests).toBe(0);
   });
 
@@ -2121,7 +2495,7 @@ describe('browser analysis runtime — warm offline authorization (Phase 5)', ()
     expect(offlineRequests.some((url) => url.includes('/api/browser-analysis/models'))).toBe(false);
   });
 
-  it('does not reconstruct a missing model session offline', async () => {
+  it('reports a missing cached model offline without attempting a network transfer', async () => {
     const env = await ready();
     env.runtime.noteOnlineAuthorization('account-1', 900);
     await expect(
@@ -2135,7 +2509,7 @@ describe('browser analysis runtime — warm offline authorization (Phase 5)', ()
         },
         { offline: { accountId: 'account-1' } },
       ),
-    ).rejects.toMatchObject({ code: 'unauthorized' });
+    ).rejects.toMatchObject({ code: 'model-integrity' });
     expect(env.modelRequests).toBe(0);
   });
 
@@ -2157,5 +2531,406 @@ describe('browser analysis runtime — warm offline authorization (Phase 5)', ()
         { offline: { accountId: 'account-1' } },
       ),
     ).rejects.toBeInstanceOf(BrowserAnalysisError);
+  });
+});
+
+describe('browser analysis runtime — persistent offline restoration', () => {
+  function offlineEnv(missing?: string, catalog: unknown[] | null = null) {
+    const availability = validateAvailability(availabilityWire(manifest));
+    const contents = new Map(RUNTIME_FILES);
+    const persistence = {
+      loadAvailability: async () => ({ availability, savedAt: 1 }),
+      saveAvailability: async () => undefined,
+      loadModelCatalog: async () => catalog,
+      saveModelCatalog: async () => undefined,
+      storageUsage: async () => ({ contexts: 0, grants: 0 }),
+      clearAll: async () => undefined,
+      clearAccount: async () => undefined,
+      available: async () => true,
+    };
+    let fetches = 0;
+    const runtimeCache = {
+      getVerified: async (url: string, file: { sha256: string }) => {
+        const path = url.split(`/${manifest.runtimeId}/`)[1];
+        if (!path || path === missing) return null;
+        const value = contents.get(path);
+        if (!value) return null;
+        const bytes = bytesFor(value);
+        return bytes.sha256 === file.sha256 ? bytes.bytes : null;
+      },
+      putVerified: async () => true,
+      prepare: async (
+        id: string,
+        files: Array<{ path: string; sha256: string; bytes: number }>,
+        load: (file: {
+          path: string;
+          sha256: string;
+          bytes: number;
+        }) => Promise<ArrayBuffer | null>,
+      ) => {
+        const verified = new Set<string>();
+        let complete = true;
+        for (const file of files) {
+          const url = `/browser-analysis/runtime/${id}/${file.path}`;
+          if (await runtimeCache.getVerified(url, file)) verified.add(file.path);
+          else if ((await load(file)) !== null) verified.add(file.path);
+          else complete = false;
+        }
+        return { admitted: true, complete, verified };
+      },
+      list: async () => [],
+      clear: async () => undefined,
+    };
+    const runtime = new BrowserAnalysisRuntime({
+      fetchImpl: (async () => {
+        fetches += 1;
+        throw new TypeError('offline');
+      }) as unknown as typeof fetch,
+      digestFn: nodeDigest,
+      persistence: persistence as never,
+      runtimeCache: runtimeCache as never,
+      loadModule: async (url: string) => {
+        if (url.endsWith('analysis-client.js')) {
+          return {
+            LocalAnalysisClient: class {
+              async request() {
+                return { ok: true, info: { engine: 'offline' } };
+              }
+              cancel() {}
+              dispose() {}
+            },
+          };
+        }
+        throw new Error(`unexpected module ${url}`);
+      },
+    });
+    return {
+      runtime,
+      get fetches() {
+        return fetches;
+      },
+    };
+  }
+
+  it('initializes a fresh runtime from persisted verified assets without a network request', async () => {
+    const env = offlineEnv();
+    const status = await env.runtime.initialize({ offline: true, skipProbe: true });
+    expect(status.state).toBe('ready');
+    expect(status.runtimeId).toBe(manifest.runtimeId);
+    expect(env.fetches).toBe(0);
+    await env.runtime.dispose();
+  });
+
+  it('loads only the persisted validated model wire catalogue offline', async () => {
+    const env = offlineEnv(undefined, [modelWire()]);
+    await env.runtime.initialize({ offline: true, skipProbe: true });
+    const models = await env.runtime.listModels({ offline: true, account: 'account-1' });
+    expect(models.map((entry) => entry.publicationId)).toEqual([model.publicationId]);
+    await env.runtime.dispose();
+  });
+
+  it('fails closed with an accurate missing-resource error offline', async () => {
+    const env = offlineEnv('runtime/pyodide.asm.wasm');
+    await expect(env.runtime.initialize({ offline: true, skipProbe: true })).rejects.toMatchObject({
+      code: 'runtime-missing',
+    });
+    expect(env.fetches).toBe(0);
+    expect(env.runtime.getStatus().state).toBe('error');
+    await env.runtime.dispose();
+  });
+});
+
+describe('browser analysis runtime — delivery failure readiness invalidation', () => {
+  const BASE_PATH = 'runtime/pyodide.js';
+  const controller = {
+    scriptURL: `http://localhost/analysis-sw.js?build=${ANALYSIS_BUILD_ID}&generation=3`,
+    postMessage(message: { type?: string; requestId?: string }, ports?: MessagePort[]) {
+      const port = ports?.[0];
+      if (!port) return;
+      queueMicrotask(() => {
+        if (message.type === 'PIN_RUNTIME') {
+          port.postMessage({
+            type: 'PIN_RUNTIME_ACK',
+            requestId: message.requestId,
+            ok: true,
+            persistent: true,
+            reason: 'published',
+          });
+        }
+      });
+    },
+  };
+
+  function stubWorkerContainer() {
+    const listeners = new Set<(event: Event) => void>();
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller,
+        addEventListener: (type: string, listener: (event: Event) => void) => {
+          if (type === 'message') listeners.add(listener);
+        },
+        removeEventListener: (type: string, listener: (event: Event) => void) => {
+          if (type === 'message') listeners.delete(listener);
+        },
+      },
+    });
+    return listeners;
+  }
+
+  class ReadinessPersistence extends AnalysisPersistence {
+    deleted: Array<{ runtimeId: string; group: string; buildId: string; version?: number }> = [];
+    publicationOutcome: 'published' | 'stale' | 'unavailable' = 'published';
+    observedMarkers: Array<number | undefined> = [];
+    override async publishRuntimeReadiness(
+      _runtimeId: string,
+      _group: 'base' | 'neural' | 'recovery',
+      _files: number,
+      _complete: boolean,
+      _urls?: string[],
+      _buildId = '',
+      _generation?: number | null,
+      options: { observedMarkerVersion?: number } = {},
+    ): Promise<'published' | 'stale' | 'unavailable'> {
+      this.observedMarkers.push(options.observedMarkerVersion);
+      return this.publicationOutcome;
+    }
+    override async deleteRuntimeReadiness(
+      runtimeId: string,
+      group: 'base' | 'neural' | 'recovery',
+      buildId = '',
+      invalidatedVersion?: number,
+    ): Promise<boolean> {
+      this.deleted.push({ runtimeId, group, buildId, version: invalidatedVersion });
+      return true;
+    }
+  }
+
+  type Internals = {
+    verifiedGroups: Set<string>;
+    offlineReadyGroups: Set<string>;
+    readinessInvalidated: Set<string>;
+    readinessVersions: Map<string, number>;
+    reusedGroups: Set<string>;
+    processRuntimeResourceFailure: (failure: Record<string, unknown>) => Promise<void>;
+    verifyRuntimeAssets: (op: unknown, group: 'base' | 'neural') => Promise<void>;
+    begin: (context: string | null) => unknown;
+    finish: (op: unknown) => void;
+    readinessActivity: () => {
+      invalidatedGroups: string[];
+      pendingRepairs: number;
+      reusedGroups: string[];
+      readinessVersions: Record<string, number>;
+      events: Array<{ kind: string; reason: string; version: number }>;
+    };
+  };
+
+  async function runtimeWithReadiness(options: { runtimeCache?: unknown } = {}) {
+    const listeners = stubWorkerContainer();
+    const persistence = new ReadinessPersistence();
+    const env = harness({ persistence, runtimeCache: options.runtimeCache });
+    await env.runtime.initialize();
+    const internals = env.runtime as unknown as Internals;
+    internals.readinessVersions.set(`${manifest.runtimeId}:base`, 4);
+    return { env, internals, persistence, listeners };
+  }
+
+  const failure = (overrides: Record<string, unknown> = {}) => ({
+    type: 'RUNTIME_RESOURCE_INVALID',
+    runtimeId: manifest.runtimeId,
+    path: BASE_PATH,
+    group: 'base',
+    reason: 'digest-mismatch',
+    version: 4,
+    invalidation: 'recorded',
+    sha256: 'a'.repeat(64),
+    bytes: 123,
+    build: ANALYSIS_BUILD_ID,
+    generation: 3,
+    observedAt: Date.now(),
+    ...overrides,
+  });
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  });
+
+  it('invalidates in-memory and durable readiness and schedules a verified repair', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const repair = vi
+      .spyOn(
+        env.runtime as unknown as {
+          verifyRuntimeAssets: (op: unknown, group: string) => Promise<void>;
+        },
+        'verifyRuntimeAssets',
+      )
+      .mockResolvedValue(undefined);
+    const record = failure();
+    await internals.processRuntimeResourceFailure(record);
+    expect(persistence.deleted).toEqual([
+      {
+        runtimeId: manifest.runtimeId,
+        group: 'base',
+        buildId: ANALYSIS_BUILD_ID,
+        version: record.version,
+      },
+    ]);
+    expect(internals.verifiedGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
+    expect(internals.offlineReadyGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
+    expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
+    expect(repair).toHaveBeenCalledTimes(1);
+    expect(repair.mock.calls[0][1]).toBe('base');
+    await vi.waitFor(() => expect(internals.readinessActivity().pendingRepairs).toBe(0));
+    await env.runtime.dispose();
+  });
+
+  it('ignores a late failure superseded by a newer verification', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    internals.readinessVersions.set(`${manifest.runtimeId}:base`, 5);
+    await internals.processRuntimeResourceFailure(failure({ version: 4 }));
+    expect(persistence.deleted).toHaveLength(0);
+    expect(repair).not.toHaveBeenCalled();
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('ignored');
+    await env.runtime.dispose();
+  });
+
+  it('ignores other runtime identities, builds and superseded controller generations', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    await internals.processRuntimeResourceFailure(failure({ runtimeId: 'fedcba9876543210' }));
+    await internals.processRuntimeResourceFailure(failure({ build: 'other-build' }));
+    await internals.processRuntimeResourceFailure(failure({ generation: 2 }));
+    await internals.processRuntimeResourceFailure(failure({ path: 'runtime/unknown.js' }));
+    await internals.processRuntimeResourceFailure(failure({ group: 'neural' }));
+    await internals.processRuntimeResourceFailure(failure({ version: 0 }));
+    expect(persistence.deleted).toHaveLength(0);
+    expect(repair).not.toHaveBeenCalled();
+    await env.runtime.dispose();
+  });
+
+  it('invalidates but does not attempt repair while offline', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    await internals.processRuntimeResourceFailure(failure());
+    expect(persistence.deleted).toHaveLength(1);
+    expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
+    expect(repair).not.toHaveBeenCalled();
+    await env.runtime.dispose();
+  });
+
+  it('defers repair scheduling while this document owns the verification', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const groupKey = `${manifest.runtimeId}:base`;
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    (internals as unknown as { preparingGroups: Set<string> }).preparingGroups.add(groupKey);
+    try {
+      await internals.processRuntimeResourceFailure(failure({ path: 'runtime/pyodide.js' }));
+    } finally {
+      (internals as unknown as { preparingGroups: Set<string> }).preparingGroups.delete(groupKey);
+    }
+    // Mandatory durability still happens; only the duplicate repair is skipped.
+    expect(persistence.deleted).toHaveLength(1);
+    expect(internals.readinessInvalidated.has(groupKey)).toBe(true);
+    expect(repair).not.toHaveBeenCalled();
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('deferred');
+    await env.runtime.dispose();
+  });
+
+  it('rejects a readiness publication superseded by a newer corruption marker', async () => {
+    const runtimeCache = {
+      hasExpectedFiles: async () => true,
+      prepare: async (
+        _id: string,
+        files: Array<{ path: string }>,
+        load: (file: { path: string }) => Promise<ArrayBuffer | null>,
+      ) => {
+        const verified = new Set<string>();
+        for (const file of files) {
+          const bytes = await load(file as never);
+          if (bytes) verified.add(file.path);
+        }
+        return { admitted: true, complete: true, verified };
+      },
+      retainIdentities: async () => undefined,
+      whenSettled: async () => undefined,
+      outstanding: 0,
+    };
+    const { env, internals, persistence } = await runtimeWithReadiness({ runtimeCache });
+    const groupKey = `${manifest.runtimeId}:base`;
+    persistence.publicationOutcome = 'stale';
+    vi.spyOn(
+      env.runtime as unknown as { repairRuntimeGroup: () => Promise<void> },
+      'repairRuntimeGroup',
+    ).mockResolvedValue(undefined);
+    internals.verifiedGroups.delete(groupKey);
+    internals.offlineReadyGroups.delete(groupKey);
+    // The harness has no persistent storage, so treat the shared runtime lease
+    // as held to exercise the publication path itself.
+    (internals as unknown as { activeLeaseHeld: boolean }).activeLeaseHeld = true;
+    const op = internals.begin(null);
+    try {
+      await internals.verifyRuntimeAssets(op, 'base');
+    } finally {
+      internals.finish(op);
+    }
+    expect(internals.offlineReadyGroups.has(groupKey)).toBe(false);
+    expect(internals.readinessInvalidated.has(groupKey)).toBe(true);
+    // The marker state was observed before verification started.
+    expect(persistence.observedMarkers.at(-1)).toBe(-1);
+    expect(
+      internals.readinessActivity().events.some((event) => event.kind === 'publication-stale'),
+    ).toBe(true);
+    await env.runtime.dispose();
+  });
+
+  it('keeps readiness invalid when a repair fails', async () => {
+    const { env, internals } = await runtimeWithReadiness();
+    vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    ).mockRejectedValue(new Error('network unavailable'));
+    await internals.processRuntimeResourceFailure(failure());
+    await vi.waitFor(() => expect(internals.readinessActivity().pendingRepairs).toBe(0));
+    expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('repair-failed');
+    await env.runtime.dispose();
+  });
+
+  it('accepts only controlling-worker messages through the window listener', async () => {
+    const { env, persistence, listeners } = await runtimeWithReadiness();
+    const repair = vi
+      .spyOn(
+        env.runtime as unknown as {
+          verifyRuntimeAssets: (op: unknown, group: string) => Promise<void>;
+        },
+        'verifyRuntimeAssets',
+      )
+      .mockResolvedValue(undefined);
+    // The runtime registers its own message listener at construction.
+    expect(listeners.size).toBe(1);
+    const delivered = failure();
+    const fromOtherSource = { data: delivered, source: {} } as unknown as Event;
+    for (const listener of [...listeners]) listener(fromOtherSource);
+    expect(persistence.deleted).toHaveLength(0);
+    const fromController = { data: delivered, source: controller } as unknown as Event;
+    for (const listener of [...listeners]) listener(fromController);
+    await vi.waitFor(() => expect(persistence.deleted).toHaveLength(1));
+    expect(repair).toHaveBeenCalledTimes(1);
+    await env.runtime.dispose();
   });
 });

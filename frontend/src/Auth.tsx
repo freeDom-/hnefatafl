@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -9,10 +11,14 @@ import {
   type ReactNode,
 } from 'react';
 import { api, ApiError, setCSRF } from './api';
-import AccountForms from './AccountForms';
 import { safeDestination } from './navigation';
 import { useI18n } from './i18n';
 import { validatePasswordLength } from './passwordPolicy';
+import type { RecoverySession } from './browserAnalysis/recovery';
+
+const OfflineRecovery = lazy(() => import('./OfflineRecovery'));
+// Deferred so the unauthenticated account forms stay out of the initial graph.
+const AccountForms = lazy(() => import('./AccountForms'));
 
 export type Account = {
   id: string;
@@ -35,6 +41,38 @@ const Context = createContext<Authentication>({
 });
 export const useAuth = () => useContext(Context);
 
+// Logout/expiry commits a fail-closed persisted invalidation without loading the
+// persistence implementation into the initial bundle. A previously failed
+// invalidation is retried by the deferred analysis path before a fresh grant.
+// The smallest durable fail-closed boundary that does not depend on the
+// deferred analysis module loading. It writes the same identity-unique denial
+// evidence the deferred recovery path already consumes; the deferred call below
+// still performs the account-scoped epoch advance and deletion.
+const denyOfflineRecoveryEager = (account: string) => {
+  try {
+    const denialId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    localStorage.setItem(
+      `hnefatafl-analysis-denial-v1:${account}:global:${denialId}`,
+      JSON.stringify({
+        schema: 2,
+        account,
+        scope: null,
+        denialId,
+        deniedAt: Date.now(),
+      }),
+    );
+  } catch {
+    // An unavailable store cannot provide durable evidence; the deferred
+    // account-scoped invalidation is still attempted.
+  }
+};
+
+const invalidateOfflineAccount = (account: string) =>
+  import('./browserAnalysis/sessionInvalidation').then(
+    (m) => m.invalidateAuth(account),
+    () => {},
+  );
+
 export default function Auth({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const generation = useRef(0);
@@ -46,6 +84,7 @@ export default function Auth({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [recovery, setRecovery] = useState<RecoverySession | null>(null);
   // Both existing /auth/me reads and private profile reads use the same order.
   // Only successful observations advance the applied revision; a failed newer
   // request must not discard an earlier successful one. Generation/owner guards
@@ -73,9 +112,24 @@ export default function Auth({ children }: { children: ReactNode }) {
     };
   }, []);
   function accept(session: Session, revision: number) {
+    let cachedAccount: string | null = null;
+    try {
+      cachedAccount = localStorage.getItem('hnefatafl-account-cache');
+    } catch {
+      // Optional cache.
+    }
+    const previousAccount = acceptedAccount.current?.id ?? cachedAccount;
+    if (previousAccount && previousAccount !== session.account.id) {
+      // A different account must not inherit the previous account's persisted
+      // offline grants even when no browser-analysis runtime exists yet. The
+      // eager marker is durable before the account transition is published.
+      denyOfflineRecoveryEager(previousAccount);
+      invalidateOfflineAccount(previousAccount);
+    }
     let changed =
       acceptedAccount.current !== null && acceptedAccount.current.id !== session.account.id;
     try {
+      sessionStorage.removeItem('hnefatafl-origin-unreachable');
       if (localStorage.getItem('hnefatafl-account-cache') !== session.account.id) {
         changed = true;
         localStorage.removeItem('hnefatafl-game');
@@ -105,6 +159,14 @@ export default function Auth({ children }: { children: ReactNode }) {
     setAccount(updated);
   }
   function clear(clearPreferences = true) {
+    const previousAccount = acceptedAccount.current?.id ?? null;
+    if (previousAccount) {
+      // Logout/denial invalidates persistent offline authorization even when no
+      // runtime was created in this tab, and coordinates with other tabs. The
+      // eager marker is durable before account publication can change.
+      denyOfflineRecoveryEager(previousAccount);
+      invalidateOfflineAccount(previousAccount);
+    }
     generation.current++;
     acceptedAccount.current = null;
     if (clearPreferences) {
@@ -140,12 +202,37 @@ export default function Auth({ children }: { children: ReactNode }) {
     const expected = generation.current;
     const revision = ++readSequence.current;
     const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 5000);
     api<Session>('/auth/me', undefined, undefined, controller.signal)
       .then((session) => {
         if (alive && expected === generation.current) accept(session, revision);
       })
-      .catch(() => {})
+      .catch(async (error) => {
+        if (!alive || expected !== generation.current || signingOut.current) return;
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          // Known startup rejection: commit fail-closed evidence eagerly for the
+          // cached account, independently of the deferred module loading.
+          try {
+            const cached = localStorage.getItem('hnefatafl-account-cache');
+            if (cached) denyOfflineRecoveryEager(cached);
+          } catch {
+            // Optional storage.
+          }
+        }
+        // Stay in the pending state until the one startup decision is complete;
+        // rendering the login form first exposes a transient wrong entry.
+        const module = await import('./browserAnalysis/sessionInvalidation').catch(() => null);
+        if (!module) return;
+        const restored = await module.resolveStartupFailure(
+          error,
+          () => alive && expected === generation.current && !signingOut.current,
+        );
+        if (restored && alive && expected === generation.current && !signingOut.current) {
+          setRecovery(restored);
+        }
+      })
       .finally(() => {
+        clearTimeout(deadline);
         if (alive) setLoading(false);
       });
     const expired = () => {
@@ -155,6 +242,7 @@ export default function Auth({ children }: { children: ReactNode }) {
     window.addEventListener('authentication-required', expired);
     return () => {
       alive = false;
+      clearTimeout(deadline);
       generation.current++;
       setCSRF('');
       controller.abort();
@@ -177,7 +265,13 @@ export default function Auth({ children }: { children: ReactNode }) {
         password: values.get('password'),
       });
       if (expected !== generation.current) return;
+      // Commit durable fail-closed evidence before the accepted account is
+      // published, so an obsolete grant cannot become eligible even if the
+      // deferred module fails to load. The deferred call then advances the
+      // account epoch and deletes the obsolete records.
+      denyOfflineRecoveryEager(session.account.id);
       accept(session, revision);
+      invalidateOfflineAccount(session.account.id);
       form.reset();
       if (location.pathname === '/login') {
         history.replaceState(
@@ -232,7 +326,7 @@ export default function Auth({ children }: { children: ReactNode }) {
       const requestSeq = permissionSeq;
       const attempt = new AbortController();
       controller = attempt;
-      void api<Session>('/auth/me', undefined, undefined, attempt.signal)
+      api<Session>('/auth/me', undefined, undefined, attempt.signal)
         .then((session) => {
           if (
             alive &&
@@ -315,6 +409,13 @@ export default function Auth({ children }: { children: ReactNode }) {
       window.removeEventListener('permissions-changed', refresh);
     };
   }, [account?.id]);
+  if (recovery) {
+    return (
+      <Suspense fallback={null}>
+        <OfflineRecovery session={recovery} />
+      </Suspense>
+    );
+  }
   if (loading || signingOut.current)
     return (
       <main className="auth-screen" role="status">
@@ -327,7 +428,17 @@ export default function Auth({ children }: { children: ReactNode }) {
       location.pathname,
     )
   )
-    return <AccountForms onLogin={login} loginBusy={busy} loginError={error} onReset={clear} />;
+    return (
+      <Suspense
+        fallback={
+          <main className="auth-screen" role="status">
+            {t('Loading…')}
+          </main>
+        }
+      >
+        <AccountForms onLogin={login} loginBusy={busy} loginError={error} onReset={clear} />
+      </Suspense>
+    );
   const required =
     location.pathname.replace(/\/$/, '') === '/training'
       ? 'training'

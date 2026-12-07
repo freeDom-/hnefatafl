@@ -106,3 +106,27 @@ the starting data, use this checklist.
   retained data, model and job files, and the current release afterward.
 
 Read the checkout's [current validation](../development/testing.md).
+## Browser analysis and offline analysis
+
+- **Analysis does not appear.** Check `HNEFATAFL_ANALYSIS_MODE` and the legacy
+  delivery flag, then the availability response and runtime staging. `disabled`
+  removes optional analysis only; gameplay and replay stay usable.
+- **Offline analysis is unavailable.** The grant window
+  (`HNEFATAFL_ANALYSIS_OFFLINE_SECONDS`) may have expired, the position may never
+  have been prepared, or the browser may have evicted/cleared its caches. Reconnect,
+  open the position and analyze once to refresh resources and authorization. A
+  missing/corrupt resource is reported instead of silently using another model.
+- **Runtime preparation keeps restarting.** Confirm the browser allows Cache
+  Storage and IndexedDB for the site and has free quota. Clearing site data removes
+  optional offline readiness; online analysis still recovers through verified
+  downloads.
+- **A previously installed offline worker after disabling browser analysis.** It
+  only serves allowlisted runtime assets and a cached shell, never API responses or
+  gameplay mutations, and the application does not register or populate it in
+  disabled/server-only modes. Clearing site data also removes it.
+- **Grant key or authorization across a restore.** The signing key is
+  `secrets/analysis-grant-key.pem` in the data root (rotation keeps the previous
+  key in `secrets/analysis-grant-key.previous.pem`). Restoring data without those
+  keys invalidates outstanding offline grants; users reconnect and reauthorize.
+  If a grant is rejected after rotation, keep the previous public key published
+  until the old expiry passes.

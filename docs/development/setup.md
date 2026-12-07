@@ -57,7 +57,213 @@ HNEFATAFL_BROWSER_ANALYSIS_BROWSER=1 HNEFATAFL_BROWSER_ANALYSIS_DATA=/absolute/d
 `scripts/verify_browser_analysis.mjs --neural` additionally exercises published
 model download, verified-byte inference (one cold artifact transfer), provider
 evidence and effective settings; it requires an explicit publication. The
-actual-browser suite also stages a second verified runtime and asserts immutable
+genuine server-receipt lifecycle probe needs a disposable fixture and the
+barrier launcher that holds an admitted advisor evaluation until the probe
+releases it:
+
+```sh
+.venv/bin/python scripts/prepare_browser_analysis_fixture.py \
+  --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets
+# The launcher creates and validates its control directory, writes a live
+# launcher handshake and rejects any pre-existing directory that is not owned by
+# this probe.
+.venv/bin/python scripts/browser_analysis_receipt_probe_server.py \
+  --data-dir /absolute/disposable --port 8823 --control-dir /absolute/control \
+  --probe verify_browser_analysis_receipt \
+  --release-file /absolute/control/release --log /absolute/control/barrier.jsonl
+BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
+  node scripts/verify_browser_analysis_receipt.mjs \
+  --base-url http://127.0.0.1:8823 --dist frontend/dist \
+  --control-dir /absolute/control \
+  --data-dir /absolute/disposable --output /absolute/receipt-report.json
+```
+
+The runtime ownership and eviction probe stages three verified runtime
+identities itself (one unmodified and two fixture-annotated compatible builds)
+and serves the same disposable fixture with the validated launcher; it needs no
+execution barrier:
+
+```sh
+.venv/bin/python scripts/browser_analysis_probe_server.py \
+  --data-dir /absolute/disposable --port 8824 --control-dir /absolute/control-runtime \
+  --probe verify_browser_analysis_runtime_ownership
+BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
+  node scripts/verify_browser_analysis_runtime_ownership.mjs \
+  --base-url http://127.0.0.1:8824 --dist frontend/dist \
+  --data-dir /absolute/disposable --asset-cache /absolute/pinned-assets \
+  --control-dir /absolute/control-runtime \
+  --output /absolute/runtime-ownership-report.json
+```
+
+The authorization-lifecycle probe drives the production login form, a forced
+IndexedDB invalidation failure, offline denial before fresh authorization and
+restored recovery afterwards:
+
+```sh
+.venv/bin/python scripts/browser_analysis_probe_server.py \
+  --data-dir /absolute/disposable --port 8830 --control-dir /absolute/control-auth \
+  --probe verify_browser_analysis_authorization_lifecycle
+BROWSER_ANALYSIS_PASSWORD='<fixture password>' \
+  node scripts/verify_browser_analysis_authorization_lifecycle.mjs \
+  --base-url http://127.0.0.1:8830 --dist frontend/dist \
+  --data-dir /absolute/disposable --control-dir /absolute/control-auth \
+  --output /absolute/authorization-lifecycle-report.json
+```
+
+The probes validate the loopback target, the marked disposable fixture and the
+launcher handshake before authentication, require release/barrier files to be
+direct non-symlink children of the probe control directory, and create a uniquely
+named locked profile unless an explicit path is given. They refuse to delete any
+directory that does not carry their own ownership marker. Passwords come from
+`BROWSER_ANALYSIS_PASSWORD`, not from recorded command lines.
+
+The [Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
+links the production service-worker and authorization runs. Build each recorded revision
+from the clean checkout with `npm --prefix frontend ci` and `npm --prefix frontend run build`.
+Stage its source using `git archive` and copy in that build's `frontend/dist`. The two
+Phase 6 snapshots share the disposable analysis fixture. The Phase 5 rollback
+snapshot uses its own schema-compatible fixture, with the same fixture login.
+
+```sh
+flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_service_worker.mjs \
+  --build-a /absolute/build-a --build-b /absolute/build-b --phase5 /absolute/phase5 \
+  --data-dir /absolute/phase6-fixture --phase5-data-dir /absolute/phase5-fixture \
+  --output /absolute/service-worker-evidence.json
+```
+
+The lifecycle probe starts each staged release through the validated launcher at
+the same loopback origin. It checks worker control, exact Cache Storage bytes and
+IndexedDB readiness. It preserves one owned browser profile across release
+changes and complete browser-process restarts. Faults use the launcher's
+probe-owned asset control file. For the residual authorization and deferred-account
+checks, start the authorization launcher with `--capture-account-mail` and pass
+`--residual-only --account-mail /absolute/control-auth/account-mail.jsonl` to the
+authorization probe. The loopback fixture captures single-use account mail
+in the control directory. The report records route outcomes and signature digests.
+
+Run the extended authorization probe with `--group all`, or use a fresh marked
+fixture and owned control directory for each of `legacy`, `failed-classical`,
+`failed-neural`, `controlled-lifecycle`, `residual` and `invalidation-context`.
+Run those groups serially under `/run/lock/hnefatafl-tests.lock`. The combined
+run and the residual group use the captured account-mail file for the deferred
+forms and account replacement scenarios. The combined run reuses a session
+only after a genuine `/api/auth/me` response. Logout and
+the tested login paths still use the real account UI. The context comparison
+lets another real authenticated document commit while only the initiating
+document rolls back. The two full failure groups roll back writes from both.
+
+Run the Phase 6 storage-policy, sustained-memory and recovery UI probes against
+one clean staged release. Use a fresh copy of the marked fixture for each run.
+The fixture setup above supplies the pinned assets and a published structural
+Brandubh model. Export `BROWSER_ANALYSIS_PASSWORD` for the disposable account
+and set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` when using system Chromium.
+
+```sh
+export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 NUMEXPR_NUM_THREADS=2
+for group in policy-storage memory-10m memory-30m ui; do
+  cp -a /absolute/disposable /absolute/evidence/fixture-"$group"
+  flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_storage.mjs \
+    --build /absolute/staged-release --groups "$group" \
+    --data-dir /absolute/evidence/fixture-"$group" --asset-cache /absolute/pinned-assets \
+    --output /absolute/evidence/"$group".json --ui-output /absolute/evidence/screenshots
+done
+```
+
+The runner starts and verifies the loopback listener itself. Each memory
+profile records a 60-second warmup followed by its full measurement window.
+Exit status `1` reports a failed check, including a failed measurable memory
+gate. Status `2` reports incomplete acceptance when a required metric stays
+unavailable; live WASM capacity is normally measurable, so this now means the
+disposable DevTools endpoint or a realm tracker could not be observed. The raw
+report is saved in both cases.
+
+For `memory-*` groups the probe launches the disposable profile with an
+ephemeral Chromium DevTools endpoint, auto-attaches to pages, workers and
+service workers, and installs a passive `WebAssembly.Memory`/`Instance` tracker
+before new dedicated workers run their first script. Realms push their live
+capacity report on a short heartbeat and immediately after `memory.grow`; the
+acceptance sampler only reads the latest report, records its age and never blocks
+behind a long synchronous search. Independent memories are counted per instance.
+Shared memory is exact only when its identity is unambiguous for a known
+renderer; otherwise the exact total is withheld as ambiguous. A realm
+instrumented late, a live analysis worker that was not attached, an auto-attach
+failure or an empty observation without a genuine disposal is reported as
+incomplete, never as zero. The tracker is probe-only and never part of the
+application bundle. Each memory profile declares
+`budgets.max_wasm_heap_capacity_bytes` (128 MiB, more than twice the measured
+maximum) and the shared validator applies coverage and peak checks.
+
+Per-sample renderer PSS, DOM counters and worker heap reads are diagnostic-only.
+For controlled overhead comparisons run the diagnostic profile with
+`--observation full`, `--observation minimal` (capacity only) or
+`--observation off`. The comparison is diagnostic; acceptance always uses the
+full capacity observation.
+
+The readiness boundary is fail-closed and version-bound: the delivery worker
+records a durable corruption marker for the readiness version it observed before
+notifying any document, and never mutates Cache Storage itself. Invalidation is
+independent of preparation scheduling; the production probe holds a real
+`hnefatafl-analysis-runtime-admission-v1` Web Lock in one document while another
+document triggers a rejected delivery and asserts that the marker is still
+written. Publication is conditional on the marker version observed before the
+verification read any bytes, and the historical shortcut re-reads readiness after
+its size inspection. A readiness
+record is current only above any marker for the same storage generation, so a
+missed notification or closed document cannot leave a corrupt resource
+authoritatively ready. Repairs run through the admission-owned preparation path
+and advance the readiness version; offline starts with an unresolved corruption
+report a missing-resource failure instead of claiming readiness. `--observation`
+modes are diagnostic only.
+
+For the extended authorization probe, run the full Chromium build so the
+back-forward-cache check exercises genuine restoration:
+
+```sh
+PLAYWRIGHT_CHROMIUM_CHANNEL=chromium node scripts/verify_browser_analysis_authorization_lifecycle.mjs ...
+```
+
+The probe already removes Playwright's default `--disable-back-forward-cache`
+argument. The headless *shell* cannot restore the back-forward cache; its run
+reports the browser's denial reasons and the check fails rather than being
+weakened.
+
+A new runtime instance reuses the durable readiness record (written only after
+full size/digest/MIME verification for the current runtime identity, build and
+storage generation) together with the exact size and recorded self-digest
+metadata instead of re-hashing unchanged cached bytes. The delivery worker still
+verifies every delivered byte against the durable pins, and a recorded digest
+that contradicts the manifest forces the full verification path. Probes that
+simulate cache corruption therefore still fail closed.
+
+`--groups memory-diagnostic` runs a separate short production workload with
+renderer mapping attribution (`smaps` groups), Linux PSS, per-worker heap and
+WASM capacity, allocation sampling and runtime I/O counts. Use the full
+`memory-10m` and `memory-30m` profiles for acceptance. The allocation sampler,
+I/O counters and mapping attribution do not run in those measured windows; the
+per-second PSS, DOM and capacity reads are the only additional probe work.
+
+The WASM-capacity tracker has a Node regression test that evaluates the exact
+realm source in an isolated VM context, and a Chromium integration suite that
+launches disposable profiles with an ephemeral DevTools endpoint:
+
+```sh
+node scripts/test_browser_analysis_wasm_capacity.mjs
+npm --prefix frontend run test:observation   # observation-tests/, needs the Playwright Chromium build
+```
+
+The frontend suite executes the unit script; CI's browser job runs both after
+`npx playwright install`.
+
+The seeded receipt restart regression remains available through
+`scripts/verify_browser_analysis_offline.mjs --retirement-pending`. The final
+production [core report](../evaluation/browser-analysis/README.md#consolidated-production-checks)
+records the launcher and flags for all seven scenarios. For the cold neural
+scenario, the passing run used bundled Chromium with `--neural` and a fresh
+`--profile` directory created by `mktemp -d` under `/tmp`. The pinned Chromium
+desktop build needs enough free space for its native blob paging reserve even
+when the browser’s per-origin quota is available. The [controlled comparison](../evaluation/browser-analysis/evidence/browser-analysis-phase6-nn-cache-native-9afe6f9-2026-12-05.json.gz)
+records the two storage outcomes and the reserve test. The actual-browser
+suite also stages a second verified runtime and asserts immutable
 identity handling during activation. Source-checkout runtime staging requires
 `--development`. Never publish
 private checkpoints from a development tree. The E1 lifecycle sweep is covered by

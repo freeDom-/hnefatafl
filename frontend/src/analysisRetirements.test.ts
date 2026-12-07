@@ -1,17 +1,43 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_GLOBAL_RETIREMENTS,
+  __persistedRetirementCount,
   MAX_RETIREMENTS,
   __resetRetirements,
-  addRetirement,
+  addRetirement as rawAddRetirement,
+  type RetirementRecord,
   reconcileRetirements,
+  restorePersistedRetirements,
   retirementCount,
   retirementFor,
   retirementKey,
   runServerFallback,
   settleRetirement,
+  reserveLocalExecution,
+  releaseLocalExecution,
+  localExecutionClaimOwner,
 } from './analysisRetirements';
 import { setCSRF } from './api';
+
+function fieldsFromKey(key: string) {
+  const [account, basePath, gameId, version, cursor, revision] = key.split(':');
+  return {
+    account: account || null,
+    basePath,
+    gameId,
+    version: Number(version),
+    cursor: Number(cursor),
+    revision: Number(revision),
+  };
+}
+
+function addRetirement(
+  key: string,
+  record: RetirementRecord,
+  options: { requireDurable?: boolean } = {},
+) {
+  return rawAddRetirement(key, { ...record, ...fieldsFromKey(key) }, options);
+}
 
 function record(receipt: string) {
   return {
@@ -31,42 +57,260 @@ function record(receipt: string) {
   };
 }
 
-beforeEach(() => setCSRF('session-1', 'account-1'));
+const PREFIX = 'hnefatafl-analysis-retirement-v2:';
+
+function persistedKeys(): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(PREFIX) && !key.endsWith(':settled')) keys.push(key);
+  }
+  return keys;
+}
+
+beforeEach(() => {
+  setCSRF('session-1', 'account-1');
+  // Deterministic Web Locks stand-in: exclusive per name, ifAvailable-aware.
+  const held = new Set<string>();
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: async <T>(
+        name: string,
+        optionsOrTask: { ifAvailable?: boolean } | ((lock: unknown) => Promise<T> | T),
+        maybeTask?: (lock: unknown) => Promise<T> | T,
+      ): Promise<T> => {
+        const options = typeof optionsOrTask === 'function' ? undefined : optionsOrTask;
+        const task = typeof optionsOrTask === 'function' ? optionsOrTask : maybeTask!;
+        if (options?.ifAvailable && held.has(name)) return task(null);
+        while (held.has(name)) await new Promise((resolve) => setTimeout(resolve, 0));
+        held.add(name);
+        try {
+          return await task({});
+        } finally {
+          held.delete(name);
+        }
+      },
+    },
+  });
+});
 afterEach(() => {
   setCSRF('');
   __resetRetirements();
+  delete (navigator as { locks?: unknown }).locks;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 describe('analysis retirement records', () => {
-  it('are bounded without evicting older potentially active work', () => {
+  it('are bounded without evicting older potentially active work', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
       expect(
-        addRetirement(retirementKey('a', '/games', `g${index}`, 0, 0, 1), record(`r${index}`)),
+        await addRetirement(retirementKey('a', '/games', `g${index}`, 0, 0, 1), {
+          ...record(`r${index}`),
+          account: 'a',
+        }),
       ).toBe(true);
     }
     expect(
-      addRetirement(retirementKey('a', '/games', 'overflow', 0, 0, 1), record('overflow')),
+      await addRetirement(retirementKey('a', '/games', 'overflow', 0, 0, 1), {
+        ...record('overflow'),
+        account: 'a',
+      }),
     ).toBe(false);
     expect(retirementCount()).toBe(MAX_RETIREMENTS);
     expect(retirementFor(retirementKey('a', '/games', 'g0', 0, 0, 1))?.receipt).toBe('r0');
   });
 
-  it('are removed only by the exact receipt with explicit evidence', () => {
-    const key = retirementKey('a', '/games', 'g1', 0, 0, 1);
-    addRetirement(key, record('receipt'));
-    expect(settleRetirement(key, 'other')).toBe(false);
+  it('persists bounded metadata across a simulated browser restart', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 2, 3, 4);
+    const stored = { ...record('restart-receipt'), cursor: 3, ply: 3, version: 2, revision: 4 };
+    expect(await addRetirement(key, stored)).toBe(true);
+    const keys = persistedKeys();
+    expect(keys).toHaveLength(1);
+    const encoded = localStorage.getItem(keys[0]);
+    expect(encoded).toBeTruthy();
+    expect(encoded).not.toContain('evaluations');
+    __resetRetirements();
+    expect(retirementCount()).toBe(0);
+    localStorage.setItem(keys[0], encoded!);
+    expect(restorePersistedRetirements()).toBe(1);
+    expect(retirementFor(key)?.receipt).toBe('restart-receipt');
+    // Reading a persisted record is not evidence that the server work retired.
+    expect(await settleRetirement(key, 'other')).toBe(false);
+    expect(await settleRetirement(key, 'restart-receipt')).toBe(true);
+    expect(persistedKeys()).toHaveLength(0);
+  });
+
+  it('reconciles a restored retirement only on authoritative receipt evidence', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    expect(await addRetirement(key, record('restored'))).toBe(true);
+    const keys = persistedKeys();
+    const encoded = localStorage.getItem(keys[0])!;
+    __resetRetirements();
+    localStorage.setItem(keys[0], encoded);
+    expect(restorePersistedRetirements()).toBe(1);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('origin unreachable');
+      }),
+    );
+    expect(await reconcileRetirements('account-1')).toBe(0);
+    expect(retirementFor(key)?.receipt).toBe('restored');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async (url: string) =>
+          ({
+            ok: true,
+            json: async () => ({
+              schema: 1,
+              receipt: decodeURIComponent(url.split('/').pop() ?? ''),
+              epoch: 'epoch',
+              reconciled_before: 0,
+              reconciled_before_sequence: 0,
+              state: 'completed',
+              terminal: true,
+            }),
+          }) as Response,
+      ),
+    );
+    expect(await reconcileRetirements('account-1')).toBe(1);
+    expect(retirementFor(key)).toBeUndefined();
+    expect(localStorage.getItem('hnefatafl-analysis-retirements-v1')).toBeNull();
+  });
+
+  it('drops malformed persisted retirement data without failing analysis', async () => {
+    const values = [
+      { ...record('valid'), cursor: 0, ply: 0, version: 0, revision: 1 },
+      { receipt: 'bad', epoch: '', sequence: 0 },
+      { ...record('bad-path'), basePath: '/api/private', cursor: 0, ply: 0 },
+      { ...record('bad-ply'), cursor: 2, ply: 1, version: 0, revision: 1 },
+    ];
+    for (const [index, value] of values.entries()) {
+      const name =
+        index === 0 ? retirementKey('account-1', '/games', 'g1', 0, 0, 1) : `malformed-${index}`;
+      localStorage.setItem(
+        `${PREFIX}${encodeURIComponent(name)}`,
+        JSON.stringify({ schema: 2, record: value }),
+      );
+    }
+    expect(restorePersistedRetirements()).toBe(1);
+    expect(retirementFor(retirementKey('account-1', '/games', 'g1', 0, 0, 1))?.receipt).toBe(
+      'valid',
+    );
+  });
+
+  it('keeps persisted records account-scoped', async () => {
+    for (const [account, receipt] of [
+      ['account-a', 'a'],
+      ['account-b', 'b'],
+    ] as const) {
+      const key = retirementKey(account, '/games', 'g1', 0, 0, 1);
+      localStorage.setItem(
+        `${PREFIX}${encodeURIComponent(key)}`,
+        JSON.stringify({
+          schema: 2,
+          record: { ...record(receipt), account, cursor: 0, ply: 0, version: 0, revision: 1 },
+        }),
+      );
+    }
+    expect(restorePersistedRetirements()).toBe(2);
+    expect(retirementFor(retirementKey('account-a', '/games', 'g1', 0, 0, 1))?.receipt).toBe('a');
+    expect(retirementFor(retirementKey('account-b', '/games', 'g1', 0, 0, 1))?.receipt).toBe('b');
+  });
+
+  it('does not overwrite another tab record with a different receipt', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    localStorage.setItem(
+      `${PREFIX}${encodeURIComponent(key)}`,
+      JSON.stringify({ schema: 2, record: record('other-tab') }),
+    );
+    expect(await addRetirement(key, record('mine'), { requireDurable: true })).toBe(false);
+    expect(retirementCount()).toBe(0);
+    const stored = JSON.parse(localStorage.getItem(`${PREFIX}${encodeURIComponent(key)}`)!);
+    expect(stored.record.receipt).toBe('other-tab');
+  });
+
+  it('fails safe when durable ownership cannot be persisted', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('quota');
+        },
+        removeItem: () => undefined,
+        key: () => null,
+        length: 0,
+      },
+    });
+    try {
+      expect(await addRetirement(key, record('receipt'), { requireDurable: true })).toBe(false);
+      expect(retirementCount()).toBe(0);
+    } finally {
+      if (descriptor) Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  });
+
+  it('applies another tab settlement only to the exact record', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    expect(await addRetirement(key, record('receipt'))).toBe(true);
+    const name = `${PREFIX}${encodeURIComponent(key)}`;
+    const other = retirementKey('account-1', '/games', 'g2', 0, 0, 1);
+    expect(await addRetirement(other, record('other'))).toBe(true);
+    localStorage.setItem(
+      `${name}:settled`,
+      JSON.stringify({ schema: 2, receipt: 'receipt', settledAt: Date.now() }),
+    );
+    localStorage.removeItem(name);
+    window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
+    expect(retirementFor(key)).toBeUndefined();
+    expect(retirementFor(other)?.receipt).toBe('other');
+  });
+
+  it('serializes concurrent same-key reservations across tabs', async () => {
+    const key = retirementKey('account-1', '/games', 'race', 0, 0, 1);
+    const [first, second] = await Promise.all([
+      addRetirement(key, record('first'), { requireDurable: true }),
+      addRetirement(key, record('second'), { requireDurable: true }),
+    ]);
+    expect([first, second].filter(Boolean)).toHaveLength(1);
+    expect(retirementFor(key)?.receipt).toBe('first');
+  });
+
+  it('does not settle on a stale deletion without a matching tombstone', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    await addRetirement(key, record('current'));
+    const name = `${PREFIX}${encodeURIComponent(key)}`;
+    localStorage.setItem(
+      `${name}:settled`,
+      JSON.stringify({ schema: 2, receipt: 'older-receipt', settledAt: Date.now() }),
+    );
+    localStorage.removeItem(name);
+    window.dispatchEvent(new StorageEvent('storage', { key: name, newValue: null }));
+    expect(retirementFor(key)?.receipt).toBe('current');
+  });
+
+  it('removes only the exact receipt with explicit evidence', async () => {
+    const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+    await addRetirement(key, record('receipt'));
+    expect(await settleRetirement(key, 'other')).toBe(false);
     expect(retirementCount()).toBe(1);
-    expect(settleRetirement(key, 'receipt')).toBe(true);
+    expect(await settleRetirement(key, 'receipt')).toBe(true);
     expect(retirementCount()).toBe(0);
   });
 
-  it('keeps records independent per account and position identity', () => {
+  it('keeps records independent per account and position identity', async () => {
     const first = retirementKey('a', '/games', 'g1', 0, 0, 1);
     const second = retirementKey('b', '/games', 'g1', 0, 0, 1);
-    expect(addRetirement(first, record('first'))).toBe(true);
-    expect(addRetirement(second, record('second'))).toBe(true);
+    expect(await addRetirement(first, { ...record('first'), account: 'a' })).toBe(true);
+    expect(await addRetirement(second, { ...record('second'), account: 'b' })).toBe(true);
     expect(retirementFor(first)?.receipt).toBe('first');
     expect(retirementFor(second)?.receipt).toBe('second');
   });
@@ -76,10 +320,10 @@ describe('analysis retirement records', () => {
     const floorKey = retirementKey('account-1', '/games', 'g2', 0, 0, 1);
     const epochKey = retirementKey('account-1', '/games', 'g3', 0, 0, 1);
     const activeKey = retirementKey('account-1', '/games', 'g4', 0, 0, 1);
-    addRetirement(terminalKey, record('terminal'));
-    addRetirement(floorKey, { ...record('floor'), createdAt: 500, sequence: 2 });
-    addRetirement(epochKey, { ...record('epoch'), epoch: 'old-epoch' });
-    addRetirement(activeKey, record('active'));
+    await addRetirement(terminalKey, record('terminal'));
+    await addRetirement(floorKey, { ...record('floor'), createdAt: 500, sequence: 2 });
+    await addRetirement(epochKey, { ...record('epoch'), epoch: 'old-epoch' });
+    await addRetirement(activeKey, record('active'));
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
@@ -114,8 +358,8 @@ describe('analysis retirement records', () => {
   it('does not treat malformed status or another account as terminal evidence', async () => {
     const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
     const other = retirementKey('account-2', '/games', 'g2', 0, 0, 1);
-    addRetirement(key, record('receipt'));
-    addRetirement(other, { ...record('foreign'), account: 'account-2' });
+    await addRetirement(key, record('receipt'));
+    await addRetirement(other, { ...record('foreign'), account: 'account-2' });
     vi.stubGlobal(
       'fetch',
       vi.fn(
@@ -132,17 +376,17 @@ describe('analysis retirement records', () => {
     vi.unstubAllGlobals();
   });
 
-  it('does not let a previous account consume the current account capacity', () => {
+  it('does not let a previous account consume the current account capacity', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
       expect(
-        addRetirement(retirementKey('previous', '/games', `g${index}`, 0, 0, 1), {
+        await addRetirement(retirementKey('previous', '/games', `g${index}`, 0, 0, 1), {
           ...record(`previous-${index}`),
           account: 'previous',
         }),
       ).toBe(true);
     }
     expect(
-      addRetirement(retirementKey('current', '/games', 'new', 0, 0, 1), {
+      await addRetirement(retirementKey('current', '/games', 'new', 0, 0, 1), {
         ...record('current'),
         account: 'current',
       }),
@@ -169,7 +413,7 @@ describe('analysis retirement records', () => {
       }),
     );
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
-      addRetirement(
+      await addRetirement(
         retirementKey('account-1', '/games', `g${index}`, 0, 0, 1),
         record(`r${index}`),
       );
@@ -177,9 +421,9 @@ describe('analysis retirement records', () => {
     expect(retirementCount()).toBe(MAX_RETIREMENTS);
     await reconcileRetirements('account-1');
     expect(retirementCount()).toBe(0);
-    expect(addRetirement(retirementKey('account-1', '/games', 'new', 0, 0, 1), record('new'))).toBe(
-      true,
-    );
+    expect(
+      await addRetirement(retirementKey('account-1', '/games', 'new', 0, 0, 1), record('new')),
+    ).toBe(true);
     vi.unstubAllGlobals();
   });
 });
@@ -512,7 +756,7 @@ describe('reconciliation ownership', () => {
   it.each(['', 'another-session'])(
     'ignores late evidence after session changes to %s',
     async (token) => {
-      addRetirement(key, record('receipt'));
+      await addRetirement(key, record('receipt'));
       let deliver!: (data: Response) => void;
       const fetcher = vi.fn(
         (_url, _options: RequestInit) =>
@@ -531,7 +775,7 @@ describe('reconciliation ownership', () => {
   );
 
   it('coalesces consumers and cancels only the caller who leaves', async () => {
-    addRetirement(key, record('receipt'));
+    await addRetirement(key, record('receipt'));
     let deliver!: (data: Response) => void;
     const fetcher = vi.fn(
       (_url, _options: RequestInit) =>
@@ -554,7 +798,7 @@ describe('reconciliation ownership', () => {
 
   it('reconciles the current account before creating a receipt at its capacity', async () => {
     for (let index = 0; index < MAX_RETIREMENTS; index += 1) {
-      addRetirement(
+      await addRetirement(
         retirementKey('account-1', '/games', `old-game-${index}`, 0, 0, 1),
         record(`old-${index}`),
       );
@@ -580,7 +824,7 @@ describe('reconciliation ownership', () => {
     for (let index = 0; index < MAX_GLOBAL_RETIREMENTS; index += 1) {
       const account = `previous-${Math.floor(index / MAX_RETIREMENTS)}`;
       expect(
-        addRetirement(retirementKey(account, '/games', `g${index}`, 0, 0, 1), {
+        await addRetirement(retirementKey(account, '/games', `g${index}`, 0, 0, 1), {
           ...record(`old-${index}`),
           account,
           sequence: index + 1,
@@ -602,4 +846,62 @@ describe('reconciliation ownership', () => {
     expect(retirementCount()).toBe(MAX_GLOBAL_RETIREMENTS - 1);
     expect(fetcher.mock.calls.filter(([url]) => url === '/api/games/g1/analysis')).toHaveLength(1);
   });
+});
+it('uses exact-token local ownership and blocks fallback while local work is active', async () => {
+  const key = retirementKey('account-1', '/games', 'owned', 0, 0, 1);
+  const first = await reserveLocalExecution(key, 'account-1');
+  expect(first.ok).toBe(true);
+  const second = await reserveLocalExecution(key, 'account-1');
+  expect(second.ok).toBe(false);
+  expect(second.reason).toBe('busy');
+  // Fallback admission sees the active per-position local ownership.
+  expect(await addRetirement(key, record('server'))).toBe(false);
+  await releaseLocalExecution(key, first.token);
+  await addRetirement(key, record('server'), { requireDurable: true });
+  const blocked = await reserveLocalExecution(key, 'account-1');
+  expect(blocked.ok).toBe(false);
+  expect(blocked.reason).toBe('retirement');
+});
+
+it('does not retire known unresolved work when only its durable record disappears', async () => {
+  const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+  await addRetirement(key, record('receipt'));
+  localStorage.removeItem(`${PREFIX}${encodeURIComponent(key)}`);
+  const blocked = await reserveLocalExecution(key, 'account-1');
+  expect(blocked.ok).toBe(false);
+  expect(blocked.reason).toBe('retirement');
+  expect(await settleRetirement(key, 'receipt')).toBe(true);
+  const allowed = await reserveLocalExecution(key, 'account-1');
+  expect(allowed.ok).toBe(true);
+  await releaseLocalExecution(key, allowed.token);
+});
+
+it('blocks fallback and browser_only admission when durable evidence is missing', async () => {
+  const key = retirementKey('account-1', '/games', 'g1', 0, 0, 1);
+  expect(await addRetirement(key, record('known'))).toBe(true);
+  localStorage.removeItem(`${PREFIX}${encodeURIComponent(key)}`);
+  expect(await addRetirement(key, record('replacement'), { requireDurable: true })).toBe(false);
+  const locked = await reserveLocalExecution(key, 'account-1');
+  expect(locked.reason).toBe('retirement');
+  delete (navigator as { locks?: unknown }).locks;
+  const uncoordinated = await reserveLocalExecution(key, 'account-1', undefined, true);
+  expect(uncoordinated.ok).toBe(false);
+  expect(uncoordinated.reason).toBe('retirement');
+  expect(await settleRetirement(key, 'known')).toBe(true);
+  const after = await reserveLocalExecution(key, 'account-1', undefined, true);
+  expect(after.ok).toBe(true);
+  await releaseLocalExecution(key, after.token);
+});
+
+it('an obsolete release cannot remove a newer operation claim', async () => {
+  const key = retirementKey('account-1', '/games', 'token', 0, 0, 1);
+  const older = await reserveLocalExecution(key, 'account-1');
+  expect(older.ok).toBe(true);
+  await releaseLocalExecution(key, older.token);
+  const newer = await reserveLocalExecution(key, 'account-1');
+  expect(newer.ok).toBe(true);
+  await releaseLocalExecution(key, older.token);
+  expect(localExecutionClaimOwner(key)).toBe(newer.token);
+  await releaseLocalExecution(key, newer.token);
+  expect(localExecutionClaimOwner(key)).toBeNull();
 });

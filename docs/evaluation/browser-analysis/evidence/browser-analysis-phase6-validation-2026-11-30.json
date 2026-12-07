@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "kind": "phase6-production-browser-validation-attempt",
+  "recorded_at": "2026-11-30T10:55:00Z",
+  "revision": "676a14746e4aaad07d77eb33e05414732f80dbfc",
+  "base_main": "5925f0b93a39bb8e31cf4d2c876e5283d09cf2ab",
+  "dirty_working_tree": true,
+  "build": {
+    "fingerprint": "e1836922f448f1ae8492344ee2c1e76ca16fcd7d263303465fe66fd32ea50bd0",
+    "javascript_raw_bytes": 599957,
+    "javascript_gzip_bytes": 191036,
+    "css_raw_bytes": 115551,
+    "css_gzip_bytes": 24114,
+    "javascript_raw_budget": 600000,
+    "javascript_gzip_budget": 200000,
+    "note": "unchanged budgets; 43 raw bytes remain"
+  },
+  "environment": {
+    "host": "shared 4-core Proxmox LXC, 8 GiB RAM",
+    "load_average_during_attempt": [
+      9.97,
+      16.26,
+      17.28
+    ],
+    "node": "22.23.4",
+    "python": "3.13.5 (venv 3.12.7 for the application)",
+    "chromium": "Playwright 1248 headless",
+    "backend": "FastAPI/uvicorn on 127.0.0.1:8811, HNEFATAFL_ANALYSIS_MODE=browser_only",
+    "data_root": "/tmp/p6-verify-data (isolated)"
+  },
+  "staged_assets": {
+    "runtime_id": "6a47df4522aa6003",
+    "runtime_total_bytes": 48106704,
+    "runtime_command": ".venv/bin/python -m hnefatafl.browser_runtime --data-dir /tmp/p6-verify-data build --fetch --activate",
+    "model": {
+      "kind": "structural smoke model (channel=4, blocks=0); not competitive",
+      "publication_id": "f8f0345749723a28f5a2b6f5",
+      "onnx_sha256": "79b3fbaa358b1839d8a21be47242c4057ce284cb6c1deaf1a69b4b71b71fbd27",
+      "artifact_bytes": 47155,
+      "source_weights_sha256": "028517cc28bbb6f8715fef7751c70a4dd4ea0164ef9b835aa8389b0ea17bcb48"
+    }
+  },
+  "probe": {
+    "command": "node scripts/verify_browser_analysis_offline.mjs --base-url http://127.0.0.1:8811 --dist frontend/dist --password <redacted> --output /tmp/p6-probe.json",
+    "result": "failed before any offline claim",
+    "blocker": "Real Pyodide search-worker boot inside the production page repeatedly exceeded the unchanged 30 s analysis-client initialization deadline while the shared host was saturated by unrelated work. A direct worker probe of the same staged runtime booted in 6.15 s and answered a Jarl info request in a further 0.15 s under the same runtime, so the failure is host CPU contention rather than a staged-asset or MIME error. No assertion, timeout or budget was weakened.",
+    "observed_errors": [
+      "LocalAnalysisError: Runtime initialization exceeded 30 seconds (analysis-client INIT_TIMEOUT_MS)",
+      "login rate limiter engaged after repeated probe attempts; cleared only in the disposable data root"
+    ],
+    "successful_preconditions": [
+      "production document served with CSP and wasm-unsafe-eval",
+      "real session login and CSRF succeeded",
+      "runtime availability reported runtime_available=true with identity 6a47df4522aa6003",
+      "published structural smoke model resolved through /api/browser-analysis/models",
+      "real worker boot of the staged runtime: 6.15 s in isolation",
+      "skipProbe runtime initialization: 0.52 s",
+      "worker Pyodide load in isolation: 2.24 s"
+    ]
+  },
+  "not_claimed": [
+    "cold offline Jarl or neural MCTS",
+    "complete browser-process restart recovery",
+    "different-cursor offline restoration in a real browser",
+    "storage pressure, eviction, concurrent tabs, service-worker update/rollback",
+    "Phase 6 production acceptance"
+  ],
+  "superseded_by": "browser-analysis-phase6-offline-2026-11-30.json",
+  "note": "The successful later run used the same staged assets and unchanged timeouts in a high-priority systemd scope; this record preserves the earlier contention failure."
+}

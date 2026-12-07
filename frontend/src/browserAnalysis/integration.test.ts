@@ -20,10 +20,14 @@ import {
   __testing,
   disposeLocalAnalysis,
   runLocalAnalysis,
+  invalidateAnalysisAuthorization,
   setAnalysisAccount,
   setAnalysisPolicy,
   type LocalAnalysisInput,
 } from './integration';
+import { clearOfflineDenial, offlineRecoveryDenied } from './sessionInvalidation';
+import { __resetRetirements, addRetirement, retirementKey } from '../analysisRetirements';
+import { AnalysisPersistence } from './persistence';
 
 const state = {
   ruleset: 'brandubh',
@@ -232,6 +236,7 @@ function api(overrides: Record<string, unknown> = {}) {
   return {
     availability: vi.fn(async () => ({ enabled: true })),
     initialize: vi.fn(async () => ({ state: 'ready' })),
+    promoteOfflineReadiness: vi.fn(async () => true),
     listModels: vi.fn(async () => [model]),
     downloadModel: vi.fn(async () => ({
       sha256: model.onnxSha256,
@@ -400,11 +405,16 @@ beforeEach(async () => {
   createBrowserAnalysis.mockReset();
   __testing.resetCaches();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith('hnefatafl-analysis-denial-v1:')) localStorage.removeItem(key);
+  }
   vi.stubGlobal('fetch', contextFetch());
   await setAnalysisAccount('account-1');
 });
 
 afterEach(async () => {
+  __resetRetirements();
   await disposeLocalAnalysis();
   delete (navigator as { gpu?: unknown }).gpu;
   vi.unstubAllGlobals();
@@ -412,6 +422,87 @@ afterEach(async () => {
 });
 
 describe('transparent local analysis integration', () => {
+  it('does not swallow an explicit grant denial as optional offline readiness', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(0);
+    vi.spyOn(AnalysisPersistence.prototype, 'loadContext').mockResolvedValue({ epoch: 0 } as never);
+    vi.spyOn(AnalysisPersistence.prototype, 'saveGrantKeys').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'saveGrant').mockResolvedValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('offline-grant')) {
+          return new Response(JSON.stringify({ detail: 'denied', code: 'analysis_unauthorized' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return contextFetch()(url);
+      }),
+    );
+    const failure = await runLocalAnalysis(input()).catch((error) => error);
+    expect(failure.category).toBe('unauthorized');
+    expect(failure.fallbackEligible).toBe(false);
+    expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
+  it('does not issue a fresh grant when the canonical context is not committed for the epoch', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(3);
+    vi.spyOn(AnalysisPersistence.prototype, 'loadContext').mockResolvedValue(null);
+    const grant = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('offline-grant')) {
+          grant();
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return contextFetch()(url);
+      }),
+    );
+    const outcome = await runLocalAnalysis(input());
+    expect(outcome.report.status).toBe('complete');
+    expect(grant).not.toHaveBeenCalled();
+    expect(runtime.runSearch).toHaveBeenCalled();
+  });
+
+  it('does not start equivalent local work while an equivalent receipt may still be active', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    const current = game();
+    await addRetirement(
+      retirementKey('account-1', '/games', current.id, current.version, current.cursor, 2),
+      {
+        receipt: 'pending-receipt',
+        epoch: 'epoch-1',
+        createdAt: Date.now(),
+        sequence: 3,
+        account: 'account-1',
+        gameId: current.id,
+        basePath: '/games',
+        version: current.version,
+        cursor: current.cursor,
+        revision: 2,
+        positionKey: 'a'.repeat(64),
+        ply: current.cursor,
+        turn: current.turn,
+      },
+      { requireDurable: true },
+    );
+    const failure = await runLocalAnalysis(input()).catch((error) => error);
+    expect(failure.category).toBe('retirement-pending');
+    expect(failure.fallbackEligible).toBe(false);
+    expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
   it('executes Jarl locally and adapts the advisory result without a model', async () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
@@ -627,6 +718,14 @@ describe('transparent local analysis integration', () => {
     expect(stopped.fallbackEligible).toBe(false);
   });
 
+  it('does not recreate denial evidence when consuming a remote invalidation', () => {
+    invalidateAnalysisAuthorization('account-1', 'remote', 4);
+    expect(offlineRecoveryDenied('account-1')).toBe(false);
+    invalidateAnalysisAuthorization('account-1', 'local', undefined, 'scope-a');
+    expect(offlineRecoveryDenied('account-1')).toBe(false);
+    expect(offlineRecoveryDenied('account-1', 'scope-a')).toBe(true);
+  });
+
   it('runs warm offline Jarl and neural searches from prepared contexts', async () => {
     const runtime = api({ runSearch: vi.fn(async (request: any) => jarlResult(request)) });
     createBrowserAnalysis.mockResolvedValue(runtime);
@@ -825,7 +924,7 @@ describe('transparent local analysis integration', () => {
     expect(failure.category).toBe('cancelled');
   });
 
-  it('keeps concurrent context consumers independent when one caller cancels', async () => {
+  it('rejects a second same-tab operation while exact ownership is held, then recovers', async () => {
     let resolveFetch!: (value: Response) => void;
     const fetchMock = vi.fn(
       () =>
@@ -837,17 +936,19 @@ describe('transparent local analysis integration', () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
     const firstController = new AbortController();
-    const secondController = new AbortController();
     const first = runLocalAnalysis(input({ signal: firstController.signal }));
-    const second = runLocalAnalysis(input({ signal: secondController.signal }));
+    const second = runLocalAnalysis(input());
+    await expect(second).rejects.toMatchObject({ category: 'busy' });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     firstController.abort();
     await expect(first).rejects.toMatchObject({ category: 'cancelled' });
+    const third = runLocalAnalysis(input());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     resolveFetch({
       ok: true,
       json: async () => contextPayload(0, { algorithm: 'alpha_beta', depth: 3, time_limit: 1 }),
     } as Response);
-    await expect(second).resolves.toMatchObject({ report: { status: 'complete' } });
+    await expect(third).resolves.toMatchObject({ report: { status: 'complete' } });
   });
 
   it('cancels a neural catalogue lookup without installing an obsolete runtime', async () => {
@@ -1832,5 +1933,31 @@ describe('transparent local analysis integration', () => {
     const failure = await pending.catch((error) => error);
     expect(failure.category).toBe('cancelled');
     expect(__testing.leaseStats().model).toHaveLength(0);
+  });
+});
+
+describe('browser analysis integration — account transition fail-closed evidence', () => {
+  it('commits fail-closed evidence for the previous account on replacement', async () => {
+    await setAnalysisAccount('transition-account-a');
+    await setAnalysisAccount('transition-account-b');
+    expect(offlineRecoveryDenied('transition-account-a')).toBe(true);
+    expect(offlineRecoveryDenied('transition-account-b')).toBe(false);
+    clearOfflineDenial('transition-account-a');
+    await setAnalysisAccount(null);
+  });
+
+  it('commits fail-closed evidence when the runtime is disposed through logout', async () => {
+    await setAnalysisAccount('transition-account-dispose');
+    await disposeLocalAnalysis();
+    expect(offlineRecoveryDenied('transition-account-dispose')).toBe(true);
+    clearOfflineDenial('transition-account-dispose');
+  });
+
+  it('does not recreate denial evidence for a committed remote invalidation', async () => {
+    await setAnalysisAccount('transition-account-remote');
+    invalidateAnalysisAuthorization('transition-account-remote', 'remote', 9);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offlineRecoveryDenied('transition-account-remote')).toBe(false);
+    await setAnalysisAccount(null);
   });
 });

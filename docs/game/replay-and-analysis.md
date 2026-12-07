@@ -53,6 +53,44 @@ reports that state rather than inventing an estimate. Browser-local execution us
 the existing Python engine/search through a pinned runtime; it is not a second
 rules implementation.
 
+## Offline analysis
+
+When the deployment permits browser analysis, positions you have already opened
+and analyzed can remain available for a limited time without a connection. The
+download, verification, engine restoration and model loading normally happen
+transparently during ordinary analysis use; there is nothing extra to select.
+
+- Only previously authorized games/replays and positions can run offline. Full
+offline login, switching accounts, online play or queued gameplay changes are not
+supported.
+- The offline permission has a fixed expiry (configured by the operator; 15
+  minutes by default). Restarting the browser, reusing cached resources or
+  analyzing again does not extend it. After it expires, reconnect and start
+  analysis again to obtain a fresh permission.
+- If required engine, model or position resources are missing, corrupted or
+  incompatible, the UI says that offline analysis is unavailable for that position
+  and offers retry after reconnecting. It never silently substitutes a weaker
+  search or another model.
+- If a previous online request may still be running, or the offline permission
+  expired or was revoked, the recovery view stops before starting overlapping work
+  and asks you to reconnect. It does not treat a browser restart as proof that
+  earlier server work finished.
+- Reconnecting revalidates the current account, game, settings and model. A revoked
+  game, changed advisor, withdrawn model or disabled browser analysis stops
+  offline use instead of reusing stale permission.
+- Offline results are advisory and do not earn replay-analysis achievement credit,
+  exactly like other browser-local results.
+- After a complete browser restart without a connection, a narrow recovery view can
+  restore the most recently prepared replay position for the last authorized
+  account and let you step through the positions that were prepared and run
+  analysis again. It is not an offline login: it shows only that replay, cannot
+  switch accounts or change the game, and returns to normal authentication when the
+  connection is restored. Other pages and ordinary account login still require the
+  server.
+
+Developer details are in [browser analysis](../development/browser-analysis.md);
+the security boundary is in [security](../development/security.md).
+
 ## Replay achievement evidence
 
 A successful completed server advisor report on a completed record can award a

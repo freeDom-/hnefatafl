@@ -26,12 +26,288 @@ immutable and digest-addressed; model/reference/runtime identities are pinned.
 The CSP changes only when delivery is enabled (`script-src 'self' 'wasm-unsafe-eval'`,
 `worker-src 'self'`). Disabled deployments keep the strict policy unchanged.
 
+## Persistent offline resources (Phase 6)
+
+Browser-restart recovery uses four separate stores, each with an explicit budget:
+
+| Store | Contents | Budget / rule |
+| --- | --- | --- |
+| Cache Storage `hnefatafl-analysis-runtime-v1` | Verified runtime bytes keyed by immutable runtime URL | Entire pinned runtime; delivery re-verifies every byte against the pinned digest and size, and an entry whose recorded self-digest contradicts the manifest is never treated as ready |
+| IndexedDB `artifacts` | Published ONNX bytes | 96 MiB / 4 entries (`ArtifactCache`) |
+| IndexedDB `contexts` | Canonical serialized positions for authorized games | 64 entries / 8 MiB, account scoped |
+| IndexedDB `grants` | Server-issued offline grants and their bindings | 64 entries / 256 KiB, account scoped |
+| IndexedDB `metadata` | Last verified runtime availability/manifest and per-account published-model catalogue | Replaced atomically; bounded catalogues |
+
+Runtime assets are never duplicated into IndexedDB: Pyodide resolves its internal
+assets by URL and executing stored bytes would require blob workers and a broader
+CSP. The service worker answers only allowlisted `/browser-analysis/runtime/`
+requests from the verified bucket, a cached application shell for navigations and
+same-origin build assets network-first with a fallback. It never intercepts
+`/api/`, session cookies, CSRF tokens, private HTML or gameplay mutations, and it
+is registered only when browser execution is actually used. A disabled deployment
+never registers or populates it.
+
+Delivered runtime responses carry their real MIME type (ES modules and workers
+`text/javascript`, WebAssembly `application/wasm`, Python `text/x-python`, JSON and
+archives respectively); a stored entry with a wrong or binary type is repaired or
+deleted before execution. The application publishes the trusted manifest pin
+inventory with an acknowledgment before downloading, and the worker checks it for
+cached and network delivery. Missing/wrong pins and bytes whose self-described
+digest was changed with the bytes fail closed; classical and neural inventories
+merge. The cached shell response re-attaches the original CSP and security
+headers; a shell captured without a policy is not served offline. Registration and
+shell caches are bound to the application build; the worker accepts only its own
+matching controller, leaves updates waiting while older tabs may still use the
+previous build, bounds retained shell inventories and scopes retirement to its own
+registration. The [deployment shell capability](deployment.md#browser-analysis-offline-resources-and-rollback)
+binds installation and retirement to the online deployment.
+The recovery inventory is limited to 256 entries at generation,
+transport, validation, persistence and worker admission; an oversized or
+incomplete inventory is rejected rather than truncated. Mandatory recovery
+resources are published only after a build-bound write/read-back acknowledgment.
+Eviction accounts for actual cached body bytes, not an absent or
+transport-encoded `Content-Length`. An unrelated controller leaves execution on
+the verified online-only path: it never establishes persistent offline readiness,
+and the analysis worker is never replaced or unregistered.
+
+### Runtime preparation lifecycle
+
+`missing` → `preparing` → `downloading` / `verifying` → `complete` (verified
+inventory for one immutable runtime identity) → `active`. A previous complete
+runtime remains usable until its replacement is safely available; assets from
+different runtime identities are never mixed. An interrupted transfer, cache
+admission or verification never publishes readiness. Online initialization reuses
+already verified entries instead of downloading them again; offline
+initialization reuses only them and reports a precise missing/corrupt-resource
+error instead of touching the network. A durable readiness record is written only
+after a full size, digest and MIME verification for the current runtime identity,
+build and storage generation. A new runtime instance (for example after logout
+and fresh authorization) satisfies readiness from that record plus the exact size
+and recorded self-digest metadata instead of re-reading and re-hashing identical
+cached bytes; the delivery worker still verifies every delivered byte against the
+durable pins, so executable integrity has one cryptographic boundary per
+delivery rather than an additional page-side pre-hash. A stale generation,
+different build, missing size/digest contradiction, or an unavailable service
+worker takes the full verification path. Aggregate runtime-cache admission reserves
+only the bytes that are not already verified, evicts non-active identities under a
+shared lock and never evicts the active identity. A group verified online-only can
+later be promoted to persistent readiness only after every required resource is
+re-verified, the compatible worker acknowledges the full pin inventory, and the
+readiness write itself succeeds; missing resources are downloaded through the same
+verified delivery path. Failed writes do not advance in-memory readiness and can
+be retried.
+
+Jarl needs the classical Pyodide/search subset only; neural search additionally
+needs the verified ONNX artifact and ORT inference assets. Model bytes may remain
+cached after authorization expires but never authorize use by themselves.
+
+### Startup entry decision
+
+Application startup is one bounded decision: authentication pending, genuine
+online success, explicit denial, transport unavailable, valid offline recovery,
+no eligible recovery, or reconnection. The login form is not rendered while the
+recovery decision is still in flight, so an origin failure cannot expose a
+transient ordinary-login entry. Only genuine network/status-0 or a bounded abort
+may attempt recovery; HTTP errors and malformed successful responses remain
+ordinary failures. Deferred recovery rechecks the session generation before
+applying state, and reconnection always returns to ordinary authentication.
+
+### Cross-tab execution compatibility
+
+Server-capable browser execution requires the per-position Web Lock and accessible
+retirement persistence. When Web Locks are unavailable, local analysis is admitted
+only under deployment policy `browser_only`, where no server fallback can overlap;
+`browser_preferred` fails safely rather than treating missing coordination or
+storage as proof that server work retired. There is no heartbeat, timeout or
+localStorage-only ownership substitute.
+
+## Offline authorization and context identity
+
+`POST /api/browser-analysis/offline-grant` is an authenticated, read-only context
+reconstruction. It schedules no search and is therefore not server analysis
+computation. Its signed payload binds:
+
+- account, game/replay and base path;
+- game version, ruleset and move advisor revision;
+- a SHA-256 over the ordered canonical position keys (not boards/histories);
+- the execution-policy projection and runtime identity;
+- the publication and artifact digest for neural search;
+- genuine server issuance time and immutable expiry.
+
+The token is signed with ECDSA P-256 / SHA-256. Private signing material stays in
+the data root (`secrets/analysis-grant-key.pem`, mode 0600); an optional
+`analysis-grant-key.previous.pem` keeps rotating grants verifiable until they
+expire. Public keys are pinned from the authenticated issuance response and used
+to verify the persisted signature after a restart; a key supplied with a modified
+grant is never trusted by itself, and an unknown key id fails closed. The signed
+payload is strict canonical JSON shared with the Python issuer, and shared
+fixtures exercise both implementations. Logout, account changes, policy changes
+and known revocation clear that account's persisted grants and contexts through a
+transactional authorization epoch; a delayed obsolete write cannot commit.
+Invalidation has one ingestion path that deduplicates and delivers each accepted
+event to every subscriber (visible recovery and execution integration together);
+consuming another tab's committed event only clears local state. Known grant
+denials stop obsolete work and revoke affected persistent authorization instead of
+being swallowed as optional readiness. Offline recovery also checks equivalent
+outstanding server-fallback receipts and will not start overlapping local work.
+Reading a cached grant, model, context or runtime never renews authorization. Expiry uses
+`HNEFATAFL_ANALYSIS_OFFLINE_SECONDS` (default 900, minimum 60, maximum 3,600) and
+conservative persisted clock evidence; a backward clock jump makes expiry
+unreliable and requires online revalidation. The wall-clock expiry is converted
+once to a monotonic deadline, so cache access, clock changes and runtime restart
+cannot extend it. Reconnection returns the runtime to the online lifecycle and
+restores normal catalogue retrieval and downloading.
+
+The exact guarantees against ordinary application misuse, and the limitations
+against a determined user controlling storage and the system clock, are recorded
+in [security](security.md#offline-authorization).
+
+## Sustained-resource observation
+
+Sustained-memory probes observe the production application from outside; none of
+the instrumentation ships in the bundle. Beyond per-process RSS and the page heap,
+the diagnostic profile attributes renderer memory through Linux `smaps` mapping
+groups (for example `[anon:partition_alloc]` and `[anon:v8]`), DOM counters and
+per-worker JS heaps. Those per-sample diagnostic reads are not part of the
+acceptance sampler, which keeps the one-second cadence.
+
+Live WebAssembly capacity is read from a passive tracker installed in each
+analysis realm. New page targets are paused at browser level until the observer
+handles them; worker auto-attach is enabled for the page session while it is
+still paused and only then is the page resumed, so a worker created by the
+page's first script is paused before execution. If auto-attach could not be
+enabled the page is still resumed (the observation is then incomplete rather than
+blocking the application). Dedicated and
+shared workers (including nested ones) are paused before their first script,
+instrumented with a `WebAssembly.Memory`/`Instance` wrapper, a unique install
+token and a DevTools binding, and then resumed. Every install attempt records its
+session and whether it ran paused, and a realm counts as pre-execution
+instrumented only when a paused attempt's own token is present in the live
+realm. A duplicate attachment never promotes a target because another session
+was paused, and a failed or legacy first install stays unavailable. A live
+analysis worker that was not attached, a page/worker auto-attach failure, or a
+tracker that disappeared from a live realm (execution-context replacement) makes
+the observation explicitly incomplete. An empty observation is never reported as
+zero unless the page reports no active analysis workers and the observer
+previously saw an analysis realm. Service workers are instrumented after
+attaching because a paused service worker cannot be evaluated; they are reported
+but never required for completeness and never host an analysis runtime.
+
+Accounting rules: independent memories are counted once per live instance even
+when capacities match; module-exported memories are tracked under any export
+name and for direct instance construction; tracking is bounded with an explicit
+truncation result. Shared memories are de-duplicated inside a realm, but their
+identity across realms cannot be proven from equal capacity, renderer identity or
+allocation source. Shared capacity is therefore exact only when each observed
+shared allocation is the sole one for a known renderer process; otherwise it is
+reported as ambiguous, and the exact total is withheld instead of under-counted.
+Renderer process identifiers are attributed lazily, only after shared memory
+appears, so the pinned non-shared configuration pays no attribution cost.
+
+Realm reports are pushed on a short heartbeat and immediately after
+`memory.grow`, and capacity is sampled without blocking the acceptance loop; a
+busy synchronous search delays the next heartbeat, so each sample records the
+report age and age beyond a bounded limit is unavailable. The acceptance sampler
+declares a capacity budget and evaluates the measured total; diagnostics add
+allocation sampling, PSS and `smaps` groups that are never enabled in the
+acceptance windows.
+
+## Readiness invalidation and repair (Phase 6)
+
+Persistent offline readiness is a claim about bytes that passed size, digest and
+MIME verification under one runtime identity, build and storage generation. It is
+not authorization by itself, and it is invalidated when delivery proves it wrong.
+
+The delivery worker verifies every cached and network runtime byte against the
+trusted pin before handing it to a parser, worker or WebAssembly loader. It never
+deletes or rewrites Cache Storage in the fetch path: a preparation may hold the
+runtime admission lock while it waits for that intercepted fetch, so a mutation
+there could deadlock or remove newly repaired bytes based on a stale
+verification. A cached rejection (`size-mismatch`, `digest-mismatch`,
+`unreadable`, or a missing entry when a confirmed resource set existed for that
+runtime identity, group and storage generation) instead records a durable
+corruption marker and reports the runtime identity, path, expected digest/size,
+build, storage generation and readiness version to controlled documents, bounded
+per resource and reason. Invalidation does not depend on preparation scheduling:
+a held or pending admission lock for an unrelated runtime identity, group or file
+never suppresses it, and a missing entry during ordinary first-time preparation
+is not corruption. The verified network fallback still runs, so online analysis
+can complete with verified bytes.
+Deletion and rewrite happen only inside `RuntimeAssetCache.prepare` under the
+admission lock, where a fresh verification owns the exact bytes being replaced.
+Normal first-time cache misses and misses during an in-progress preparation
+(admission lock held or pending) are not corruption, and native
+`CacheStorage.match()` returning `undefined` is handled explicitly.
+
+Readiness is versioned rather than timestamped. Each runtime group has at most
+one bounded corruption marker recording the readiness version observed at
+delivery and the storage generation. A readiness record is current only when it
+is complete, bound to the active generation, not retired, and strictly newer than
+any marker for that generation. The marker is written before any notification and
+the notification throttle is keyed by readiness version, so a known corruption is
+never left authoritatively ready because a client missed a message or a document
+closed. The marker transaction reports success only after it commits; a transient
+abort is retried once and, if the marker still cannot be committed, the worker
+deletes the durable readiness record in a separate transaction so a transient
+write failure cannot leave a corrupt resource authoritatively ready. Where every
+persistence mechanism is unavailable the guarantee is explicitly session-only:
+the worker refuses to serve that resource from cache and each delivery
+re-verifies and rejects corrupt bytes, so no unverified code executes and offline
+analysis fails at delivery, but no durable state can be claimed.
+
+A repair writes a new readiness version above the marker only if the attempt
+observed the marker state before it read any bytes; a newer marker committed
+during verification makes the publication stale and the attempt is rejected with
+bounded online retries. Obsolete failures are ignored by version and cannot
+invalidate a newer repair. Historical readiness reuse writes nothing and is
+reported as reused, so it never creates evidence of a new verification; the
+historical shortcut re-reads durable readiness after the metadata inspection so
+an invalidation committed during the lookup is not ignored.
+
+A document still invalidates its in-memory verification and readiness for the
+affected group, ignores notifications for another runtime identity, build or
+controller generation, and only deletes a durable record at or below the observed
+version. While it owns the group's verification it defers a duplicate repair; its
+conditional publication rejects the attempt if the marker arrived meanwhile. Offline it does not attempt a repair, and the next offline start fails
+closed with a precise missing-resource error. Online it re-runs the existing
+verified preparation and admission path and re-asserts readiness only after
+persistence and an acknowledgement. A missing size or self-digest header is not
+readiness evidence: it takes the full path, which re-verifies the bytes and
+repairs the metadata.
+
+## Admission error classification (S01)
+
+`AnalysisUnavailable` is reserved for confirmed pre-admission rejection
+(`analysis_admission_unavailable`, HTTP 503, `admitted: false`). Admitted work that
+does not finish inside the bounded synchronous wait returns HTTP 504 with
+`analysis_wait_timeout` and `admitted: true`; the computation may still be running.
+Service shutdown after admission uses `analysis_interrupted`. Clients keep bounded
+observation but never treat either post-admission code as permission to start a
+replacement search or restore an explicit retry intent.
+
 ## Status
 
 Phases 0–5 are implemented and software/browser validated within their scope.
-Competitive checkpoints, physical devices, verified GPU execution, sustained memory,
-distribution licensing and production acceptance remain open. Offline readiness,
-single-tree batching, subtree reuse and server-analysis decommissioning are deferred.
-The [roadmap](roadmap/browser-analysis.md) is the canonical phase/evidence record;
+Phase 6 persistence, asymmetric grant verification, cache delivery, revocation,
+retirement and S01 work is implemented and covered by software tests. A narrow
+restarted-browser recovery entry (deferred chunk, not a general analysis page)
+restores one previously authorized replay context and reuses the existing
+analysis components. Production-browser cold-offline and complete-restart runs
+pass for Jarl on all three rulesets and for neural MCTS with the authorized
+structural smoke model at a different cursor. The
+[Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
+records the two-build worker lifecycle and residual authorization evidence.
+Browser storage resilience and the complete UI matrix are recorded; the PP
+QQ follow-up on `2151441` made readiness invalidation durable and version-bound,
+removed the delivery worker's cache mutation so only admission-owned preparation
+can delete or rewrite runtime bytes, and bound WASM instrumentation evidence to
+the installing session and execution context. Peak RSS and page-heap growth
+still exceed the established limits without sustained late growth. A
+browser-profile rollback across a genuine populated Phase 5 deployment remains
+unverified. Competitive checkpoints,
+physical devices, verified GPU execution, sustained memory, distribution
+licensing and production acceptance remain open. Offline application startup, single-tree
+batching, subtree reuse and server-analysis decommissioning are deferred. The
+[roadmap](roadmap/browser-analysis.md) is the canonical phase/evidence record;
 phase reports and raw evidence are under
 [Evaluation](../evaluation/browser-analysis/README.md).
