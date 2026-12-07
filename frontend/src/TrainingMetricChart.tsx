@@ -1,5 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { useI18n } from './i18n';
+import { useMeasuredWidth } from './useMeasuredWidth';
 import { finite, type HistoryPoint } from './trainingDashboardData';
 
 export interface ChartSeries {
@@ -145,17 +146,8 @@ export default memo(function TrainingMetricChart({
   precision?: number;
 }) {
   const { t, locale } = useI18n();
-  const container = useRef<HTMLElement>(null);
-  const [width, setWidth] = useState(520);
+  const [container, width] = useMeasuredWidth<HTMLElement>(520);
   const [selected, setSelected] = useState<number | null>(null);
-  useEffect(() => {
-    if (!container.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) =>
-      setWidth(Math.max(270, Math.round(entry.contentRect.width))),
-    );
-    observer.observe(container.current);
-    return () => observer.disconnect();
-  }, []);
   const height = 230,
     left = 58,
     right = 16,

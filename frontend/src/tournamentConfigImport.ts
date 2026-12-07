@@ -1,4 +1,5 @@
 import { parseTournamentExecution } from './tournamentExecution';
+import { readConfigFileJson } from './configFileImport';
 import { profileConfiguration } from './profileConfiguration';
 import {
   DEFAULT_ALPHA_BETA_SEARCH,
@@ -442,36 +443,16 @@ export function parseTournamentConfig(
   };
 }
 
-function readFileText(file: File): Promise<string> {
-  if (typeof file.text === 'function') return file.text();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'));
-    reader.readAsText(file);
-  });
-}
-
 /** Read a bounded local JSON file and validate it before touching the form. */
 export async function readImportedTournamentConfig(
   file: File,
   profiles: AIProfile[],
   models: Model[],
 ): Promise<ImportedTournamentConfig> {
-  if (file.size > MAX_TOURNAMENT_CONFIG_BYTES) {
-    throw new TournamentConfigImportError('The configuration file is too large.');
-  }
-  let text: string;
-  try {
-    text = await readFileText(file);
-  } catch {
-    throw new TournamentConfigImportError('The configuration file could not be read.');
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new TournamentConfigImportError('The configuration is not valid JSON.');
-  }
+  const value = await readConfigFileJson(
+    file,
+    MAX_TOURNAMENT_CONFIG_BYTES,
+    (message) => new TournamentConfigImportError(message),
+  );
   return parseTournamentConfig(value, profiles, models);
 }
