@@ -85,6 +85,14 @@ test.beforeAll(async () => {
       response.end(legacyWorkerSource);
       return;
     }
+    if (path === '/startup') {
+      response.setHeader('content-type', 'text/html');
+      response.end(`<!doctype html><html><body><script>
+        globalThis.startupWorker = new Worker('${runtimeBase}/worker.js');
+        globalThis.startupWorker.onmessage = () => { globalThis.workerStarted = true; };
+      </script></body></html>`);
+      return;
+    }
     response.statusCode = 404;
     response.end('missing');
   });
@@ -268,6 +276,34 @@ test('reports a failed pre-installation tracker as unavailable', async () => {
   expect(observation.incomplete.join(' ')).toMatch(
     /legacy tracker was already installed|could not be instrumented/,
   );
+  await observer.close();
+});
+
+test('classifies a worker created by the page first script as early or incomplete', async () => {
+  const { context, profile } = await launch();
+  const observer = await attachWasmCapacity({ userDataDir: profile, label: 'startup' });
+  // A new page is paused until this connection handles it; the page is resumed
+  // before worker auto-attach is enabled, so a worker created synchronously by
+  // the first script may be observed only after execution.
+  const page = await context.newPage();
+  await page.goto(origin + '/startup', { waitUntil: 'domcontentloaded' });
+  await expect
+    .poll(() => page.evaluate(() => Boolean(globalThis.workerStarted)), { timeout: 10_000 })
+    .toBe(true);
+  const observation = await observer.observe({ expectedAnalysisWorkers: 1 });
+  if (observation.available) {
+    // Complete totals are only allowed with session-bound early evidence.
+    expect(
+      observation.targets.every(
+        (target: { instrumentation: string }) => target.instrumentation === 'early',
+      ),
+    ).toBe(true);
+  } else {
+    expect(observation.total_bytes).toBeNull();
+    expect(observation.incomplete.join(' ')).toMatch(
+      /could not be instrumented|instrumented after their first script|lost the instrumented execution context/,
+    );
+  }
   await observer.close();
 });
 

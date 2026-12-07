@@ -156,6 +156,19 @@ export function nextReadinessVersion(
   return Math.max(record?.version ?? 0, marker?.version ?? 0, 0) + 1;
 }
 
+/**
+ * A verification attempt observed the marker state before it read any bytes.
+ * If a newer marker was committed while that attempt was running, the attempt's
+ * verification predates the corruption and must not publish readiness.
+ */
+export function readinessPublicationSuperseded(
+  observedMarkerVersion: number | undefined,
+  marker: Pick<CorruptionRecord, 'version'> | null | undefined,
+): boolean {
+  if (observedMarkerVersion === undefined) return false;
+  return (marker?.version ?? -1) > observedMarkerVersion;
+}
+
 interface EpochRecord {
   key: string;
   account: string;
@@ -486,11 +499,41 @@ export class AnalysisPersistence {
     urls?: string[],
     buildId = '',
     storageGeneration?: number | null,
+    options: { observedMarkerVersion?: number } = {},
   ): Promise<boolean> {
-    if (!complete || storageGeneration === null) return false;
-    if (urls && urls.length > RECOVERY_INVENTORY_LIMIT) return false;
+    const outcome = await this.publishRuntimeReadiness(
+      runtimeId,
+      group,
+      files,
+      complete,
+      urls,
+      buildId,
+      storageGeneration,
+      options,
+    );
+    return outcome === 'published';
+  }
+
+  /**
+   * Publish readiness for a completed verification attempt. The attempt passes
+   * the corruption-marker version it observed before reading any bytes; a newer
+   * marker committed meanwhile means the verification predates that corruption
+   * and publication is rejected without advancing readiness.
+   */
+  async publishRuntimeReadiness(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+    files: number,
+    complete: boolean,
+    urls?: string[],
+    buildId = '',
+    storageGeneration?: number | null,
+    options: { observedMarkerVersion?: number } = {},
+  ): Promise<'published' | 'stale' | 'unavailable'> {
+    if (!complete || storageGeneration === null) return 'unavailable';
+    if (urls && urls.length > RECOVERY_INVENTORY_LIMIT) return 'unavailable';
     const db = await this.db();
-    if (!db) return false;
+    if (!db) return 'unavailable';
     try {
       const tx = db.transaction(METADATA, 'readwrite');
       const store = tx.objectStore(METADATA);
@@ -499,7 +542,8 @@ export class AnalysisPersistence {
         policy.retired ||
         (storageGeneration !== undefined && policy.generation !== storageGeneration)
       ) {
-        return false;
+        tx.abort();
+        return 'unavailable';
       }
       const key = this.readinessKey(runtimeId, group, buildId);
       const [previous, marker] = await Promise.all([
@@ -508,6 +552,10 @@ export class AnalysisPersistence {
           store.get(this.corruptionKey(runtimeId, group, buildId)),
         ),
       ]);
+      if (readinessPublicationSuperseded(options.observedMarkerVersion, marker)) {
+        tx.abort();
+        return 'stale';
+      }
       store.put({
         key,
         runtimeId,
@@ -522,9 +570,9 @@ export class AnalysisPersistence {
         verification: 'verified',
       } satisfies ReadinessRecord);
       await waitForTransaction(tx);
-      return true;
+      return 'published';
     } catch {
-      return false;
+      return 'unavailable';
     }
   }
 

@@ -2680,6 +2680,21 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
 
   class ReadinessPersistence extends AnalysisPersistence {
     deleted: Array<{ runtimeId: string; group: string; buildId: string; version?: number }> = [];
+    publicationOutcome: 'published' | 'stale' | 'unavailable' = 'published';
+    observedMarkers: Array<number | undefined> = [];
+    override async publishRuntimeReadiness(
+      _runtimeId: string,
+      _group: 'base' | 'neural' | 'recovery',
+      _files: number,
+      _complete: boolean,
+      _urls?: string[],
+      _buildId = '',
+      _generation?: number | null,
+      options: { observedMarkerVersion?: number } = {},
+    ): Promise<'published' | 'stale' | 'unavailable'> {
+      this.observedMarkers.push(options.observedMarkerVersion);
+      return this.publicationOutcome;
+    }
     override async deleteRuntimeReadiness(
       runtimeId: string,
       group: 'base' | 'neural' | 'recovery',
@@ -2698,6 +2713,9 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     readinessVersions: Map<string, number>;
     reusedGroups: Set<string>;
     processRuntimeResourceFailure: (failure: Record<string, unknown>) => Promise<void>;
+    verifyRuntimeAssets: (op: unknown, group: 'base' | 'neural') => Promise<void>;
+    begin: (context: string | null) => unknown;
+    finish: (op: unknown) => void;
     readinessActivity: () => {
       invalidatedGroups: string[];
       pendingRepairs: number;
@@ -2707,10 +2725,10 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     };
   };
 
-  async function runtimeWithReadiness() {
+  async function runtimeWithReadiness(options: { runtimeCache?: unknown } = {}) {
     const listeners = stubWorkerContainer();
     const persistence = new ReadinessPersistence();
-    const env = harness({ persistence });
+    const env = harness({ persistence, runtimeCache: options.runtimeCache });
     await env.runtime.initialize();
     const internals = env.runtime as unknown as Internals;
     internals.readinessVersions.set(`${manifest.runtimeId}:base`, 4);
@@ -2809,6 +2827,74 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     expect(persistence.deleted).toHaveLength(1);
     expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
     expect(repair).not.toHaveBeenCalled();
+    await env.runtime.dispose();
+  });
+
+  it('defers repair scheduling while this document owns the verification', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const groupKey = `${manifest.runtimeId}:base`;
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    (internals as unknown as { preparingGroups: Set<string> }).preparingGroups.add(groupKey);
+    try {
+      await internals.processRuntimeResourceFailure(failure({ path: 'runtime/pyodide.js' }));
+    } finally {
+      (internals as unknown as { preparingGroups: Set<string> }).preparingGroups.delete(groupKey);
+    }
+    // Mandatory durability still happens; only the duplicate repair is skipped.
+    expect(persistence.deleted).toHaveLength(1);
+    expect(internals.readinessInvalidated.has(groupKey)).toBe(true);
+    expect(repair).not.toHaveBeenCalled();
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('deferred');
+    await env.runtime.dispose();
+  });
+
+  it('rejects a readiness publication superseded by a newer corruption marker', async () => {
+    const runtimeCache = {
+      hasExpectedFiles: async () => true,
+      prepare: async (
+        _id: string,
+        files: Array<{ path: string }>,
+        load: (file: { path: string }) => Promise<ArrayBuffer | null>,
+      ) => {
+        const verified = new Set<string>();
+        for (const file of files) {
+          const bytes = await load(file as never);
+          if (bytes) verified.add(file.path);
+        }
+        return { admitted: true, complete: true, verified };
+      },
+      retainIdentities: async () => undefined,
+      whenSettled: async () => undefined,
+      outstanding: 0,
+    };
+    const { env, internals, persistence } = await runtimeWithReadiness({ runtimeCache });
+    const groupKey = `${manifest.runtimeId}:base`;
+    persistence.publicationOutcome = 'stale';
+    vi.spyOn(
+      env.runtime as unknown as { repairRuntimeGroup: () => Promise<void> },
+      'repairRuntimeGroup',
+    ).mockResolvedValue(undefined);
+    internals.verifiedGroups.delete(groupKey);
+    internals.offlineReadyGroups.delete(groupKey);
+    // The harness has no persistent storage, so treat the shared runtime lease
+    // as held to exercise the publication path itself.
+    (internals as unknown as { activeLeaseHeld: boolean }).activeLeaseHeld = true;
+    const op = internals.begin(null);
+    try {
+      await internals.verifyRuntimeAssets(op, 'base');
+    } finally {
+      internals.finish(op);
+    }
+    expect(internals.offlineReadyGroups.has(groupKey)).toBe(false);
+    expect(internals.readinessInvalidated.has(groupKey)).toBe(true);
+    // The marker state was observed before verification started.
+    expect(persistence.observedMarkers.at(-1)).toBe(-1);
+    expect(
+      internals.readinessActivity().events.some((event) => event.kind === 'publication-stale'),
+    ).toBe(true);
     await env.runtime.dispose();
   });
 

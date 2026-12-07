@@ -1121,9 +1121,9 @@ paused, and a failed first installation stays unavailable. Attachment handling i
 serialized per target, attempts are bounded, and a tracker that disappears from a
 live realm (execution-context replacement) is reported as replaced/unavailable
 rather than reused as a complete total. New page targets are paused until their
-session auto-attach is enabled, so a page cannot start an analysis worker before
-worker auto-attach is active; the resume is ordered to avoid a paused-session
-command timeout.
+session auto-attach is enabled, which avoids a paused-session command timeout;
+a worker created synchronously by the page's first script before that enablement
+completes is classified as late/incomplete rather than assumed instrumented.
 
 Five unit checks were added (47 total) and four real-Chromium tests cover early
 and late attachment, a failed/legacy first installation, successful and failed

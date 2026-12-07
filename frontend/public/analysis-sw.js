@@ -259,20 +259,6 @@ function readinessConfirmed(snapshot) {
   return record.version > marker.version;
 }
 
-/** A page preparation holds runtime admission while it fetches missing assets. */
-async function preparationInProgress() {
-  try {
-    const query = self.navigator?.locks?.query;
-    if (typeof query !== 'function') return false;
-    const state = await query.call(self.navigator.locks);
-    return [...(state.held ?? []), ...(state.pending ?? [])].some(
-      ({ name }) => name === ADMISSION_LOCK,
-    );
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Durably invalidate one group's readiness for the version that was confirmed
  * when the failure was observed. One bounded marker per runtime group; the
@@ -292,19 +278,22 @@ async function recordRuntimeCorruption({
     return await new Promise((resolve) => {
       const tx = database.transaction('metadata', 'readwrite');
       const store = tx.objectStore('metadata');
-      let outcome = 'unavailable';
+      // The outcome is only 'recorded' once the transaction actually commits.
+      // A put that is merely scheduled and then aborted must not be reported.
+      let scheduled = false;
+      let aborted = 'unavailable';
       let policy = null;
       let marker = null;
       let reads = 0;
       const decide = () => {
         if (++reads < 2) return;
         if (!policy || policy.retired || policy.generation !== storageGeneration) {
-          outcome = 'stale';
+          aborted = 'stale';
           tx.abort();
           return;
         }
         if (marker && marker.version > version) {
-          outcome = 'stale';
+          aborted = 'stale';
           tx.abort();
           return;
         }
@@ -321,7 +310,7 @@ async function recordRuntimeCorruption({
           bytes: Number.isSafeInteger(pin?.bytes) ? pin.bytes : null,
           observedAt: Date.now(),
         });
-        outcome = 'recorded';
+        scheduled = true;
       };
       const policyRequest = store.get(STORAGE_POLICY_KEY);
       policyRequest.onsuccess = () => {
@@ -333,12 +322,45 @@ async function recordRuntimeCorruption({
         marker = markerRequest.result ?? null;
         decide();
       };
-      tx.oncomplete = () => resolve('recorded');
-      tx.onabort = () => resolve(outcome);
-      tx.onerror = () => resolve('unavailable');
+      tx.oncomplete = () => resolve(scheduled ? 'recorded' : 'unavailable');
+      tx.onabort = () =>
+        resolve(aborted === 'stale' ? 'stale' : scheduled ? 'aborted' : 'unavailable');
+      tx.onerror = () => resolve(scheduled ? 'aborted' : 'unavailable');
     });
   } catch {
     return 'unavailable';
+  }
+}
+
+/**
+ * When the marker cannot be committed, the readiness record is the remaining
+ * durable authority for that group. Delete it in its own transaction so a
+ * transient write failure does not leave a corrupt resource authoritatively
+ * ready. Returns true only when the deletion committed for the active
+ * generation.
+ */
+async function deleteReadinessRecord(runtimeId, group) {
+  try {
+    const database = await openPolicyDatabase();
+    return await new Promise((resolve) => {
+      const tx = database.transaction('metadata', 'readwrite');
+      const store = tx.objectStore('metadata');
+      let scheduled = false;
+      const policyRequest = store.get(STORAGE_POLICY_KEY);
+      policyRequest.onsuccess = () => {
+        const policy = policyRequest.result;
+        if (!policy || policy.retired) {
+          tx.abort();
+          return;
+        }
+        store.delete(readinessKey(runtimeId, group));
+        scheduled = true;
+      };
+      tx.oncomplete = () => resolve(scheduled);
+      tx.onabort = tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
   }
 }
 
@@ -723,7 +745,7 @@ function boundDeliveryFailures() {
  * only a prompt and its throttle never suppresses a new readiness version.
  */
 async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version, group }) {
-  const invalidation = await recordRuntimeCorruption({
+  let invalidation = await recordRuntimeCorruption({
     runtimeId,
     group,
     version,
@@ -732,7 +754,30 @@ async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version
     reason,
     pin,
   });
-  if (invalidation !== 'recorded') invalidatedResources.add(runtimeId + ':' + path);
+  let readinessDeleted = false;
+  if (invalidation !== 'recorded') {
+    // Retry once for a transient transaction abort, then fall back to removing
+    // the durable readiness record this marker would have invalidated.
+    invalidation = await recordRuntimeCorruption({
+      runtimeId,
+      group,
+      version,
+      storageGeneration: GENERATION,
+      path,
+      reason,
+      pin,
+    });
+    if (invalidation !== 'recorded') {
+      readinessDeleted = await deleteReadinessRecord(runtimeId, group);
+    }
+  }
+  if (invalidation === 'recorded') {
+    invalidatedResources.delete(runtimeId + ':' + path);
+  } else {
+    // Session-only guard: never serve this resource from cache in this worker.
+    // It does not claim a durable guarantee; every restart re-verifies delivery.
+    invalidatedResources.add(runtimeId + ':' + path);
+  }
   const key = `${runtimeId}:${path}:${version}:${reason}`;
   const now = Date.now();
   const previous = deliveryFailures.get(key);
@@ -747,6 +792,7 @@ async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version
     reason,
     version,
     invalidation,
+    readinessDeleted,
     sha256: typeof pin?.sha256 === 'string' ? pin.sha256 : null,
     bytes: Number.isSafeInteger(pin?.bytes) ? pin.bytes : null,
     build: BUILD,
@@ -790,20 +836,23 @@ async function runtimeResponse(request) {
   const snapshot = storedPin ? await readinessSnapshot(runtimeId, group) : null;
   const confirmed = readinessConfirmed(snapshot);
   const version = confirmed ? snapshot.record.version : 0;
-  const preparing = storedPin ? await preparationInProgress() : false;
-  let cachedState = 'unavailable';
   if (storedPin) {
     try {
       const cached = await caches.match(request, { cacheName: RUNTIME_CACHE });
-      // CacheStorage.match() returns undefined for an absent entry.
-      cachedState = cached === undefined ? 'missing' : 'present';
-      if (cached !== undefined && !invalidatedResources.has(runtimeId + ':' + path)) {
+      // CacheStorage.match() returns undefined for an absent entry. A missing
+      // entry is only corruption when a previously confirmed resource set
+      // existed; ordinary first-time preparation misses are not.
+      if (cached !== undefined) {
         const state = await verifyRuntimeCacheEntry(request, cached, storedPin);
         if (state.verified) {
+          // A genuine verified repair/temporary-rejection recovery: drop the
+          // session guard before serving.
+          invalidatedResources.delete(runtimeId + ':' + path);
           if (await isCurrentWorker()) return state.verified;
-        } else if (confirmed && !preparing) {
-          // Only a previously confirmed resource set can lose readiness; normal
-          // first-time preparation misses and in-progress repairs are ignored.
+        } else {
+          // Known corruption of an existing entry is mandatory invalidation.
+          // It is never suppressed by an unrelated preparation or admission
+          // request: readiness is durable state, independent of scheduling.
           await invalidateRuntimeResource({
             runtimeId,
             path,
@@ -813,7 +862,7 @@ async function runtimeResponse(request) {
             group,
           });
         }
-      } else if (confirmed && !preparing) {
+      } else if (confirmed) {
         await invalidateRuntimeResource({
           runtimeId,
           path,
@@ -833,7 +882,7 @@ async function runtimeResponse(request) {
   } catch (error) {
     // No cache mutation is involved; readiness is only affected when a confirmed
     // resource set exists and the network cannot supply verified bytes.
-    if (storedPin && confirmed && !preparing) {
+    if (storedPin && confirmed) {
       await invalidateRuntimeResource({
         runtimeId,
         path,
@@ -848,7 +897,7 @@ async function runtimeResponse(request) {
   if (!response.ok) return response;
   const bytes = await response.arrayBuffer();
   if (bytes.byteLength !== pin.bytes || !(await digestMatches(bytes, pin.sha256))) {
-    if (storedPin && confirmed && !preparing) {
+    if (storedPin && confirmed) {
       await invalidateRuntimeResource({
         runtimeId,
         path,
@@ -1188,9 +1237,9 @@ self.__analysisSwAccountingTest = {
   invalidateRuntimeResource,
   readinessConfirmed,
   readinessSnapshot,
-  preparationInProgress,
   groupForPath,
   recordRuntimeCorruption,
+  deleteReadinessRecord,
   invalidatedResources,
   deliveryFailures,
   RUNTIME_CACHE,

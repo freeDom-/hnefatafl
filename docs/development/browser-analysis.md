@@ -172,9 +172,13 @@ per-worker JS heaps. Those per-sample diagnostic reads are not part of the
 acceptance sampler, which keeps the one-second cadence.
 
 Live WebAssembly capacity is read from a passive tracker installed in each
-analysis realm. New page targets are paused until the observer has enabled
-worker auto-attach for that page session and are then resumed, so a page cannot
-start an analysis worker before worker auto-attach is active; dedicated and
+analysis realm. New page targets are paused at browser level until the observer
+handles them. The page is resumed first and page-level worker auto-attach is
+enabled immediately afterwards, because a session command issued to a still
+paused page can be queued behind the pause and time out. This ordering does not
+guarantee that a worker created synchronously by the page's very first script is
+observed before execution; such a worker is classified as late/incomplete rather
+than assumed instrumented. Dedicated and
 shared workers (including nested ones) are paused before their first script,
 instrumented with a `WebAssembly.Memory`/`Instance` wrapper, a unique install
 token and a DevTools binding, and then resumed. Every install attempt records its

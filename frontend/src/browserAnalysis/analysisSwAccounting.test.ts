@@ -34,7 +34,95 @@ class Cache {
   }
 }
 
-function worker(lockAvailable = true) {
+function fakeIndexedDb({ abortPut = false } = {}) {
+  const store = new Map<string, Record<string, unknown>>();
+  const database = {
+    objectStoreNames: { contains: () => true },
+    createObjectStore: () => undefined,
+    close: () => undefined,
+    transaction() {
+      let pending = 0;
+      let aborted = false;
+      let putSeen = false;
+      const writes: Array<() => void> = [];
+      const tx: Record<string, unknown> = { oncomplete: null, onabort: null, onerror: null };
+      const finish = () => {
+        queueMicrotask(() => {
+          if (aborted) return;
+          if (abortPut && putSeen) {
+            aborted = true;
+            (tx.onabort as (() => void) | null)?.();
+            return;
+          }
+          for (const write of writes) write();
+          (tx.oncomplete as (() => void) | null)?.();
+        });
+      };
+      const request = (execute: (request: Record<string, unknown>) => void) => {
+        const req: Record<string, unknown> = { onsuccess: null };
+        pending += 1;
+        queueMicrotask(() => {
+          if (aborted) return;
+          execute(req);
+          (req.onsuccess as (() => void) | null)?.();
+          pending -= 1;
+          if (pending === 0) finish();
+        });
+        return req;
+      };
+      return {
+        objectStore: () => ({
+          get: (key: string) =>
+            request((req) => {
+              req.result = store.get(key);
+            }),
+          put: (value: Record<string, unknown>) =>
+            request(() => {
+              putSeen = true;
+              writes.push(() => store.set(String(value.key), value));
+            }),
+          delete: (key: string) =>
+            request(() => {
+              writes.push(() => store.delete(key));
+            }),
+        }),
+        abort() {
+          aborted = true;
+          queueMicrotask(() => (tx.onabort as (() => void) | null)?.());
+        },
+        get oncomplete() {
+          return tx.oncomplete;
+        },
+        set oncomplete(value) {
+          tx.oncomplete = value;
+        },
+        get onabort() {
+          return tx.onabort;
+        },
+        set onabort(value) {
+          tx.onabort = value;
+        },
+        get onerror() {
+          return tx.onerror;
+        },
+        set onerror(value) {
+          tx.onerror = value;
+        },
+      };
+    },
+  };
+  const open = () => {
+    const req: Record<string, unknown> = { result: database };
+    queueMicrotask(() => {
+      (req.onupgradeneeded as (() => void) | null)?.();
+      (req.onsuccess as (() => void) | null)?.();
+    });
+    return req;
+  };
+  return { store, indexedDB: { open } };
+}
+
+function worker(lockAvailable = true, indexedDB?: unknown) {
   const cache = new Cache();
   const caches = {
     async open() {
@@ -91,6 +179,8 @@ function worker(lockAvailable = true) {
     clearTimeout,
     fetch: async () => new Response(''),
     Promise,
+    queueMicrotask,
+    ...(indexedDB ? { indexedDB } : {}),
   };
   runInNewContext(readFileSync(resolve(process.cwd(), 'public/analysis-sw.js'), 'utf8'), sandbox);
   return {
@@ -271,5 +361,87 @@ describe('analysis service-worker runtime delivery failures', () => {
     expect(api.groupForPath('neural-worker.js')).toBe('neural');
     expect(api.groupForPath('runtime/pyodide.asm.wasm')).toBe('base');
     expect(api.groupForPath('python/hnefatafl/ai.py')).toBe('base');
+  });
+});
+
+describe('analysis service-worker durable corruption markers', () => {
+  const pin = { bytes: 4, sha256: 'a'.repeat(64) };
+  const base = {
+    runtimeId: '0123456789abcdef',
+    group: 'base',
+    path: 'runtime/pyodide.asm.wasm',
+    reason: 'digest-mismatch',
+    version: 3,
+    pin,
+    storageGeneration: 0,
+  };
+  const policy = { key: 'storage-policy', generation: 0, retired: false };
+  const ready = (version: number) => ({
+    key: 'ready:testbuild:0123456789abcdef:base',
+    runtimeId: '0123456789abcdef',
+    buildId: 'testbuild',
+    group: 'base',
+    complete: true,
+    version,
+    storageGeneration: 0,
+  });
+
+  it('reports recorded only after the transaction commits', async () => {
+    const { store, indexedDB } = fakeIndexedDb();
+    store.set(policy.key, policy);
+    const { api } = worker(true, indexedDB);
+    expect(await api.recordRuntimeCorruption(base)).toBe('recorded');
+    const marker = store.get('corrupt:testbuild:0123456789abcdef:base');
+    expect(marker).toMatchObject({ version: 3, storageGeneration: 0, reason: 'digest-mismatch' });
+  });
+
+  it('never reports an aborted marker write as recorded', async () => {
+    const { store, indexedDB } = fakeIndexedDb({ abortPut: true });
+    store.set(policy.key, policy);
+    const { api } = worker(true, indexedDB);
+    expect(await api.recordRuntimeCorruption(base)).toBe('aborted');
+    expect(store.has('corrupt:testbuild:0123456789abcdef:base')).toBe(false);
+  });
+
+  it('ignores obsolete generations and newer markers', async () => {
+    const stale = fakeIndexedDb();
+    stale.store.set(policy.key, { ...policy, generation: 1 });
+    expect(await worker(true, stale.indexedDB).api.recordRuntimeCorruption(base)).toBe('stale');
+    const newer = fakeIndexedDb();
+    newer.store.set(policy.key, policy);
+    newer.store.set('corrupt:testbuild:0123456789abcdef:base', {
+      version: 9,
+      storageGeneration: 0,
+    });
+    expect(await worker(true, newer.indexedDB).api.recordRuntimeCorruption(base)).toBe('stale');
+  });
+
+  it('falls back to deleting the durable readiness record when the marker fails', async () => {
+    const { store, indexedDB } = fakeIndexedDb({ abortPut: true });
+    store.set(policy.key, policy);
+    store.set(ready(3).key, ready(3));
+    const { api, clients } = worker(true, indexedDB);
+    const received: any[] = [];
+    clients.push({ postMessage: (message: unknown) => received.push(message) });
+    expect(await api.invalidateRuntimeResource(base)).toBe('aborted');
+    expect(store.has(ready(3).key)).toBe(false);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ invalidation: 'aborted', readinessDeleted: true });
+    expect(api.invalidatedResources.has('0123456789abcdef:runtime/pyodide.asm.wasm')).toBe(true);
+  });
+
+  it('deletes readiness only for the active generation', async () => {
+    const retired = fakeIndexedDb();
+    retired.store.set(policy.key, { ...policy, retired: true });
+    expect(
+      await worker(true, retired.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base'),
+    ).toBe(false);
+    const active = fakeIndexedDb();
+    active.store.set(policy.key, policy);
+    active.store.set(ready(3).key, ready(3));
+    expect(
+      await worker(true, active.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base'),
+    ).toBe(true);
+    expect(active.store.has(ready(3).key)).toBe(false);
   });
 });

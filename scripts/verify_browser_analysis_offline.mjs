@@ -1610,6 +1610,165 @@ if (corruptMetadataEntry) {
     );
   }
 
+  // RR01: mandatory corruption invalidation must not be suppressed by an
+  // unrelated preparation holding runtime admission. A real Web Lock is held
+  // while another controlled document triggers a rejected delivery.
+  const lockPage = record(deliveryFailures(await context.newPage()), "online");
+  await lockPage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: "load" });
+  await lockPage.waitForFunction(
+    () => Boolean(document.documentElement.dataset.workspace),
+    { timeout: 120_000 },
+  );
+  const corruptUnderLock = await lockPage.evaluate(async (name) => {
+    const cache = await caches.open("hnefatafl-analysis-runtime-v1");
+    const requests = await cache.keys();
+    const target = requests.find((request) =>
+      request.url.endsWith("/runtime/pyodide.asm.wasm"),
+    );
+    if (!target) return null;
+    const response = await cache.match(target);
+    if (!response) return null;
+    const modified = new Uint8Array(await response.arrayBuffer());
+    modified[0] ^= 1;
+    await cache.put(
+      target,
+      new Response(modified, { status: 200, headers: response.headers }),
+    );
+    globalThis.__admissionLockHeld = false;
+    globalThis.__admissionLockDone = navigator.locks.request(name, async () => {
+      globalThis.__admissionLockHeld = true;
+      await new Promise((resolve) => setTimeout(resolve, 10000));
+    }).then(() => true);
+    return { url: target.url };
+  }, "hnefatafl-analysis-runtime-admission-v1");
+  let lockInvalidation = null;
+  if (corruptUnderLock) {
+    await lockPage.waitForFunction(() => globalThis.__admissionLockHeld === true, undefined, {
+      timeout: 5_000,
+    });
+    const lockWitness = await context.newPage();
+    await lockWitness.goto(`${baseUrl}/favicon.svg`, { waitUntil: "load" });
+    const witnessControlled = await lockWitness.evaluate(() =>
+      Boolean(navigator.serviceWorker.controller),
+    );
+    const witnessResult = witnessControlled
+      ? await lockWitness.evaluate(
+          (url) =>
+            fetch(url).then(
+              (response) => ({ status: response.status, ok: response.ok }),
+              (error) => ({ error: String(error) }),
+            ),
+          corruptUnderLock.url,
+        )
+      : { error: "the bare page was not controlled" };
+    lockInvalidation = await lockWitness.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("hnefatafl-browser-analysis");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const records = await new Promise((resolve, reject) => {
+        const tx = db.transaction("metadata");
+        const read = tx.objectStore("metadata").getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+      });
+      db.close();
+      return {
+        readiness: records.find(
+          (record) => String(record.key).startsWith("ready:") && record.group === "base",
+        ),
+        marker: records.find(
+          (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+        ),
+      };
+    });
+    await lockWitness.close();
+    check(
+      "corruption is durably invalidated while unrelated preparation holds runtime admission",
+      Boolean(
+        witnessControlled &&
+          lockInvalidation?.marker &&
+          (!lockInvalidation.readiness ||
+            lockInvalidation.marker.version >= lockInvalidation.readiness.version),
+      ),
+      {
+        witnessControlled,
+        witnessResult,
+        lockHeld: await lockPage.evaluate(() => globalThis.__admissionLockHeld === true),
+        lockInvalidation,
+      },
+    );
+  }
+  if (corruptUnderLock) {
+    await lockPage.evaluate(() => globalThis.__admissionLockDone);
+    check(
+      "the admission lock resolves without a delivery deadlock",
+      await lockPage.evaluate(() => globalThis.__admissionLockHeld === true),
+      null,
+    );
+    await lockPage.reload({ waitUntil: "load" });
+    await lockPage.waitForFunction(
+      () => Boolean(document.documentElement.dataset.workspace),
+      { timeout: 120_000 },
+    );
+    await lockPage.waitForSelector(".agent-analysis", {
+      state: "attached",
+      timeout: 120_000,
+    });
+    const lockTabs = lockPage.getByRole("tab", { name: "Analytics" });
+    for (let index = 0; index < (await lockTabs.count()); index += 1) {
+      const candidate = lockTabs.nth(index);
+      if (await candidate.isVisible()) {
+        await candidate.click();
+        break;
+      }
+    }
+    await lockPage.locator(".agent-estimate").first().waitFor({ timeout: 180_000 });
+    let repairedUnderLock = null;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      repairedUnderLock = await lockPage.evaluate(async () => {
+        const db = await new Promise((resolve, reject) => {
+          const request = indexedDB.open("hnefatafl-browser-analysis");
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const records = await new Promise((resolve, reject) => {
+          const tx = db.transaction("metadata");
+          const read = tx.objectStore("metadata").getAll();
+          read.onsuccess = () => resolve(read.result);
+          read.onerror = () => reject(read.error);
+        });
+        db.close();
+        return {
+          readiness: records.find(
+            (record) => String(record.key).startsWith("ready:") && record.group === "base",
+          ),
+          marker: records.find(
+            (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+          ),
+        };
+      });
+      if (
+        repairedUnderLock?.readiness &&
+        repairedUnderLock?.marker &&
+        repairedUnderLock.readiness.version > repairedUnderLock.marker.version
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    check(
+      "the lock-holding document republishes readiness above the marker after repair",
+      Boolean(
+        repairedUnderLock?.readiness &&
+          repairedUnderLock?.marker &&
+          repairedUnderLock.readiness.version > repairedUnderLock.marker.version,
+      ),
+      repairedUnderLock,
+    );
+    await lockPage.close();
+  }
+
   // Cold restart offline: the repaired bytes and re-established readiness must
   // support the same recovered analysis.
   await context.setOffline(true);
