@@ -9,7 +9,7 @@ import { defineConfig } from '@playwright/test';
  * matrix.
  */
 export default defineConfig({
-  testDir: './tests/observation',
+  testDir: './observation-tests',
   fullyParallel: false,
   workers: 1,
   timeout: 120_000,

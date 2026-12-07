@@ -75,7 +75,14 @@ function worker(lockAvailable = true) {
     Headers,
     URL,
     TextEncoder,
-    crypto: globalThis.crypto,
+    crypto: {
+      subtle: {
+        digest: async (_algorithm: string, bytes: ArrayBuffer | Uint8Array) =>
+          createHash('sha256')
+            .update(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
+            .digest(),
+      },
+    },
     console,
     setTimeout,
     clearTimeout,

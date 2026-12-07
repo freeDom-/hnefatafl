@@ -226,7 +226,7 @@ launches disposable profiles with an ephemeral DevTools endpoint:
 
 ```sh
 node scripts/test_browser_analysis_wasm_capacity.mjs
-npm --prefix frontend run test:observation   # needs the Playwright Chromium build
+npm --prefix frontend run test:observation   # observation-tests/, needs the Playwright Chromium build
 ```
 
 The frontend suite executes the unit script; CI's browser job runs both after

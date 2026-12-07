@@ -11,7 +11,7 @@ import { expect, test } from '@playwright/test';
 // Static resolution keeps the probe module import independent of the runner
 // cwd. The probe module has no TypeScript declarations.
 // @ts-expect-error -- probe-only Node module
-import { attachWasmCapacity } from '../../../scripts/browser_analysis_wasm_capacity.mjs';
+import { attachWasmCapacity } from '../../scripts/browser_analysis_wasm_capacity.mjs';
 const runtimeBase = '/browser-analysis/runtime/0123456789abcdef';
 
 const workerSource = `
@@ -177,8 +177,10 @@ test('observes nested workers and reports missing targets', async () => {
       return observation.observed_analysis_workers;
     })
     .toBe(2);
+  await expect
+    .poll(async () => (await observer.observe({ expectedAnalysisWorkers: 2 })).available)
+    .toBe(true);
   const nested = await observer.observe({ expectedAnalysisWorkers: 2 });
-  expect(nested.available).toBe(true);
   expect(nested.total_bytes).toBe(3 * 65536);
   expect(
     nested.targets.every((target: { beforeFirstScript: boolean }) => target.beforeFirstScript),
