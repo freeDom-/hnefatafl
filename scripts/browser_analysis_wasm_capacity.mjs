@@ -573,13 +573,11 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     {
       const type = targetInfo.type;
       if (type === 'page') {
-        // Resume first: a session command issued to a paused page can be queued
-        // behind the pause and only time out, which would delay the document and
-        // make its first analysis worker late. Auto-attach is enabled
-        // immediately afterwards, long before an analysis request creates a
-        // worker, and the command is not awaited before the resume.
-        if (waitingForDebugger) await resume(sessionId);
+        // Enable worker auto-attach while the page is still paused (the command
+        // resolves against the paused session), then resume it. A worker the
+        // page creates after resume is therefore paused before its first script.
         await enableAutoAttach(sessionId, pageAttachFailures);
+        if (waitingForDebugger) await resume(sessionId);
         return;
       }
       if (type === 'worker' || type === 'shared_worker') {

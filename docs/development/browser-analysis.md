@@ -173,12 +173,11 @@ acceptance sampler, which keeps the one-second cadence.
 
 Live WebAssembly capacity is read from a passive tracker installed in each
 analysis realm. New page targets are paused at browser level until the observer
-handles them. The page is resumed first and page-level worker auto-attach is
-enabled immediately afterwards, because a session command issued to a still
-paused page can be queued behind the pause and time out. This ordering does not
-guarantee that a worker created synchronously by the page's very first script is
-observed before execution; such a worker is classified as late/incomplete rather
-than assumed instrumented. Dedicated and
+handles them; worker auto-attach is enabled for the page session while it is
+still paused and only then is the page resumed, so a worker created by the
+page's first script is paused before execution. If auto-attach could not be
+enabled the page is still resumed (the observation is then incomplete rather than
+blocking the application). Dedicated and
 shared workers (including nested ones) are paused before their first script,
 instrumented with a `WebAssembly.Memory`/`Instance` wrapper, a unique install
 token and a DevTools binding, and then resumed. Every install attempt records its
@@ -225,11 +224,15 @@ deletes or rewrites Cache Storage in the fetch path: a preparation may hold the
 runtime admission lock while it waits for that intercepted fetch, so a mutation
 there could deadlock or remove newly repaired bytes based on a stale
 verification. A cached rejection (`size-mismatch`, `digest-mismatch`,
-`unreadable`, or a missing entry when a confirmed resource set existed) instead
-records a durable corruption marker and reports the runtime identity, path,
-expected digest/size, build, storage generation and readiness version to
-controlled documents, bounded per resource and reason. The verified network
-fallback still runs, so online analysis can complete with verified bytes.
+`unreadable`, or a missing entry when a confirmed resource set existed for that
+runtime identity, group and storage generation) instead records a durable
+corruption marker and reports the runtime identity, path, expected digest/size,
+build, storage generation and readiness version to controlled documents, bounded
+per resource and reason. Invalidation does not depend on preparation scheduling:
+a held or pending admission lock for an unrelated runtime identity, group or file
+never suppresses it, and a missing entry during ordinary first-time preparation
+is not corruption. The verified network fallback still runs, so online analysis
+can complete with verified bytes.
 Deletion and rewrite happen only inside `RuntimeAssetCache.prepare` under the
 admission lock, where a fresh verification owns the exact bytes being replaced.
 Normal first-time cache misses and misses during an in-progress preparation
@@ -243,17 +246,29 @@ is complete, bound to the active generation, not retired, and strictly newer tha
 any marker for that generation. The marker is written before any notification and
 the notification throttle is keyed by readiness version, so a known corruption is
 never left authoritatively ready because a client missed a message or a document
-closed. Failed marker writes fail closed: that resource is not served from cache
-again in the worker's lifetime, and readiness lookups fail closed. A repair
-writes a new readiness version above the marker; obsolete failures are ignored by
-version and cannot invalidate a newer repair. Historical readiness reuse writes
-nothing and is reported as reused, so it never creates evidence of a new
-verification.
+closed. The marker transaction reports success only after it commits; a transient
+abort is retried once and, if the marker still cannot be committed, the worker
+deletes the durable readiness record in a separate transaction so a transient
+write failure cannot leave a corrupt resource authoritatively ready. Where every
+persistence mechanism is unavailable the guarantee is explicitly session-only:
+the worker refuses to serve that resource from cache and each delivery
+re-verifies and rejects corrupt bytes, so no unverified code executes and offline
+analysis fails at delivery, but no durable state can be claimed.
+
+A repair writes a new readiness version above the marker only if the attempt
+observed the marker state before it read any bytes; a newer marker committed
+during verification makes the publication stale and the attempt is rejected with
+bounded online retries. Obsolete failures are ignored by version and cannot
+invalidate a newer repair. Historical readiness reuse writes nothing and is
+reported as reused, so it never creates evidence of a new verification; the
+historical shortcut re-reads durable readiness after the metadata inspection so
+an invalidation committed during the lookup is not ignored.
 
 A document still invalidates its in-memory verification and readiness for the
 affected group, ignores notifications for another runtime identity, build or
 controller generation, and only deletes a durable record at or below the observed
-version. Offline it does not attempt a repair, and the next offline start fails
+version. While it owns the group's verification it defers a duplicate repair; its
+conditional publication rejects the attempt if the marker arrived meanwhile. Offline it does not attempt a repair, and the next offline start fails
 closed with a precise missing-resource error. Online it re-runs the existing
 verified preparation and admission path and re-asserts readiness only after
 persistence and an acknowledgement. A missing size or self-digest header is not

@@ -201,7 +201,13 @@ full capacity observation.
 
 The readiness boundary is fail-closed and version-bound: the delivery worker
 records a durable corruption marker for the readiness version it observed before
-notifying any document, and never mutates Cache Storage itself. A readiness
+notifying any document, and never mutates Cache Storage itself. Invalidation is
+independent of preparation scheduling; the production probe holds a real
+`hnefatafl-analysis-runtime-admission-v1` Web Lock in one document while another
+document triggers a rejected delivery and asserts that the marker is still
+written. Publication is conditional on the marker version observed before the
+verification read any bytes, and the historical shortcut re-reads readiness after
+its size inspection. A readiness
 record is current only above any marker for the same storage generation, so a
 missed notification or closed document cannot leave a corrupt resource
 authoritatively ready. Repairs run through the admission-owned preparation path

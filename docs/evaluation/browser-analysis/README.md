@@ -1121,9 +1121,10 @@ paused, and a failed first installation stays unavailable. Attachment handling i
 serialized per target, attempts are bounded, and a tracker that disappears from a
 live realm (execution-context replacement) is reported as replaced/unavailable
 rather than reused as a complete total. New page targets are paused until their
-session auto-attach is enabled, which avoids a paused-session command timeout;
-a worker created synchronously by the page's first script before that enablement
-completes is classified as late/incomplete rather than assumed instrumented.
+session auto-attach is enabled while the page is still paused, so a worker created
+by the page's first script is paused before execution. If auto-attach cannot be
+enabled, the page is resumed and any missed worker is classified as
+late/incomplete rather than assumed instrumented.
 
 Five unit checks were added (47 total) and four real-Chromium tests cover early
 and late attachment, a failed/legacy first installation, successful and failed
@@ -1193,3 +1194,127 @@ data change was performed.
 Keep Phase 6 open: the peak-growth acceptance gate, the two-build worker rerun and
 the genuine-deployment browser rollback remain unsatisfied, and the external
 gates above are unchanged.
+
+## Phase 6 RR follow-up — invalidation ownership and publication ordering
+
+Application revision `6982ed665985568638eb8b90e0ca6c82eab329cc` (dist fingerprint
+`aeeea183e6a3fb1155d8669fc8c2a9d1f9c54343e59ec487780f5236d420723d`). The final
+branch head changes one probe script only; the application bundle fingerprint is
+unchanged. Node 22.23.4, Python 3.12.16, Playwright 1.64.1, Chromium
+156.0.8078.4, pinned runtime `f3ecddcc933ef130` and the disposable fixture.
+
+### RR01 invalidation does not depend on preparation scheduling
+
+Known corruption of an existing entry is now always durably invalidated,
+regardless of whether an unrelated runtime identity, group or file is being
+prepared or an admission request is merely pending. A missing entry is
+classified as corruption only when a previously confirmed resource set existed
+for that runtime, group and storage generation; ordinary first-time preparation
+misses and the exact-resource repair already in progress are not reclassified.
+Removing the lock-based suppression is safe because the delivery worker never
+mutates Cache Storage, so there is no lock to acquire from an intercepted fetch
+whose requesting preparation already holds it. The document records the group it
+is currently verifying and defers duplicate repair while it owns that
+verification; its conditional publication (below) rejects the attempt if a
+corruption marker was committed meanwhile. Verified network fallback and
+online analysis remain unchanged.
+
+Production evidence: a real `hnefatafl-analysis-runtime-admission-v1` Web Lock
+held by another controlled document does not suppress invalidation of a corrupt
+runtime asset fetched by a second document; the readiness/repair probe passes
+40/40, including documentless invalidation, the lock-held case, absence of a
+delivery deadlock, repair above the marker and a cold offline restart. The core
+matrix is 225/225. The diagnostic recorded zero spurious invalidations during
+normal preparation.
+[Readiness/repair probe](evidence/browser-analysis-phase6-rr-readiness-repair-6982edd-2026-12-07.json.gz)
+
+### RR02 failed invalidation is explicit and recoverable
+
+The corruption-marker transaction reports `recorded` only after it commits. A put
+scheduled and then aborted reports `aborted`; obsolete generations or a newer
+marker report `stale`; an unavailable database reports `unavailable`. A transient
+abort is retried once; if the marker still cannot be committed, the worker
+deletes the durable readiness record in a separate transaction so a transient
+write failure cannot leave a corrupt resource authoritatively ready, and it
+reports both outcomes in the notification together with the readiness-deletion
+result. A verified delivery clears the same-session guard, and the next delivery
+after a worker restart re-verifies the cached bytes and retries invalidation.
+
+Where all persistence mechanisms are unavailable the guarantee is explicitly
+session-only: the worker refuses to serve that resource from cache and every
+delivery re-verifies and rejects corrupt bytes, so no unverified code executes
+and offline analysis fails at delivery, but no durable marker or readiness
+deletion can be claimed. Unit tests use a failing/fake IndexedDB to cover commit,
+abort, stale, generation retirement and the readiness-deletion fallback.
+
+### RR03 readiness publication is bound to its verification attempt
+
+Before reading any bytes, a verification attempt records the corruption-marker
+version for the group. Publication advances the readiness version above the
+marker only if no newer marker was committed meanwhile; otherwise the attempt is
+rejected as stale, in-memory readiness is not re-asserted, and a bounded number
+of online retries is scheduled while the next analysis always retries. The
+historical metadata shortcut re-reads durable readiness after the file-size
+inspection so an invalidation committed during the lookup cannot be ignored, and
+historical reuse still writes no readiness evidence. Publication remains bound to
+exact runtime identity, build, storage generation, runtime ownership and
+operation cancellation, and ordering never uses wall-clock time.
+
+### RR04 observer ordering documentation
+
+The observer enables worker auto-attach for a page session while the page is
+still paused and only then resumes it, so a worker created by the page's first
+script is paused before execution; if auto-attach cannot be enabled the page is
+resumed and any missed worker is classified incomplete. The documentation now
+states this implementation ordering, and a Chromium regression creates a worker
+synchronously in a new page's first script and asserts the observation is either
+complete with session-bound early evidence or explicitly incomplete with no
+total.
+
+### RR05 sustained memory
+
+| Metric | 10 minutes | 30 minutes |
+| --- | --- | --- |
+| Measured window | [602.134 s](evidence/browser-analysis-phase6-rr-memory-10m-6982edd-2026-12-07.json.gz) | [1,801.036 s](evidence/browser-analysis-phase6-rr-memory-30m-6982edd-2026-12-07.json.gz) |
+| RSS baseline → peak and growth limit | 903.77 → 1,351.93 MB (+448.15, limit 225.94 MB) | 898.88 → 1,364.01 MB (+465.13, limit 224.72 MB) |
+| RSS early → late mean | 904.3 → 917.3 MB | 905.3 → 879.6 MB |
+| Page heap growth / limit | +4.86 / 1.76 MB | +4.31 / 1.78 MB |
+| Sampled intervals | 592 (median 1,000 ms) | 1,791 (median 1,000 ms) |
+| Live WASM capacity / coverage | 60.12 MiB, 580/592 (98.0%) | 60.12 MiB, 1,777/1,791 (99.2%) |
+| Jarl + neural completions | 326 + 107 | 1,052 + 349 |
+| Transitions / unexpected failures / optional server requests | 8/8, 0, 0 | 8/8, 0, 0 |
+
+Both windows pass every non-growth gate with complete sampling and no ambiguity;
+peak RSS and heap growth remain above the unchanged limits. The 30-minute late
+mean is below its early mean; the 10-minute late mean is slightly above because
+the reacquisition peak persists until retirement. The residual allocation is
+native renderer memory after genuine runtime reconstruction, and no further
+application-level optimization is supported by the evidence. The separate owner
+proposal remains a proposal; no limit or validator was changed.
+
+### RR06 regression matrix and remaining lifecycle validation
+
+| Production scenario on `6982edd` | Result |
+| --- | ---: |
+| Seven-scenario core matrix (including corruption, documentless and lock-held repair checks) | **225/225** |
+| Genuine receipt lifecycle and local/server exclusion | **53/53** |
+| Runtime ownership, concurrent pins, eviction and settlement | **53/53** |
+| Storage-policy failure and missed durable retirement | **8/8** |
+| Extended authorization lifecycle, group `all` | **110/110** |
+
+The authorization run again used the full Chromium build with Playwright's
+default `--disable-back-forward-cache` removed and performed genuine back-forward
+cache restoration (`backForwardCacheRestored: true`, no denial reasons). The
+two-build service-worker lifecycle probe and the genuine populated Phase 5
+deployment rollback with the same browser profile were **not executed** on this
+revision: the probe requires a Phase 5 (0.43) production build plus its
+schema-26 populated fixture, and the genuine rollback requires the supported
+updater/systemd deployment and snapshot restoration, which are unavailable in
+this container without native systemd. The genuine historical cross-version
+suite continues to validate the deployment and snapshot mechanism (10/10). Those
+gates stay open with this precise limitation; no reverse migration or production
+data change was performed.
+
+Keep Phase 6 open: the peak-growth acceptance gate, the two-build worker rerun,
+the genuine Phase 5 browser rollback and the external gates above remain
+unsatisfied.
