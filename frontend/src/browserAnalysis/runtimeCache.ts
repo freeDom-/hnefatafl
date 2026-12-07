@@ -184,7 +184,10 @@ export class RuntimeAssetCache {
   }
 
   private response(url: string, bytes: ArrayBuffer, file: Pick<RuntimeFile, 'bytes' | 'sha256'>) {
-    const payload = new Uint8Array(bytes.slice(0));
+    // A view avoids a second full copy of every runtime asset. The stream keeps
+    // the supplying buffer alive until Cache Storage has consumed the body, and
+    // no caller transfers or mutates these bytes.
+    const payload = new Uint8Array(bytes);
     // Stream construction is portable across Cache Storage and test doubles;
     // some Response implementations treat a raw ArrayBuffer as an empty body.
     const body = new ReadableStream<Uint8Array>({

@@ -7,6 +7,7 @@ import {
   rendererCheckpoint,
   sampledAllocations,
 } from "./browser_analysis_memory_diagnostics.mjs";
+import { WASM_CAPACITY_BUDGET_BYTES } from "./browser_analysis_wasm_capacity.mjs";
 
 const MiB = 1024 * 1024;
 const budgets = {
@@ -14,7 +15,10 @@ const budgets = {
   max_js_heap_used_bytes: 384 * MiB,
   max_cache_bytes: 96 * MiB,
   max_workers: 4,
-  max_wasm_heap_capacity_bytes: null,
+  // Live WebAssembly capacity of every analysis realm, with shared memories
+  // counted once. The observed maximum is far below this bound; the budget
+  // exists so a genuine capacity regression is detectable.
+  max_wasm_heap_capacity_bytes: WASM_CAPACITY_BUDGET_BYTES,
 };
 const comparisonLimit = (baseline) => Math.max(MiB, baseline * 0.25);
 
@@ -140,9 +144,10 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     providers: {},
     failures: [],
   };
-  evidence.unavailableMetrics = {
-    wasm_heap_capacity_bytes:
-      "ORT Web 1.22.0 exposes no supported live memory-capacity readout. Pyodide heap views alone cannot measure capacity across all analysis workers.",
+  evidence.unavailableMetrics = {};
+  evidence.wasmCapacity = {
+    available: false,
+    reason: "no live WASM capacity observation was recorded",
   };
   const games = {
     jarl: await api.createGame(false),
@@ -259,6 +264,24 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
           metrics.metrics.find(({ name }) => name === "JSHeapTotalSize")
             ?.value ?? null;
         Object.assign(sample, storage);
+        if (api.observeWasm) {
+          const capacity = await api.observeWasm();
+          sample.wasm_capacity = {
+            available: capacity?.available === true,
+            reason: capacity?.reason ?? null,
+            independent_bytes: capacity?.independent_bytes ?? null,
+            shared_bytes: capacity?.shared_bytes ?? null,
+            targets: (capacity?.targets ?? []).map((target) => ({
+              type: target.type,
+              url: target.url,
+              memories: target.memories,
+              heap: target.heap,
+              unavailable: target.unavailable ?? null,
+            })),
+          };
+          if (capacity?.available === true)
+            sample.wasm_heap_capacity_bytes = capacity.total_bytes;
+        }
         sample.workers = api
           .context()
           .pages()
@@ -267,13 +290,35 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
             worker.url().includes("/browser-analysis/runtime/"),
           ).length;
         sample.service_workers = api.context().serviceWorkers().length;
+        const [dom, heap, renderers] = await Promise.all([
+          pageCdp.send("Memory.getDOMCounters").catch(() => null),
+          pageCdp.send("Runtime.getHeapUsage").catch(() => null),
+          Promise.all(
+            rss.processes
+              .filter(({ type }) => type === "renderer")
+              .map(async ({ id }) => ({ id, ...(await processMemoryDetail(id)) })),
+          ),
+        ]);
+        // Attribution only: DOM counters and Linux PSS are read from the probe,
+        // never from the application runtime.
+        sample.dom_counters = dom;
+        sample.heap_usage = heap;
+        sample.renderers = renderers;
+        sample.page_metrics = Object.fromEntries(
+          metrics.metrics
+            .filter(({ name }) =>
+              [
+                "Documents",
+                "Frames",
+                "Nodes",
+                "LayoutObjects",
+                "JSEventListeners",
+              ].includes(name),
+            )
+            .map(({ name, value }) => [name, value]),
+        );
         if (diagnostic) {
-          const [heap, renderers] = await Promise.all([
-            pageCdp.send("Runtime.getHeapUsage").catch(() => null),
-            Promise.all(rss.processes.filter(({ type }) => type === "renderer")
-              .map(async ({ id }) => ({ id, ...await processMemoryDetail(id) }))),
-          ]);
-          sample.diagnostic = { heap, renderers, probeMemory: process.memoryUsage() };
+          sample.diagnostic = { probeMemory: process.memoryUsage() };
         }
       } catch (error) {
         sample.unavailable = String(error).split("\n")[0];
@@ -291,8 +336,11 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     const observed = await rendererCheckpoint(api.context(), name).catch((error) => ({
       name, error: String(error).split("\n")[0],
     }));
+    const capacity = await api
+      .observeWasm?.()
+      .catch((error) => ({ available: false, reason: String(error) }));
     evidence.diagnostics.push({ timestamp_ms: Math.round(performance.now() - started),
-      ...observed, allocations });
+      ...observed, capacity, allocations });
   }
   async function transition(name, task) {
     activeOperation = name;
@@ -542,6 +590,44 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   const measured = evidence.samples.filter(
     (sample) => sample.timestamp_ms >= warmup,
   );
+  const capacitySamples = measured.filter((sample) =>
+    Number.isFinite(sample.wasm_heap_capacity_bytes),
+  );
+  const lastCapacityReason = [...measured]
+    .reverse()
+    .map((sample) => sample.wasm_capacity?.reason)
+    .find((reason) => typeof reason === "string" && reason);
+  evidence.wasmCapacity = {
+    available:
+      capacitySamples.length > 0 &&
+      capacitySamples.length >= measured.length * 0.8,
+    observations: capacitySamples.length,
+    of: measured.length,
+    maximum_bytes: capacitySamples.length
+      ? Math.max(...capacitySamples.map((sample) => sample.wasm_heap_capacity_bytes))
+      : null,
+    minimum_bytes: capacitySamples.length
+      ? Math.min(...capacitySamples.map((sample) => sample.wasm_heap_capacity_bytes))
+      : null,
+    maximum_independent_bytes: capacitySamples.length
+      ? Math.max(
+          ...capacitySamples.map(
+            (sample) => sample.wasm_capacity?.independent_bytes ?? 0,
+          ),
+        )
+      : null,
+    maximum_shared_bytes: capacitySamples.length
+      ? Math.max(
+          ...capacitySamples.map((sample) => sample.wasm_capacity?.shared_bytes ?? 0),
+        )
+      : null,
+    reason:
+      lastCapacityReason ??
+      "the disposable probe recorded no live WASM capacity observation",
+  };
+  if (!evidence.wasmCapacity.available)
+    evidence.unavailableMetrics.wasm_heap_capacity_bytes =
+      evidence.wasmCapacity.reason;
   const activeSamples = measured.filter(
     (sample, index) =>
       index > 0 &&

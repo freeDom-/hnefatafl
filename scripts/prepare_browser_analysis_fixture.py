@@ -38,7 +38,9 @@ def run(*args: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", required=True, type=Path)
-    parser.add_argument("--ruleset", default="brandubh", choices=("brandubh", "tablut", "copenhagen"))
+    parser.add_argument(
+        "--ruleset", default="brandubh", choices=("brandubh", "tablut", "copenhagen")
+    )
     parser.add_argument("--fetch", action="store_true", help="Fetch missing pinned runtime assets")
     parser.add_argument(
         "--validate-only",

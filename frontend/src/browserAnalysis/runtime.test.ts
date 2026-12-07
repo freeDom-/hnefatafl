@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BrowserAnalysisError, type RuntimeManifest, type SearchRequest } from './contracts';
 import { computeRuntimeId, validateAvailability, validateModelManifest } from './manifests';
-import { BrowserAnalysisRuntime, JARL_SETTINGS, normalizeJarlSettings } from './runtime';
+import {
+  BrowserAnalysisRuntime,
+  durableRuntimeReadinessSatisfied,
+  JARL_SETTINGS,
+  normalizeJarlSettings,
+} from './runtime';
 import { ArtifactCache, MemoryArtifactStore } from './storage';
 import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
 import {
@@ -522,6 +527,27 @@ function stubWebGPU(present: boolean) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe('durable runtime readiness fast path', () => {
+  const base = {
+    controllerBuild: 'build-a',
+    buildId: 'build-a',
+    storageGeneration: 4 as number | null | undefined,
+    recorded: true,
+    filesPresent: true,
+  };
+
+  it('accepts only a current controller, recorded generation and exact sizes', () => {
+    expect(durableRuntimeReadinessSatisfied(base)).toBe(true);
+    expect(durableRuntimeReadinessSatisfied({ ...base, controllerBuild: null })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, controllerBuild: 'build-b' })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, storageGeneration: null })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, storageGeneration: undefined })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, recorded: false })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, filesPresent: false })).toBe(false);
+    expect(durableRuntimeReadinessSatisfied({ ...base, storageGeneration: 0 })).toBe(true);
+  });
 });
 
 describe('browser analysis runtime — availability and initialization', () => {

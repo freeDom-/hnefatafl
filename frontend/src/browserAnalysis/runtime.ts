@@ -367,6 +367,31 @@ export function normalizeNeuralSettings(settings: Record<string, unknown> | unde
   return effective;
 }
 
+/**
+ * Decide whether a durable readiness record can stand in for re-reading every
+ * cached runtime byte. The record only exists after a full size/digest/MIME
+ * verification of exactly this group under the current storage generation and
+ * build, and the controlling delivery worker re-verifies each delivered byte
+ * against the durable pins. Every other combination (no matching controller,
+ * no recorded generation, a stale record or a missing size record) must take
+ * the full verification path.
+ */
+export function durableRuntimeReadinessSatisfied(input: {
+  controllerBuild: string | null;
+  buildId: string;
+  storageGeneration: number | null | undefined;
+  recorded: boolean;
+  filesPresent: boolean;
+}): boolean {
+  return (
+    input.controllerBuild === input.buildId &&
+    Number.isInteger(input.storageGeneration) &&
+    (input.storageGeneration as number) >= 0 &&
+    input.recorded &&
+    input.filesPresent
+  );
+}
+
 export class BrowserAnalysisRuntime {
   private status: RuntimeStatus = {
     state: 'idle',
@@ -1224,23 +1249,44 @@ export class BrowserAnalysisRuntime {
         : undefined;
     this.assertOwned(op);
     const groupKey = `${manifest.runtimeId}:${group}`;
+    const requiredFiles = manifest.files.filter((file) =>
+      group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+    );
+    // A durable readiness record is written only after this exact resource set
+    // passed size, digest and MIME verification under the current storage
+    // generation and build. The delivery worker re-verifies every byte against
+    // the durable pins before any runtime executes it, so a new runtime
+    // instance does not need to re-hash unchanged cached bytes. Without a
+    // controlling worker, a stale generation, a different build or a missing
+    // size record, the full verification path below still runs.
+    const controllerBuild = analysisControllerBuild();
+    let durableReady = false;
+    if (
+      typeof this.persistence.loadRuntimeReadiness === 'function' &&
+      typeof this.runtimeCache.hasExpectedFiles === 'function'
+    ) {
+      const recorded = Boolean(
+        await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID),
+      );
+      const filesPresent = recorded
+        ? await this.runtimeCache.hasExpectedFiles(manifest.runtimeId, requiredFiles)
+        : false;
+      this.assertOwned(op, 'Runtime readiness was superseded');
+      durableReady = durableRuntimeReadinessSatisfied({
+        controllerBuild,
+        buildId: ANALYSIS_BUILD_ID,
+        storageGeneration,
+        recorded,
+        filesPresent,
+      });
+    }
+    if (durableReady) {
+      this.verifiedGroups.add(groupKey);
+      this.offlineReadyGroups.add(groupKey);
+      return;
+    }
     if (this.offlineReadyGroups.has(groupKey)) {
-      const controllerBuild = analysisControllerBuild();
-      let readiness = false;
-      if (typeof this.persistence.loadRuntimeReadiness === 'function') {
-        readiness = Boolean(
-          await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID),
-        );
-      }
-      if (readiness && typeof this.runtimeCache.hasExpectedFiles === 'function') {
-        const required = manifest.files.filter((file) =>
-          group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
-        );
-        readiness = await this.runtimeCache.hasExpectedFiles(manifest.runtimeId, required);
-      }
-      if (controllerBuild !== ANALYSIS_BUILD_ID || !readiness) {
-        this.offlineReadyGroups.delete(groupKey);
-      }
+      this.offlineReadyGroups.delete(groupKey);
     }
     if (this.verifiedGroups.has(groupKey)) {
       // A group first verified while the compatible worker was unavailable can

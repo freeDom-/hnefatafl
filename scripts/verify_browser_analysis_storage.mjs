@@ -42,8 +42,14 @@ const options = Object.fromEntries(
     return pairs;
   }, []),
 );
-const memoryDiagnostics = options.groups?.split(",").includes("memory-diagnostic")
+const memoryGroups = options.groups?.split(",") ?? [];
+const memoryDiagnostics = memoryGroups.includes("memory-diagnostic")
   ? await import("./browser_analysis_memory_diagnostics.mjs")
+  : null;
+const memoryCapacity = memoryGroups.some((group) =>
+  group.startsWith("memory-"),
+)
+  ? await import("./browser_analysis_wasm_capacity.mjs")
   : null;
 assert(options["data-dir"] && options.output, "Supply --data-dir and --output");
 const release = resolve(options.build ?? root);
@@ -136,6 +142,7 @@ let requests = new Map();
 const requestScopes = new Set();
 let blocked = false;
 let processNumber = 0;
+let wasmCapacity = null;
 
 async function poll(observe, ready, description, milliseconds = 25_000) {
   const end = Date.now() + milliseconds;
@@ -248,17 +255,31 @@ async function deploy(mode = "browser_preferred") {
 }
 
 async function launch(offline = false) {
+  await wasmCapacity?.close().catch(() => undefined);
+  wasmCapacity = null;
   if (browser) await browser.close();
   browser = await chromium.launchPersistentContext(profile.path, {
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
-    args: ["--disable-dev-shm-usage", "--renderer-process-limit=3"],
+    args: [
+      "--disable-dev-shm-usage",
+      "--renderer-process-limit=3",
+      // A disposable probe profile exposes an ephemeral DevTools endpoint so
+      // the memory profiles can observe live WebAssembly capacity in worker
+      // realms before their first script runs. It changes no page behaviour.
+      ...(memoryCapacity ? ["--remote-debugging-port=0"] : []),
+    ],
     viewport: { width: 1440, height: 900 },
   });
   processNumber++;
   const sustained = options.groups
     ?.split(",")
     .some((group) => group.startsWith("memory-"));
+  if (memoryCapacity)
+    wasmCapacity = await memoryCapacity.attachWasmCapacity({
+      userDataDir: profile.path,
+      label: "sustained-" + processNumber,
+    });
   await browser.addInitScript(observeBrowserAnalysis, {
     maxEvents: sustained ? 512 : 0,
   });
@@ -2539,6 +2560,12 @@ async function memoryScenario(evidence, profile) {
       loadReactivatedController,
       measure,
       measureCacheWork,
+      observeWasm: () =>
+        wasmCapacity?.observe?.() ??
+        Promise.resolve({
+          available: false,
+          reason: "the disposable probe did not attach a WASM capacity observer",
+        }),
       offlineGame: (id, usePage, observeBeforeResume) =>
         offlineGame(id, true, true, async (page) => {
           usePage(page);
@@ -2746,6 +2773,7 @@ try {
     for (const path of [
       "scripts/browser_analysis_storage_memory.mjs",
       "scripts/browser_analysis_memory_diagnostics.mjs",
+      "scripts/browser_analysis_wasm_capacity.mjs",
       "spikes/browser_offline/memory_validation.py",
     ]) {
       report.sourceDigests[path] = digest(await readFile(join(root, path)));
@@ -2770,6 +2798,7 @@ try {
   log(report.error);
   process.exitCode = 1;
 } finally {
+  await wasmCapacity?.close().catch(() => undefined);
   await browser?.close();
   await stop();
   try {

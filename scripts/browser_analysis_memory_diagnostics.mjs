@@ -97,6 +97,61 @@ export async function processMemoryDetail(pid) {
   }
 }
 
+export async function processMemoryMappings(pid, limit = 14) {
+  let text;
+  try {
+    text = await readFile(`/proc/${pid}/smaps`, 'utf8');
+  } catch (error) {
+    return { unavailable: error.code ?? error.message };
+  }
+  const groups = new Map();
+  let current = null;
+  const flush = () => {
+    if (!current) return;
+    current.name = current.name || '[anonymous]';
+    let entry = groups.get(current.name);
+    if (!entry) {
+      entry = {
+        name: current.name,
+        mappings: 0,
+        rss: 0,
+        pss: 0,
+        privateDirty: 0,
+      };
+      groups.set(current.name, entry);
+    }
+    entry.mappings++;
+    entry.rss += current.rss;
+    entry.pss += current.pss;
+    entry.privateDirty += current.privateDirty;
+    current = null;
+  };
+  for (const line of text.split('\n')) {
+    const header = /^([0-9a-f]+)-[0-9a-f]+\s+\S+\s+\S+\s+\S+\s+\S+\s*(.*)$/.exec(line);
+    if (header) {
+      flush();
+      current = { name: header[2].trim(), rss: 0, pss: 0, privateDirty: 0 };
+      continue;
+    }
+    if (!current) continue;
+    const field = /^(Rss|Pss|Private_Dirty):\s+(\d+)\s+kB/.exec(line);
+    if (!field) continue;
+    const bytes = Number(field[2]) * 1024;
+    if (field[1] === 'Rss') current.rss += bytes;
+    else if (field[1] === 'Pss') current.pss += bytes;
+    else current.privateDirty += bytes;
+  }
+  flush();
+  const sorted = [...groups.values()].sort((a, b) => b.pss - a.pss);
+  return {
+    totalPss: [...groups.values()].reduce((total, entry) => total + entry.pss, 0),
+    top: sorted.slice(0, limit),
+    anonymous: sorted
+      .filter((entry) => entry.name.startsWith('[anonymous') || entry.name === '[anonymous]')
+      .reduce((total, entry) => total + entry.pss, 0),
+  };
+}
+
 /** A performance mark identifies the actual renderer for each document/worker. */
 export async function rendererCheckpoint(context, name) {
   const cdp = await context.browser().newBrowserCDPSession();
@@ -190,7 +245,11 @@ export async function rendererCheckpoint(context, name) {
       processes: await Promise.all(
         processInfo
           .filter(({ type }) => type === 'renderer')
-          .map(async ({ id }) => ({ id, ...(await processMemoryDetail(id)) })),
+          .map(async ({ id }) => ({
+            id,
+            ...(await processMemoryDetail(id)),
+            mappings: await processMemoryMappings(id),
+          })),
       ),
     };
   } finally {
