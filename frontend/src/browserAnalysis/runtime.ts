@@ -455,7 +455,10 @@ export class BrowserAnalysisRuntime {
   private offlineRuntime = false;
   private verifiedGroups = new Set<string>();
   private offlineReadyGroups = new Set<string>();
-  private groupVerifiedAt = new Map<string, number>();
+  /** Readiness version currently authoritative in this document, per group. */
+  private readinessVersions = new Map<string, number>();
+  /** Groups whose readiness was reused historically, not re-verified. */
+  private reusedGroups = new Set<string>();
   /** Groups whose durable readiness must not be trusted until re-verified. */
   private readinessInvalidated = new Set<string>();
   private repairRequests = new Map<string, Promise<void>>();
@@ -468,6 +471,7 @@ export class BrowserAnalysisRuntime {
     path: string;
     group: 'base' | 'neural';
     reason: string;
+    version: number;
     observedAt: number;
     at: number;
   }> = [];
@@ -515,6 +519,8 @@ export class BrowserAnalysisRuntime {
       invalidatedGroups: [...this.readinessInvalidated],
       verifiedGroups: [...this.verifiedGroups],
       offlineReadyGroups: [...this.offlineReadyGroups],
+      reusedGroups: [...this.reusedGroups],
+      readinessVersions: Object.fromEntries(this.readinessVersions),
       pendingRepairs: this.repairRequests.size,
       events: this.deliveryEvents.slice(),
     };
@@ -523,7 +529,10 @@ export class BrowserAnalysisRuntime {
   private recordDeliveryEvent(
     kind: 'invalidated' | 'repaired' | 'repair-failed' | 'ignored',
     group: 'base' | 'neural',
-    failure: Pick<AnalysisRuntimeResourceFailure, 'runtimeId' | 'path' | 'reason' | 'observedAt'>,
+    failure: Pick<
+      AnalysisRuntimeResourceFailure,
+      'runtimeId' | 'path' | 'reason' | 'version' | 'observedAt'
+    >,
   ): void {
     this.deliveryEvents.push({
       kind,
@@ -531,6 +540,7 @@ export class BrowserAnalysisRuntime {
       path: failure.path,
       group,
       reason: failure.reason,
+      version: failure.version,
       observedAt: failure.observedAt,
       at: Date.now(),
     });
@@ -561,7 +571,7 @@ export class BrowserAnalysisRuntime {
       failure.runtimeId !== manifest.runtimeId ||
       typeof failure.path !== 'string' ||
       typeof failure.reason !== 'string' ||
-      !Number.isFinite(failure.observedAt)
+      !Number.isSafeInteger(failure.version)
     ) {
       return;
     }
@@ -573,14 +583,22 @@ export class BrowserAnalysisRuntime {
     if (controllerGeneration !== null && failure.generation !== controllerGeneration) return;
     const group: 'base' | 'neural' = this.needsNeuralAsset(file.path) ? 'neural' : 'base';
     const groupKey = `${manifest.runtimeId}:${group}`;
-    const verifiedAt = this.groupVerifiedAt.get(groupKey) ?? 0;
-    if (verifiedAt > failure.observedAt) {
+    const failureVersion =
+      Number.isSafeInteger(failure.version) && failure.version > 0 ? failure.version : null;
+    if (!failureVersion || (failure.group !== undefined && failure.group !== group)) {
+      this.recordDeliveryEvent('ignored', group, failure);
+      return;
+    }
+    const currentVersion = this.readinessVersions.get(groupKey) ?? 0;
+    if (currentVersion > failureVersion) {
+      // A completed repair already superseded this observation.
       this.recordDeliveryEvent('ignored', group, failure);
       return;
     }
     this.verifiedGroups.delete(groupKey);
     this.offlineReadyGroups.delete(groupKey);
-    this.groupVerifiedAt.delete(groupKey);
+    this.readinessVersions.delete(groupKey);
+    this.reusedGroups.delete(groupKey);
     this.readinessInvalidated.add(groupKey);
     this.recordDeliveryEvent('invalidated', group, failure);
     if (typeof this.persistence.deleteRuntimeReadiness === 'function') {
@@ -588,7 +606,7 @@ export class BrowserAnalysisRuntime {
         manifest.runtimeId,
         group,
         ANALYSIS_BUILD_ID,
-        failure.observedAt,
+        failureVersion,
       );
     }
     if (this.disposed) return;
@@ -602,7 +620,10 @@ export class BrowserAnalysisRuntime {
 
   private repairRuntimeGroup(
     group: 'base' | 'neural',
-    failure: Pick<AnalysisRuntimeResourceFailure, 'runtimeId' | 'path' | 'reason' | 'observedAt'>,
+    failure: Pick<
+      AnalysisRuntimeResourceFailure,
+      'runtimeId' | 'path' | 'reason' | 'version' | 'observedAt'
+    >,
   ): Promise<void> {
     const manifest = this.manifest;
     if (!manifest) return Promise.resolve();
@@ -1419,8 +1440,10 @@ export class BrowserAnalysisRuntime {
       typeof this.persistence.loadRuntimeReadiness === 'function' &&
       typeof this.runtimeCache.hasExpectedFiles === 'function'
     ) {
-      const recorded = Boolean(
-        await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID),
+      const recorded = await this.persistence.loadRuntimeReadiness(
+        manifest.runtimeId,
+        group,
+        ANALYSIS_BUILD_ID,
       );
       const filesPresent = recorded
         ? await this.runtimeCache.hasExpectedFiles(manifest.runtimeId, requiredFiles)
@@ -1430,14 +1453,19 @@ export class BrowserAnalysisRuntime {
         controllerBuild,
         buildId: ANALYSIS_BUILD_ID,
         storageGeneration,
-        recorded,
+        recorded: Boolean(recorded),
         filesPresent,
       });
+      if (durableReady && recorded) {
+        this.readinessVersions.set(groupKey, recorded.version);
+      }
     }
     if (durableReady) {
+      // Historical reuse is not a new cryptographic verification: no readiness
+      // write, no new version and no verifiedAt advance.
       this.verifiedGroups.add(groupKey);
       this.offlineReadyGroups.add(groupKey);
-      this.groupVerifiedAt.set(groupKey, Date.now());
+      this.reusedGroups.add(groupKey);
       return;
     }
     if (this.offlineReadyGroups.has(groupKey)) {
@@ -1485,8 +1513,9 @@ export class BrowserAnalysisRuntime {
           }
           if (complete) {
             this.offlineReadyGroups.add(groupKey);
-            this.groupVerifiedAt.set(groupKey, Date.now());
             this.readinessInvalidated.delete(groupKey);
+            this.reusedGroups.delete(groupKey);
+            await this.recordReadinessVersion(groupKey, manifest.runtimeId, group);
           }
         }
       }
@@ -1601,11 +1630,22 @@ export class BrowserAnalysisRuntime {
       this.assertOwned(op, 'Runtime readiness publication was superseded');
     }
     this.verifiedGroups.add(groupKey);
-    this.groupVerifiedAt.set(groupKey, Date.now());
     if (ready) {
       this.offlineReadyGroups.add(groupKey);
       this.readinessInvalidated.delete(groupKey);
+      this.reusedGroups.delete(groupKey);
+      await this.recordReadinessVersion(groupKey, manifest.runtimeId, group);
     }
+  }
+
+  private async recordReadinessVersion(
+    groupKey: string,
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+  ): Promise<void> {
+    const saved = await this.persistence.loadRuntimeReadiness(runtimeId, group, ANALYSIS_BUILD_ID);
+    if (saved) this.readinessVersions.set(groupKey, saved.version);
+    else this.readinessVersions.delete(groupKey);
   }
 
   private async loadRuntimeModule(op: Operation, name: string): Promise<AnyRecord> {

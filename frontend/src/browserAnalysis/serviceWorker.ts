@@ -470,7 +470,11 @@ export function onAnalysisWorkerRetirement(retire: () => void): void {
 export interface AnalysisRuntimeResourceFailure {
   runtimeId: string;
   path: string;
+  group?: 'base' | 'neural';
   reason: string;
+  /** Readiness version that was current when the rejected bytes were observed. */
+  version: number;
+  invalidation?: 'recorded' | 'stale' | 'unavailable';
   sha256: string | null;
   bytes: number | null;
   build: string;

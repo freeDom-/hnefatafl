@@ -51,6 +51,9 @@ function worker(lockAvailable = true) {
     async request(_name: string, _options: unknown, task: (lock: unknown) => unknown) {
       return lockAvailable ? task({}) : task(null);
     },
+    async query() {
+      return { held: [], pending: [] };
+    },
   };
   const self = {
     location: {
@@ -180,44 +183,93 @@ describe('analysis service-worker runtime delivery failures', () => {
     expect(wrong.reason).toBe('digest-mismatch');
   });
 
-  it('reports a failure once per resource and reason and stays bounded', async () => {
+  it('notifies once per readiness version and reason and stays bounded', async () => {
     const { api, clients } = worker();
     const received: any[] = [];
     clients.push({ postMessage: (message: unknown) => received.push(message) });
     const pin = { bytes: 4, sha256: 'a'.repeat(64) };
-    const base = { runtimeId: '0123456789abcdef', pin, reason: 'digest-mismatch' };
-    expect(await api.reportRuntimeResourceFailure({ ...base, path: 'runtime/one.wasm' })).toBe(
-      true,
+    const base = {
+      runtimeId: '0123456789abcdef',
+      group: 'base',
+      pin,
+      reason: 'digest-mismatch',
+      version: 3,
+    };
+    expect(await api.invalidateRuntimeResource({ ...base, path: 'runtime/one.wasm' })).toBe(
+      'unavailable',
     );
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({
       type: 'RUNTIME_RESOURCE_INVALID',
       runtimeId: base.runtimeId,
       path: 'runtime/one.wasm',
+      group: 'base',
       reason: 'digest-mismatch',
+      version: 3,
+      invalidation: 'unavailable',
       bytes: 4,
       build: 'testbuild',
       generation: 0,
     });
     expect(typeof received[0].observedAt).toBe('number');
-    // The same resource and reason inside the notification window is suppressed.
-    expect(await api.reportRuntimeResourceFailure({ ...base, path: 'runtime/one.wasm' })).toBe(
-      false,
-    );
+    // The same readiness version and reason inside the window is throttled.
+    await api.invalidateRuntimeResource({ ...base, path: 'runtime/one.wasm' });
     expect(received).toHaveLength(1);
-    // A different reason is reported.
+    // A new readiness version is a mandatory new notification, never throttled.
     expect(
-      await api.reportRuntimeResourceFailure({
+      await api.invalidateRuntimeResource({
         ...base,
         path: 'runtime/one.wasm',
-        reason: 'missing-cache-entry',
+        version: 4,
       }),
-    ).toBe(true);
+    ).toBe('unavailable');
     expect(received).toHaveLength(2);
     for (let index = 0; index < 80; index += 1) {
-      await api.reportRuntimeResourceFailure({ ...base, path: `runtime/${index}.wasm` });
+      await api.invalidateRuntimeResource({
+        ...base,
+        path: `runtime/${index}.wasm`,
+        version: 5,
+      });
     }
     expect(api.deliveryFailures.size).toBeLessThanOrEqual(64);
-    expect(received.length).toBe(82);
+    expect(api.invalidatedResources.size).toBeLessThanOrEqual(64);
+  });
+
+  it('accepts readiness only from the current generation and above any marker', () => {
+    const { api } = worker();
+    const policy = { generation: 2, retired: false };
+    const record = { complete: true, storageGeneration: 2, version: 5 };
+    const marker = { version: 5, storageGeneration: 2 };
+    expect(api.readinessConfirmed({ policy, record, marker })).toBe(false);
+    expect(api.readinessConfirmed({ policy, record, marker: { ...marker, version: 4 } })).toBe(
+      true,
+    );
+    expect(api.readinessConfirmed({ policy, record: null, marker: null })).toBe(false);
+    expect(
+      api.readinessConfirmed({ policy: { generation: 2, retired: true }, record, marker: null }),
+    ).toBe(false);
+    expect(
+      api.readinessConfirmed({
+        policy,
+        record: { ...record, storageGeneration: 1 },
+        marker: null,
+      }),
+    ).toBe(false);
+    // A marker from an older generation is obsolete.
+    expect(
+      api.readinessConfirmed({
+        policy,
+        record,
+        marker: { version: 9, storageGeneration: 1 },
+      }),
+    ).toBe(true);
+  });
+
+  it('classifies runtime paths and normal preparation misses', async () => {
+    const { api } = worker();
+    expect(api.groupForPath('ort/ort-wasm.wasm')).toBe('neural');
+    expect(api.groupForPath('neural-worker.js')).toBe('neural');
+    expect(api.groupForPath('runtime/pyodide.asm.wasm')).toBe('base');
+    expect(api.groupForPath('python/hnefatafl/ai.py')).toBe('base');
   });
 });

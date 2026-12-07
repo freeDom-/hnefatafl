@@ -1212,6 +1212,45 @@ if (removed) {
     /unavailable|could not be completed|required/i.test(corruptedText),
     corruptedText.slice(0, 500),
   );
+  const offlineInvalidation = await offlinePage.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("hnefatafl-browser-analysis");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const records = await new Promise((resolve, reject) => {
+      const tx = db.transaction("metadata");
+      const read = tx.objectStore("metadata").getAll();
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+    });
+    db.close();
+    const readiness = records.find(
+      (record) => String(record.key).startsWith("ready:") && record.group === "base",
+    );
+    const marker = records.find(
+      (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+    );
+    return {
+      readiness: readiness ?? null,
+      marker: marker ?? null,
+      current: Boolean(
+        readiness &&
+          (!marker || (marker.storageGeneration === readiness.storageGeneration &&
+            readiness.version > marker.version)),
+      ),
+    };
+  });
+  check(
+    "an unresolved offline corruption leaves readiness ineligible",
+    Boolean(
+      !offlineInvalidation.current &&
+        (!offlineInvalidation.readiness ||
+          (offlineInvalidation.marker &&
+            offlineInvalidation.marker.version >= offlineInvalidation.readiness.version)),
+    ),
+    offlineInvalidation,
+  );
 }
 
 // PP01: a persistent resource with valid-looking metadata but corrupt bytes must
@@ -1358,6 +1397,12 @@ if (corruptMetadataEntry) {
           record.group === "base" &&
           record.verifiedAt > previous,
       );
+      const marker = records.find(
+        (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+      );
+      const activeReadiness = records.find(
+        (record) => String(record.key).startsWith("ready:") && record.group === "base",
+      );
       const activity = await import(integrationPath)
         .then((module) => module.__testing?.readinessActivity?.() ?? null)
         .catch(() => null);
@@ -1365,6 +1410,8 @@ if (corruptMetadataEntry) {
         digest,
         recordedDigest: response?.headers.get("x-content-sha256") ?? null,
         readiness,
+        marker: marker ?? null,
+        activeReadiness: activeReadiness ?? null,
         activity,
         notifications: globalThis.__p6DeliveryFailures ?? null,
       };
@@ -1399,6 +1446,167 @@ if (corruptMetadataEntry) {
     ),
     repaired,
   );
+  check(
+    "a verified repair supersedes the durable corruption marker by version",
+    Boolean(
+      repaired?.marker &&
+        repaired?.activeReadiness &&
+        repaired.activeReadiness.version > repaired.marker.version,
+    ),
+    {
+      marker: repaired?.marker ?? null,
+      readiness: repaired?.activeReadiness ?? null,
+    },
+  );
+  check(
+    "the verified repair does not trigger spurious missing-entry repairs",
+    Boolean(
+      repaired &&
+        !(repaired.notifications ?? []).some(
+          (event) =>
+            event.path?.endsWith("runtime/pyodide.asm.wasm") &&
+            event.reason === "missing-cache-entry",
+        ),
+    ),
+    repaired?.notifications ?? null,
+  );
+
+  // A delivery rejection with no live analysis document must still invalidate
+  // durable readiness. A bare controlled page fetches the runtime asset, closes,
+  // and a new document observes the durable marker without any repair tab.
+  const corruptAgain = await offlinePage.evaluate(async () => {
+    const cache = await caches.open("hnefatafl-analysis-runtime-v1");
+    const requests = await cache.keys();
+    const target = requests.find((request) =>
+      request.url.endsWith("/runtime/pyodide.asm.wasm"),
+    );
+    if (!target) return null;
+    const response = await cache.match(target);
+    if (!response) return null;
+    const modified = new Uint8Array(await response.arrayBuffer());
+    modified[0] ^= 1;
+    await cache.put(
+      target,
+      new Response(modified, { status: 200, headers: response.headers }),
+    );
+    return { url: target.url };
+  });
+  let durableInvalidation = null;
+  if (corruptAgain) {
+    const witness = await context.newPage();
+    await witness.goto(`${baseUrl}/favicon.svg`, { waitUntil: "load" });
+    const controlled = await witness.evaluate(() => Boolean(navigator.serviceWorker.controller));
+    const witnessFetch = controlled
+      ? await witness.evaluate(
+          (url) =>
+            fetch(url).then(
+              (response) => ({ status: response.status, ok: response.ok }),
+              (error) => ({ error: String(error) }),
+            ),
+          corruptAgain.url,
+        )
+      : { error: "the bare page was not controlled" };
+    await witness.close();
+    const observer = await context.newPage();
+    await observer.goto(`${baseUrl}/favicon.svg`, { waitUntil: "load" });
+    durableInvalidation = await observer.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("hnefatafl-browser-analysis");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const records = await new Promise((resolve, reject) => {
+        const tx = db.transaction("metadata");
+        const read = tx.objectStore("metadata").getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+      });
+      db.close();
+      return {
+        readiness: records.find(
+          (record) => String(record.key).startsWith("ready:") && record.group === "base",
+        ),
+        marker: records.find(
+          (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+        ),
+      };
+    });
+    await observer.close();
+    check(
+      "a delivery rejection without a live analysis document durably invalidates readiness",
+      Boolean(
+        controlled &&
+          durableInvalidation?.readiness &&
+          durableInvalidation?.marker &&
+          durableInvalidation.marker.version >= durableInvalidation.readiness.version,
+      ),
+      { controlled, witnessFetch, durableInvalidation },
+    );
+
+    // The next online analysis re-verifies and repairs the resource, then
+    // re-establishes readiness under a newer version.
+    await offlinePage.reload({ waitUntil: "load" });
+    await offlinePage.waitForFunction(
+      () => Boolean(document.documentElement.dataset.workspace),
+      { timeout: 120_000 },
+    );
+    await offlinePage.waitForSelector(".agent-analysis", {
+      state: "attached",
+      timeout: 120_000,
+    });
+    const secondTabs = offlinePage.getByRole("tab", { name: "Analytics" });
+    for (let index = 0; index < (await secondTabs.count()); index += 1) {
+      const candidate = secondTabs.nth(index);
+      if (await candidate.isVisible()) {
+        await candidate.click();
+        break;
+      }
+    }
+    await offlinePage
+      .locator(".agent-estimate")
+      .first()
+      .waitFor({ timeout: 180_000 });
+    let afterDocumentlessRepair = null;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      afterDocumentlessRepair = await offlinePage.evaluate(async () => {
+        const db = await new Promise((resolve, reject) => {
+          const request = indexedDB.open("hnefatafl-browser-analysis");
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const records = await new Promise((resolve, reject) => {
+          const tx = db.transaction("metadata");
+          const read = tx.objectStore("metadata").getAll();
+          read.onsuccess = () => resolve(read.result);
+          read.onerror = () => reject(read.error);
+        });
+        db.close();
+        const readiness = records.find(
+          (record) => String(record.key).startsWith("ready:") && record.group === "base",
+        );
+        const marker = records.find(
+          (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+        );
+        return { readiness, marker };
+      });
+      if (
+        afterDocumentlessRepair?.readiness &&
+        afterDocumentlessRepair?.marker &&
+        afterDocumentlessRepair.readiness.version > afterDocumentlessRepair.marker.version
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    check(
+      "a new verified preparation repairs a documentless invalidation",
+      Boolean(
+        afterDocumentlessRepair?.readiness &&
+          afterDocumentlessRepair?.marker &&
+          afterDocumentlessRepair.readiness.version > afterDocumentlessRepair.marker.version,
+      ),
+      afterDocumentlessRepair,
+    );
+  }
 
   // Cold restart offline: the repaired bytes and re-established readiness must
   // support the same recovered analysis.

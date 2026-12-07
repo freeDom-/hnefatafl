@@ -2679,14 +2679,14 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
   }
 
   class ReadinessPersistence extends AnalysisPersistence {
-    deleted: Array<{ runtimeId: string; group: string; buildId: string; before?: number }> = [];
+    deleted: Array<{ runtimeId: string; group: string; buildId: string; version?: number }> = [];
     override async deleteRuntimeReadiness(
       runtimeId: string,
       group: 'base' | 'neural' | 'recovery',
       buildId = '',
-      verifiedBefore?: number,
+      invalidatedVersion?: number,
     ): Promise<boolean> {
-      this.deleted.push({ runtimeId, group, buildId, before: verifiedBefore });
+      this.deleted.push({ runtimeId, group, buildId, version: invalidatedVersion });
       return true;
     }
   }
@@ -2695,12 +2695,15 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     verifiedGroups: Set<string>;
     offlineReadyGroups: Set<string>;
     readinessInvalidated: Set<string>;
-    groupVerifiedAt: Map<string, number>;
+    readinessVersions: Map<string, number>;
+    reusedGroups: Set<string>;
     processRuntimeResourceFailure: (failure: Record<string, unknown>) => Promise<void>;
     readinessActivity: () => {
       invalidatedGroups: string[];
       pendingRepairs: number;
-      events: Array<{ kind: string; reason: string }>;
+      reusedGroups: string[];
+      readinessVersions: Record<string, number>;
+      events: Array<{ kind: string; reason: string; version: number }>;
     };
   };
 
@@ -2710,7 +2713,7 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     const env = harness({ persistence });
     await env.runtime.initialize();
     const internals = env.runtime as unknown as Internals;
-    internals.groupVerifiedAt.set(`${manifest.runtimeId}:base`, Date.now() - 5_000);
+    internals.readinessVersions.set(`${manifest.runtimeId}:base`, 4);
     return { env, internals, persistence, listeners };
   }
 
@@ -2718,7 +2721,10 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     type: 'RUNTIME_RESOURCE_INVALID',
     runtimeId: manifest.runtimeId,
     path: BASE_PATH,
+    group: 'base',
     reason: 'digest-mismatch',
+    version: 4,
+    invalidation: 'recorded',
     sha256: 'a'.repeat(64),
     bytes: 123,
     build: ANALYSIS_BUILD_ID,
@@ -2749,7 +2755,7 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
         runtimeId: manifest.runtimeId,
         group: 'base',
         buildId: ANALYSIS_BUILD_ID,
-        before: record.observedAt,
+        version: record.version,
       },
     ]);
     expect(internals.verifiedGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
@@ -2767,8 +2773,8 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
       env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
       'verifyRuntimeAssets',
     );
-    internals.groupVerifiedAt.set(`${manifest.runtimeId}:base`, Date.now() + 1_000);
-    await internals.processRuntimeResourceFailure(failure({ observedAt: Date.now() }));
+    internals.readinessVersions.set(`${manifest.runtimeId}:base`, 5);
+    await internals.processRuntimeResourceFailure(failure({ version: 4 }));
     expect(persistence.deleted).toHaveLength(0);
     expect(repair).not.toHaveBeenCalled();
     expect(internals.readinessActivity().events.at(-1)?.kind).toBe('ignored');
@@ -2785,6 +2791,8 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     await internals.processRuntimeResourceFailure(failure({ build: 'other-build' }));
     await internals.processRuntimeResourceFailure(failure({ generation: 2 }));
     await internals.processRuntimeResourceFailure(failure({ path: 'runtime/unknown.js' }));
+    await internals.processRuntimeResourceFailure(failure({ group: 'neural' }));
+    await internals.processRuntimeResourceFailure(failure({ version: 0 }));
     expect(persistence.deleted).toHaveLength(0);
     expect(repair).not.toHaveBeenCalled();
     await env.runtime.dispose();

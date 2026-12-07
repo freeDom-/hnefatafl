@@ -109,6 +109,51 @@ interface ReadinessRecord {
   urls?: string[];
   storageGeneration?: number;
   verifiedAt: number;
+  /** Monotonic verification version; a marker at or above it invalidates it. */
+  version: number;
+  verification: 'verified';
+}
+
+interface CorruptionRecord {
+  key: string;
+  runtimeId: string;
+  buildId: string;
+  group: 'base' | 'neural' | 'recovery';
+  /** Readiness version that was current when the corrupt bytes were rejected. */
+  version: number;
+  storageGeneration: number;
+  path: string;
+  reason: string;
+  sha256: string | null;
+  bytes: number | null;
+  observedAt: number;
+}
+
+/**
+ * Readiness is current only while it is bound to the active storage generation,
+ * not retired, and strictly newer than any corruption marker for the same
+ * generation. Ordering uses the monotonic readiness version, never wall time.
+ */
+export function readinessIsCurrent(
+  policy: { generation: number; retired: boolean } | null | undefined,
+  record: Pick<ReadinessRecord, 'complete' | 'storageGeneration' | 'version'> | null | undefined,
+  marker: Pick<CorruptionRecord, 'version' | 'storageGeneration'> | null | undefined,
+): boolean {
+  if (!policy || policy.retired) return false;
+  if (!record || record.complete !== true) return false;
+  if (!Number.isSafeInteger(record.version) || record.version < 1) return false;
+  if ((record.storageGeneration ?? 0) !== policy.generation) return false;
+  if (!marker) return true;
+  if (marker.storageGeneration !== policy.generation) return true;
+  return record.version > marker.version;
+}
+
+/** The next version must exceed both the previous record and any marker. */
+export function nextReadinessVersion(
+  record: Pick<ReadinessRecord, 'version'> | null | undefined,
+  marker: Pick<CorruptionRecord, 'version'> | null | undefined,
+): number {
+  return Math.max(record?.version ?? 0, marker?.version ?? 0, 0) + 1;
 }
 
 interface EpochRecord {
@@ -427,7 +472,12 @@ export class AnalysisPersistence {
     return `ready:${buildId}:${runtimeId}:${group}`;
   }
 
-  /** Record readiness only after every mandatory resource was stored and pinned. */
+  /**
+   * Record readiness only after every mandatory resource was verified and
+   * stored. The new version exceeds both the previous record and any corruption
+   * marker, so a completed repair supersedes an older failure while a failed
+   * repair leaves the marker authoritative.
+   */
   async saveRuntimeReadiness(
     runtimeId: string,
     group: 'base' | 'neural' | 'recovery',
@@ -451,8 +501,15 @@ export class AnalysisPersistence {
       ) {
         return false;
       }
+      const key = this.readinessKey(runtimeId, group, buildId);
+      const [previous, marker] = await Promise.all([
+        requestResult<ReadinessRecord | undefined>(store.get(key)),
+        requestResult<CorruptionRecord | undefined>(
+          store.get(this.corruptionKey(runtimeId, group, buildId)),
+        ),
+      ]);
       store.put({
-        key: this.readinessKey(runtimeId, group, buildId),
+        key,
         runtimeId,
         buildId,
         group,
@@ -461,6 +518,8 @@ export class AnalysisPersistence {
         urls,
         storageGeneration: policy.generation,
         verifiedAt: this.clock(),
+        version: nextReadinessVersion(previous, marker),
+        verification: 'verified',
       } satisfies ReadinessRecord);
       await waitForTransaction(tx);
       return true;
@@ -478,34 +537,83 @@ export class AnalysisPersistence {
     if (!db) return null;
     try {
       const store = db.transaction(METADATA).objectStore(METADATA);
-      const [policy, record] = await Promise.all([
+      const [policy, record, marker] = await Promise.all([
         readStoragePolicy(store),
         requestResult<ReadinessRecord | undefined>(
           store.get(this.readinessKey(runtimeId, group, buildId)),
         ),
+        requestResult<CorruptionRecord | undefined>(
+          store.get(this.corruptionKey(runtimeId, group, buildId)),
+        ),
       ]);
-      return !policy.retired &&
-        record?.complete === true &&
-        (record.storageGeneration ?? 0) === policy.generation &&
-        record.runtimeId === runtimeId &&
-        record.buildId === buildId
-        ? record
-        : null;
+      if (
+        !readinessIsCurrent(policy, record, marker) ||
+        record?.runtimeId !== runtimeId ||
+        record.group !== group ||
+        record.buildId !== buildId
+      ) {
+        return null;
+      }
+      return record;
     } catch {
       return null;
     }
   }
 
+  /** Read the current readiness record and corruption marker for diagnostics. */
+  async inspectRuntimeReadiness(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+    buildId = '',
+  ): Promise<{
+    policy: { generation: number; retired: boolean } | null;
+    record: ReadinessRecord | null;
+    marker: CorruptionRecord | null;
+    current: boolean;
+  }> {
+    const db = await this.db();
+    if (!db) return { policy: null, record: null, marker: null, current: false };
+    try {
+      const store = db.transaction(METADATA).objectStore(METADATA);
+      const [policy, record, marker] = await Promise.all([
+        readStoragePolicy(store),
+        requestResult<ReadinessRecord | undefined>(
+          store.get(this.readinessKey(runtimeId, group, buildId)),
+        ),
+        requestResult<CorruptionRecord | undefined>(
+          store.get(this.corruptionKey(runtimeId, group, buildId)),
+        ),
+      ]);
+      return {
+        policy,
+        record: record ?? null,
+        marker: marker ?? null,
+        current: readinessIsCurrent(policy, record, marker),
+      };
+    } catch {
+      return { policy: null, record: null, marker: null, current: false };
+    }
+  }
+
+  private corruptionKey(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+    buildId: string,
+  ): string {
+    return `corrupt:${buildId}:${runtimeId}:${group}`;
+  }
+
   /**
-   * Remove a readiness record only when it is still the record that the failed
-   * delivery was based on. A newer record (verified after the failure started)
-   * belongs to a completed repair and must survive a late obsolete notification.
+   * Remove a readiness record only when it is at or below the version that the
+   * failed delivery observed. A newer record belongs to a completed repair and
+   * survives a late obsolete notification. The durable corruption marker already
+   * makes an invalid record unusable, so this is cleanup, not the authority.
    */
   async deleteRuntimeReadiness(
     runtimeId: string,
     group: 'base' | 'neural' | 'recovery',
     buildId = '',
-    verifiedBefore?: number,
+    invalidatedVersion?: number,
   ): Promise<boolean> {
     const db = await this.db();
     if (!db) return false;
@@ -523,11 +631,7 @@ export class AnalysisPersistence {
         tx.abort();
         return false;
       }
-      if (
-        typeof verifiedBefore === 'number' &&
-        Number.isFinite(verifiedBefore) &&
-        record.verifiedAt > verifiedBefore
-      ) {
+      if (typeof invalidatedVersion === 'number' && record.version > invalidatedVersion) {
         tx.abort();
         return false;
       }

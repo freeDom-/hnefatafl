@@ -187,6 +187,161 @@ async function sha256Hex(bytes) {
   return hex(await crypto.subtle.digest('SHA-256', bytes));
 }
 
+const READINESS_PREFIX = 'ready:';
+const CORRUPTION_PREFIX = 'corrupt:';
+const ADMISSION_LOCK = 'hnefatafl-analysis-runtime-admission-v1';
+
+function readinessKey(runtimeId, group) {
+  return `${READINESS_PREFIX}${BUILD}:${runtimeId}:${group}`;
+}
+
+function corruptionKey(runtimeId, group) {
+  return `${CORRUPTION_PREFIX}${BUILD}:${runtimeId}:${group}`;
+}
+
+function groupForPath(path) {
+  return path.startsWith('ort/') || path.startsWith('neural-') ? 'neural' : 'base';
+}
+
+/**
+ * Read the storage policy, the durable readiness record and the corruption
+ * marker for one runtime group in a single transaction. A corrupt observation
+ * cannot race a lookup that already sees the marker, and the marker version is
+ * compared without wall-clock timestamps.
+ */
+async function readinessSnapshot(runtimeId, group) {
+  try {
+    const database = await openPolicyDatabase();
+    return await new Promise((resolve) => {
+      const tx = database.transaction('metadata', 'readonly');
+      const store = tx.objectStore('metadata');
+      const state = { policy: null, record: null, marker: null };
+      let reads = 0;
+      const settle = () => {
+        if (++reads < 3) return;
+        resolve(state);
+      };
+      const policy = store.get(STORAGE_POLICY_KEY);
+      policy.onsuccess = () => {
+        state.policy = policy.result ?? { generation: 0, retired: false };
+        settle();
+      };
+      const record = store.get(readinessKey(runtimeId, group));
+      record.onsuccess = () => {
+        state.record = record.result ?? null;
+        settle();
+      };
+      const marker = store.get(corruptionKey(runtimeId, group));
+      marker.onsuccess = () => {
+        state.marker = marker.result ?? null;
+        settle();
+      };
+      tx.onabort = tx.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** A readiness record is authoritative only while no newer corruption marker exists. */
+function readinessConfirmed(snapshot) {
+  if (!snapshot || !snapshot.policy || snapshot.policy.retired) return false;
+  const { record, marker, policy } = snapshot;
+  if (!record || record.complete !== true) return false;
+  if (!Number.isSafeInteger(record.version) || record.version < 1) return false;
+  if (record.storageGeneration !== undefined && record.storageGeneration !== policy.generation) {
+    return false;
+  }
+  if (!marker) return true;
+  // Markers are bound to a storage generation; an older generation's marker is
+  // obsolete and cannot invalidate a newer authorized generation.
+  if (marker.storageGeneration !== policy.generation) return true;
+  return record.version > marker.version;
+}
+
+/** A page preparation holds runtime admission while it fetches missing assets. */
+async function preparationInProgress() {
+  try {
+    const query = self.navigator?.locks?.query;
+    if (typeof query !== 'function') return false;
+    const state = await query.call(self.navigator.locks);
+    return [...(state.held ?? []), ...(state.pending ?? [])].some(
+      ({ name }) => name === ADMISSION_LOCK,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Durably invalidate one group's readiness for the version that was confirmed
+ * when the failure was observed. One bounded marker per runtime group; the
+ * readiness version (not wall time) orders observations and repairs.
+ */
+async function recordRuntimeCorruption({
+  runtimeId,
+  group,
+  version,
+  storageGeneration,
+  path,
+  reason,
+  pin,
+}) {
+  try {
+    const database = await openPolicyDatabase();
+    return await new Promise((resolve) => {
+      const tx = database.transaction('metadata', 'readwrite');
+      const store = tx.objectStore('metadata');
+      let outcome = 'unavailable';
+      let policy = null;
+      let marker = null;
+      let reads = 0;
+      const decide = () => {
+        if (++reads < 2) return;
+        if (!policy || policy.retired || policy.generation !== storageGeneration) {
+          outcome = 'stale';
+          tx.abort();
+          return;
+        }
+        if (marker && marker.version > version) {
+          outcome = 'stale';
+          tx.abort();
+          return;
+        }
+        store.put({
+          key: corruptionKey(runtimeId, group),
+          runtimeId,
+          buildId: BUILD,
+          group,
+          version,
+          storageGeneration,
+          path,
+          reason,
+          sha256: typeof pin?.sha256 === 'string' ? pin.sha256 : null,
+          bytes: Number.isSafeInteger(pin?.bytes) ? pin.bytes : null,
+          observedAt: Date.now(),
+        });
+        outcome = 'recorded';
+      };
+      const policyRequest = store.get(STORAGE_POLICY_KEY);
+      policyRequest.onsuccess = () => {
+        policy = policyRequest.result ?? { generation: 0, retired: false };
+        decide();
+      };
+      const markerRequest = store.get(corruptionKey(runtimeId, group));
+      markerRequest.onsuccess = () => {
+        marker = markerRequest.result ?? null;
+        decide();
+      };
+      tx.oncomplete = () => resolve('recorded');
+      tx.onabort = () => resolve(outcome);
+      tx.onerror = () => resolve('unavailable');
+    });
+  } catch {
+    return 'unavailable';
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
@@ -541,6 +696,8 @@ async function digestMatches(bytes, expected) {
 const DELIVERY_FAILURE_NOTIFY_MS = 10_000;
 const DELIVERY_FAILURE_LIMIT = 64;
 const deliveryFailures = new Map();
+/** Resources whose durable invalidation failed; never served from cache again. */
+const invalidatedResources = new Set();
 
 function boundDeliveryFailures() {
   while (deliveryFailures.size > DELIVERY_FAILURE_LIMIT) {
@@ -555,28 +712,41 @@ function boundDeliveryFailures() {
     if (oldestKey === null) break;
     deliveryFailures.delete(oldestKey);
   }
+  while (invalidatedResources.size > DELIVERY_FAILURE_LIMIT) {
+    invalidatedResources.delete(invalidatedResources.values().next().value);
+  }
 }
 
 /**
- * Tell controlled documents that a persistent runtime resource failed
- * verification. The document owns readiness and repair; the worker only reports
- * the exact identity, reason and observation time, bounded per resource so a
- * broken entry cannot spam clients.
+ * Durably invalidate readiness, then tell controlled documents so they can
+ * repair. The durable version-bound marker is the authority; the message is
+ * only a prompt and its throttle never suppresses a new readiness version.
  */
-async function reportRuntimeResourceFailure({ runtimeId, path, pin, reason }) {
-  const key = runtimeId + ':' + path;
+async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version, group }) {
+  const invalidation = await recordRuntimeCorruption({
+    runtimeId,
+    group,
+    version,
+    storageGeneration: GENERATION,
+    path,
+    reason,
+    pin,
+  });
+  if (invalidation !== 'recorded') invalidatedResources.add(runtimeId + ':' + path);
+  const key = `${runtimeId}:${path}:${version}:${reason}`;
   const now = Date.now();
   const previous = deliveryFailures.get(key);
-  if (previous && previous.reason === reason && now - previous.at < DELIVERY_FAILURE_NOTIFY_MS) {
-    return false;
-  }
+  if (previous && now - previous.at < DELIVERY_FAILURE_NOTIFY_MS) return invalidation;
   deliveryFailures.set(key, { at: now, reason });
   boundDeliveryFailures();
   const message = {
     type: 'RUNTIME_RESOURCE_INVALID',
     runtimeId,
     path,
+    group,
     reason,
+    version,
+    invalidation,
     sha256: typeof pin?.sha256 === 'string' ? pin.sha256 : null,
     bytes: Number.isSafeInteger(pin?.bytes) ? pin.bytes : null,
     build: BUILD,
@@ -592,10 +762,10 @@ async function reportRuntimeResourceFailure({ runtimeId, path, pin, reason }) {
         /* A departing document is not a delivery failure. */
       }
     }
-    return true;
   } catch {
-    return false;
+    /* The durable marker already invalidated readiness. */
   }
+  return invalidation;
 }
 
 async function runtimeResponse(request) {
@@ -616,57 +786,78 @@ async function runtimeResponse(request) {
   const pin =
     policy === 'unavailable' ? livePin : storedPin || pinFor(transientPins, runtimeId, path);
   if (!pin) return new Response('Runtime asset is not authorized for delivery', { status: 503 });
-  let staleReason = null;
+  const group = groupForPath(path);
+  const snapshot = storedPin ? await readinessSnapshot(runtimeId, group) : null;
+  const confirmed = readinessConfirmed(snapshot);
+  const version = confirmed ? snapshot.record.version : 0;
+  const preparing = storedPin ? await preparationInProgress() : false;
+  let cachedState = 'unavailable';
   if (storedPin) {
-    let cached = null;
     try {
-      cached = await caches.match(request, { cacheName: RUNTIME_CACHE });
+      const cached = await caches.match(request, { cacheName: RUNTIME_CACHE });
+      // CacheStorage.match() returns undefined for an absent entry.
+      cachedState = cached === undefined ? 'missing' : 'present';
+      if (cached !== undefined && !invalidatedResources.has(runtimeId + ':' + path)) {
+        const state = await verifyRuntimeCacheEntry(request, cached, storedPin);
+        if (state.verified) {
+          if (await isCurrentWorker()) return state.verified;
+        } else if (confirmed && !preparing) {
+          // Only a previously confirmed resource set can lose readiness; normal
+          // first-time preparation misses and in-progress repairs are ignored.
+          await invalidateRuntimeResource({
+            runtimeId,
+            path,
+            pin: storedPin,
+            reason: state.reason,
+            version,
+            group,
+          });
+        }
+      } else if (confirmed && !preparing) {
+        await invalidateRuntimeResource({
+          runtimeId,
+          path,
+          pin: storedPin,
+          reason: 'missing-cache-entry',
+          version,
+          group,
+        });
+      }
     } catch {
       /* Storage unavailable: fall through to a verified network transfer. */
     }
-    if (cached === null) {
-      staleReason = 'missing-cache-entry';
-    } else {
-      const state = await verifyRuntimeCacheEntry(request, cached, storedPin);
-      if (state.verified) {
-        if (await isCurrentWorker()) return state.verified;
-      } else {
-        staleReason = state.reason;
-        // Never keep bytes that failed verification: the document repairs the
-        // entry through its verified preparation and admission path.
-        try {
-          const bucket = await caches.open(RUNTIME_CACHE);
-          await bucket.delete(request);
-        } catch {
-          /* Storage became unavailable; the network path is still verified. */
-        }
-      }
-    }
-  }
-  if (staleReason) {
-    await reportRuntimeResourceFailure({
-      runtimeId,
-      path,
-      pin: storedPin || pin,
-      reason: staleReason,
-    });
   }
   let response;
   try {
     response = storedPin ? await fetch(request) : await fetch(request, { cache: 'no-store' });
   } catch (error) {
-    await reportRuntimeResourceFailure({ runtimeId, path, pin, reason: 'network-unavailable' });
+    // No cache mutation is involved; readiness is only affected when a confirmed
+    // resource set exists and the network cannot supply verified bytes.
+    if (storedPin && confirmed && !preparing) {
+      await invalidateRuntimeResource({
+        runtimeId,
+        path,
+        pin: storedPin,
+        reason: 'network-unavailable',
+        version,
+        group,
+      });
+    }
     throw error;
   }
   if (!response.ok) return response;
   const bytes = await response.arrayBuffer();
   if (bytes.byteLength !== pin.bytes || !(await digestMatches(bytes, pin.sha256))) {
-    await reportRuntimeResourceFailure({
-      runtimeId,
-      path,
-      pin,
-      reason: 'network-digest-mismatch',
-    });
+    if (storedPin && confirmed && !preparing) {
+      await invalidateRuntimeResource({
+        runtimeId,
+        path,
+        pin: storedPin,
+        reason: 'network-digest-mismatch',
+        version,
+        group,
+      });
+    }
     throw new Error('Runtime network response does not match its trusted manifest pin');
   }
   const current = await workerPolicy();
@@ -994,7 +1185,13 @@ self.__analysisSwAccountingTest = {
   canonicalShellUrl,
   shellSizeMetadata,
   verifyRuntimeCacheEntry,
-  reportRuntimeResourceFailure,
+  invalidateRuntimeResource,
+  readinessConfirmed,
+  readinessSnapshot,
+  preparationInProgress,
+  groupForPath,
+  recordRuntimeCorruption,
+  invalidatedResources,
   deliveryFailures,
   RUNTIME_CACHE,
   SHELL_CACHE,
