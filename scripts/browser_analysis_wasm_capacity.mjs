@@ -163,12 +163,6 @@ export function summarizeWasmCapacity(targets) {
   };
 }
 
-/** Number of independent capacities is the budgeted quantity. */
-export function wasmCapacityBudget(budgetBytes) {
-  if (!Number.isSafeInteger(budgetBytes) || budgetBytes <= 0) return null;
-  return budgetBytes;
-}
-
 class BrowserCdp {
   static async connect(port, path) {
     const endpoint = `ws://127.0.0.1:${port}${path}`;
@@ -479,5 +473,10 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
   };
 }
 
-/** Total live capacity budget used by the sustained acceptance profiles. */
-export const WASM_CAPACITY_BUDGET_BYTES = 512 * MIB;
+/**
+ * Total live capacity budget for the sustained acceptance profiles. The three
+ * analysis realms initialize at 20.06, 20.06 and 16.78 MiB of linear memory and
+ * were measured at 60.1 MiB total; 128 MiB keeps more than 2x headroom for a
+ * legitimate growth step while still failing a real capacity regression.
+ */
+export const WASM_CAPACITY_BUDGET_BYTES = 128 * MIB;
