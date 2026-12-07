@@ -56,8 +56,11 @@ import {
   ANALYSIS_BUILD_ID,
   activeAnalysisStorageGeneration,
   analysisControllerBuild,
+  analysisControllerStorageGeneration,
   notifyAnalysisRuntimeSettled,
+  onAnalysisRuntimeResourceFailure,
   pinRuntimeAssets,
+  type AnalysisRuntimeResourceFailure,
 } from './serviceWorker';
 
 type AnyRecord = Record<string, any>;
@@ -452,6 +455,22 @@ export class BrowserAnalysisRuntime {
   private offlineRuntime = false;
   private verifiedGroups = new Set<string>();
   private offlineReadyGroups = new Set<string>();
+  private groupVerifiedAt = new Map<string, number>();
+  /** Groups whose durable readiness must not be trusted until re-verified. */
+  private readinessInvalidated = new Set<string>();
+  private repairRequests = new Map<string, Promise<void>>();
+  private deliveryWork = new Set<Promise<void>>();
+  private detachDeliveryFailureListener: (() => void) | null = null;
+  /** Bounded diagnostic record of delivery failures and repairs. */
+  private deliveryEvents: Array<{
+    kind: 'invalidated' | 'repaired' | 'repair-failed' | 'ignored';
+    runtimeId: string;
+    path: string;
+    group: 'base' | 'neural';
+    reason: string;
+    observedAt: number;
+    at: number;
+  }> = [];
   private activeLeaseRelease: (() => void) | null = null;
   private lastPromotionAttempt = 0;
 
@@ -485,6 +504,130 @@ export class BrowserAnalysisRuntime {
     this.loadModule =
       options.loadModule ??
       (async (url: string) => (await import(/* @vite-ignore */ url)) as AnyRecord);
+    this.detachDeliveryFailureListener = onAnalysisRuntimeResourceFailure((failure) =>
+      this.handleRuntimeResourceFailure(failure),
+    );
+  }
+
+  /** Bounded, read-only readiness/repair observations for production probes. */
+  readinessActivity() {
+    return {
+      invalidatedGroups: [...this.readinessInvalidated],
+      verifiedGroups: [...this.verifiedGroups],
+      offlineReadyGroups: [...this.offlineReadyGroups],
+      pendingRepairs: this.repairRequests.size,
+      events: this.deliveryEvents.slice(),
+    };
+  }
+
+  private recordDeliveryEvent(
+    kind: 'invalidated' | 'repaired' | 'repair-failed' | 'ignored',
+    group: 'base' | 'neural',
+    failure: Pick<AnalysisRuntimeResourceFailure, 'runtimeId' | 'path' | 'reason' | 'observedAt'>,
+  ): void {
+    this.deliveryEvents.push({
+      kind,
+      runtimeId: failure.runtimeId,
+      path: failure.path,
+      group,
+      reason: failure.reason,
+      observedAt: failure.observedAt,
+      at: Date.now(),
+    });
+    if (this.deliveryEvents.length > 20) this.deliveryEvents.shift();
+  }
+
+  private handleRuntimeResourceFailure(failure: AnalysisRuntimeResourceFailure): void {
+    const work = this.processRuntimeResourceFailure(failure).catch(() => undefined);
+    this.deliveryWork.add(work);
+    void work.finally(() => this.deliveryWork.delete(work));
+  }
+
+  /**
+   * A delivery boundary rejected a persistent resource. Invalidate the readiness
+   * that the failed delivery was based on, then repair online through the normal
+   * verified preparation and admission path. A newer verification (with a later
+   * timestamp) wins over a late notification from an obsolete generation.
+   */
+  private async processRuntimeResourceFailure(
+    failure: AnalysisRuntimeResourceFailure,
+  ): Promise<void> {
+    const manifest = this.manifest;
+    if (!manifest || this.disposed) return;
+    if (
+      !failure ||
+      typeof failure !== 'object' ||
+      failure.build !== ANALYSIS_BUILD_ID ||
+      failure.runtimeId !== manifest.runtimeId ||
+      typeof failure.path !== 'string' ||
+      typeof failure.reason !== 'string' ||
+      !Number.isFinite(failure.observedAt)
+    ) {
+      return;
+    }
+    const file = manifest.files.find((entry) => entry.path === failure.path);
+    if (!file) return;
+    const controllerBuild = analysisControllerBuild();
+    if (controllerBuild !== ANALYSIS_BUILD_ID) return;
+    const controllerGeneration = analysisControllerStorageGeneration();
+    if (controllerGeneration !== null && failure.generation !== controllerGeneration) return;
+    const group: 'base' | 'neural' = this.needsNeuralAsset(file.path) ? 'neural' : 'base';
+    const groupKey = `${manifest.runtimeId}:${group}`;
+    const verifiedAt = this.groupVerifiedAt.get(groupKey) ?? 0;
+    if (verifiedAt > failure.observedAt) {
+      this.recordDeliveryEvent('ignored', group, failure);
+      return;
+    }
+    this.verifiedGroups.delete(groupKey);
+    this.offlineReadyGroups.delete(groupKey);
+    this.groupVerifiedAt.delete(groupKey);
+    this.readinessInvalidated.add(groupKey);
+    this.recordDeliveryEvent('invalidated', group, failure);
+    if (typeof this.persistence.deleteRuntimeReadiness === 'function') {
+      await this.persistence.deleteRuntimeReadiness(
+        manifest.runtimeId,
+        group,
+        ANALYSIS_BUILD_ID,
+        failure.observedAt,
+      );
+    }
+    if (this.disposed) return;
+    if (navigator.onLine === false || this.offlineRuntime) {
+      // The worker already reported the failure to the caller; durable readiness
+      // stays invalid so a later offline start fails closed.
+      return;
+    }
+    await this.repairRuntimeGroup(group, failure);
+  }
+
+  private repairRuntimeGroup(
+    group: 'base' | 'neural',
+    failure: Pick<AnalysisRuntimeResourceFailure, 'runtimeId' | 'path' | 'reason' | 'observedAt'>,
+  ): Promise<void> {
+    const manifest = this.manifest;
+    if (!manifest) return Promise.resolve();
+    const key = `${manifest.runtimeId}:${group}`;
+    const existing = this.repairRequests.get(key);
+    if (existing) return existing;
+    const repair = (async () => {
+      const op = this.begin(null);
+      try {
+        await this.verifyRuntimeAssets(op, group);
+        this.finish(op);
+        if (this.offlineReadyGroups.has(key)) {
+          this.readinessInvalidated.delete(key);
+          this.recordDeliveryEvent('repaired', group, failure);
+        }
+      } catch (error) {
+        this.abandon(op);
+        this.recordDeliveryEvent('repair-failed', group, failure);
+        void error;
+      }
+    })().finally(() => {
+      this.repairRequests.delete(key);
+    });
+    this.repairRequests.set(key, repair);
+    return repair;
   }
 
   static async create(options: RuntimeOptions = {}): Promise<BrowserAnalysisRuntime> {
@@ -767,6 +910,14 @@ export class BrowserAnalysisRuntime {
       typeof this.runtimeCache.whenSettled === 'function'
         ? this.runtimeCache.whenSettled()
         : Promise.resolve();
+    const repairs = Promise.allSettled([...this.repairRequests.values()]).then(
+      () => undefined,
+      () => undefined,
+    );
+    const deliveries = Promise.allSettled([...this.deliveryWork]).then(
+      () => undefined,
+      () => undefined,
+    );
     return Promise.all([
       downloads.then(
         () => undefined,
@@ -776,6 +927,8 @@ export class BrowserAnalysisRuntime {
         () => undefined,
         () => undefined,
       ),
+      repairs,
+      deliveries,
     ]).then(
       () => undefined,
       () => undefined,
@@ -1262,6 +1415,7 @@ export class BrowserAnalysisRuntime {
     const controllerBuild = analysisControllerBuild();
     let durableReady = false;
     if (
+      !this.readinessInvalidated.has(groupKey) &&
       typeof this.persistence.loadRuntimeReadiness === 'function' &&
       typeof this.runtimeCache.hasExpectedFiles === 'function'
     ) {
@@ -1283,6 +1437,7 @@ export class BrowserAnalysisRuntime {
     if (durableReady) {
       this.verifiedGroups.add(groupKey);
       this.offlineReadyGroups.add(groupKey);
+      this.groupVerifiedAt.set(groupKey, Date.now());
       return;
     }
     if (this.offlineReadyGroups.has(groupKey)) {
@@ -1328,7 +1483,11 @@ export class BrowserAnalysisRuntime {
             );
             this.assertOwned(op, 'Runtime readiness promotion was superseded');
           }
-          if (complete) this.offlineReadyGroups.add(groupKey);
+          if (complete) {
+            this.offlineReadyGroups.add(groupKey);
+            this.groupVerifiedAt.set(groupKey, Date.now());
+            this.readinessInvalidated.delete(groupKey);
+          }
         }
       }
       return;
@@ -1442,7 +1601,11 @@ export class BrowserAnalysisRuntime {
       this.assertOwned(op, 'Runtime readiness publication was superseded');
     }
     this.verifiedGroups.add(groupKey);
-    if (ready) this.offlineReadyGroups.add(groupKey);
+    this.groupVerifiedAt.set(groupKey, Date.now());
+    if (ready) {
+      this.offlineReadyGroups.add(groupKey);
+      this.readinessInvalidated.delete(groupKey);
+    }
   }
 
   private async loadRuntimeModule(op: Operation, name: string): Promise<AnyRecord> {
@@ -2356,6 +2519,8 @@ export class BrowserAnalysisRuntime {
     this.disposed = true;
     this.context += 1;
     this.offlineLease = null;
+    this.detachDeliveryFailureListener?.();
+    this.detachDeliveryFailureListener = null;
     this.modelAuthorizations.clear();
     this.modelAuthorizations.clear();
     this.abortOperations(() => true);

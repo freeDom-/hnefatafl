@@ -5,6 +5,7 @@ import {
   type CacheLike,
   type CacheStorageLike,
 } from './runtimeCache';
+import { nodeDigest } from './testSupport';
 
 function deferred() {
   let resolve!: () => void;
@@ -163,7 +164,7 @@ describe('persistent runtime Cache Storage', () => {
     ).toBe('text/javascript; charset=utf-8');
   });
 
-  it('treats a recorded self-digest that contradicts the manifest as not ready', async () => {
+  it('requires exact size and self-digest metadata before reporting readiness', async () => {
     const caches = new FakeCaches();
     await caches.open('hnefatafl-analysis-runtime-v1');
     seed(caches);
@@ -175,24 +176,81 @@ describe('persistent runtime Cache Storage', () => {
     };
     const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
     const key = new URL(url, 'http://localhost').href;
-    bucket.entries.get(key)!.headers = new Headers({
-      'content-length': String(payload.byteLength),
-      'x-content-sha256': digest,
-    });
+    const exact = () =>
+      new Headers({
+        'content-length': String(payload.byteLength),
+        'x-hnefatafl-bytes': String(payload.byteLength),
+        'x-content-sha256': digest,
+      });
+    bucket.entries.get(key)!.headers = exact();
     await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(true);
     bucket.entries.get(key)!.headers = new Headers({
-      'content-length': String(payload.byteLength),
+      'x-hnefatafl-bytes': String(payload.byteLength),
       'x-content-sha256': 'b'.repeat(64),
     });
     await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(false);
-    // A legacy entry without the self-digest header still passes the cheap
-    // pre-check; delivery verification remains the integrity boundary.
+    // Missing metadata is not readiness evidence: it takes the full path, which
+    // re-hashes the bytes and repairs the recorded metadata.
     bucket.entries.get(key)!.headers = new Headers({
-      'content-length': String(payload.byteLength),
+      'x-hnefatafl-bytes': String(payload.byteLength),
     });
-    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(true);
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(false);
+    bucket.entries.get(key)!.headers = new Headers({
+      'x-content-sha256': digest,
+    });
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(false);
     bucket.entries.delete(key);
     await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(false);
+  });
+
+  it('repairs legacy metadata only after the bytes pass verification', async () => {
+    const caches = new FakeCaches();
+    await caches.open('hnefatafl-analysis-runtime-v1');
+    seed(caches);
+    const cache = new RuntimeAssetCache(caches, undefined, async () => digest);
+    const file = {
+      path: 'runtime/pyodide.js',
+      bytes: payload.byteLength,
+      sha256: digest,
+    };
+    const key = new URL(url, 'http://localhost').href;
+    const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+    // Legacy entry: correct bytes, correct MIME, no self-describing metadata.
+    bucket.entries.get(key)!.headers = new Headers({
+      'content-type': 'text/javascript; charset=utf-8',
+      'content-length': String(payload.byteLength),
+    });
+    await expect(cache.getVerified(url, file)).resolves.not.toBeNull();
+    const repaired = bucket.entries.get(key)!.headers;
+    expect(repaired.get('x-hnefatafl-bytes')).toBe(String(payload.byteLength));
+    expect(repaired.get('x-content-sha256')).toBe(digest);
+    await expect(cache.hasExpectedFiles('0123456789abcdef', [file])).resolves.toBe(true);
+  });
+
+  it('deletes a same-size cache entry whose bytes contradict the manifest digest', async () => {
+    const caches = new FakeCaches();
+    await caches.open('hnefatafl-analysis-runtime-v1');
+    const corrupted = new Uint8Array(payload);
+    corrupted[0] ^= 1;
+    seed(caches, corrupted);
+    const expected = await nodeDigest(payload.buffer as ArrayBuffer);
+    const cache = new RuntimeAssetCache(caches, undefined, (bytes) =>
+      nodeDigest(bytes as ArrayBuffer),
+    );
+    const file = {
+      path: 'runtime/pyodide.js',
+      bytes: corrupted.byteLength,
+      sha256: expected,
+    };
+    const key = new URL(url, 'http://localhost').href;
+    const bucket = caches.buckets.get('hnefatafl-analysis-runtime-v1')!;
+    bucket.entries.get(key)!.headers = new Headers({
+      'content-type': 'text/javascript; charset=utf-8',
+      'x-hnefatafl-bytes': String(corrupted.byteLength),
+      'x-content-sha256': digest,
+    });
+    await expect(cache.getVerified(url, file)).resolves.toBeNull();
+    expect(bucket.entries.has(key)).toBe(false);
   });
 
   it('retains one compatible runtime identity and never the active one', async () => {

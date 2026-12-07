@@ -35,6 +35,7 @@ rejectUnknownArguments([
   "groups",
   "asset-cache",
   "ui-output",
+  "observation",
 ]);
 const options = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, argument, index, arguments_) => {
@@ -43,6 +44,11 @@ const options = Object.fromEntries(
   }, []),
 );
 const memoryGroups = options.groups?.split(",") ?? [];
+const observation = options.observation ?? "full";
+assert(
+  ["full", "minimal", "off"].includes(observation),
+  "Use --observation full, minimal or off for memory diagnostics",
+);
 const memoryDiagnostics = memoryGroups.includes("memory-diagnostic")
   ? await import("./browser_analysis_memory_diagnostics.mjs")
   : null;
@@ -2560,11 +2566,15 @@ async function memoryScenario(evidence, profile) {
       loadReactivatedController,
       measure,
       measureCacheWork,
-      observeWasm: () =>
-        wasmCapacity?.observe?.() ??
+      observation,
+      observeWasm: (options) =>
+        wasmCapacity?.observe?.(options) ??
         Promise.resolve({
           available: false,
           reason: "the disposable probe did not attach a WASM capacity observer",
+          incomplete: [
+            "the disposable probe did not attach a WASM capacity observer",
+          ],
         }),
       offlineGame: (id, usePage, observeBeforeResume) =>
         offlineGame(id, true, true, async (page) => {

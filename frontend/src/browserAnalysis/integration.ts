@@ -2661,6 +2661,10 @@ export const __testing = {
     await disposeLocalAnalysis();
     return active?.storageActivity?.() ?? null;
   },
+  async readinessActivity() {
+    const active = await runtimePromise?.catch(() => null);
+    return active?.readinessActivity?.() ?? null;
+  },
   leaseStats() {
     return {
       context: [...contextLeases.values()],

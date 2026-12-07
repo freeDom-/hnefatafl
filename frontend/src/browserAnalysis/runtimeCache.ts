@@ -271,7 +271,11 @@ export class RuntimeAssetCache {
     return result ?? false;
   }
 
-  /** Cheap readiness presence check: size metadata, never full hashing. */
+  /**
+   * Cheap readiness presence check: exact size and self-digest metadata only,
+   * never full hashing. Missing metadata is not readiness evidence; the full
+   * verification path re-reads the bytes and repairs the recorded metadata.
+   */
   async hasExpectedFiles(runtimeId: string, files: RuntimeFile[]): Promise<boolean> {
     return this.track(this.expectedFilesPresent(runtimeId, files));
   }
@@ -287,18 +291,13 @@ export class RuntimeAssetCache {
           ? await storage.match(url, { cacheName: this.cacheName })
           : await cache?.match(url);
         if (!response) return false;
+        // Readiness requires both metadata headers to be present and exact.
+        // A missing or contradictory header takes the full verification path,
+        // which re-hashes the bytes and rewrites the metadata after success.
         const raw = response.headers.get('x-hnefatafl-bytes');
-        if (raw !== null) {
-          if (Number(raw) !== file.bytes) return false;
-        } else if ((await response.arrayBuffer()).byteLength !== file.bytes) {
-          return false;
-        }
-        // Cheap metadata pre-check: an entry that records a different self
-        // digest is never treated as ready. The delivery worker still verifies
-        // the actual bytes against the durable pin, so a missing header only
-        // means the durable-readiness shortcut is skipped.
+        if (raw === null || Number(raw) !== file.bytes) return false;
         const recordedDigest = response.headers.get('x-content-sha256');
-        if (recordedDigest !== null && recordedDigest !== file.sha256) return false;
+        if (recordedDigest === null || recordedDigest !== file.sha256) return false;
       }
       return true;
     } catch {
@@ -420,7 +419,17 @@ export class RuntimeAssetCache {
         await cache.delete(url).catch(() => undefined);
         return null;
       }
-      if ((response.headers.get('content-type') ?? '') !== runtimeContentType(url)) {
+      const recordedBytes = response.headers.get('x-hnefatafl-bytes');
+      const recordedDigest = response.headers.get('x-content-sha256');
+      if (
+        (response.headers.get('content-type') ?? '') !== runtimeContentType(url) ||
+        recordedBytes === null ||
+        Number(recordedBytes) !== file.bytes ||
+        recordedDigest === null ||
+        recordedDigest !== file.sha256
+      ) {
+        // Bytes verified: repair wrong or missing metadata so a later readiness
+        // check can rely on it without re-reading the whole resource.
         await cache.put(url, this.response(url, bytes, file));
       }
       return bytes;

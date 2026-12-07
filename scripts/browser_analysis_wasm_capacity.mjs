@@ -4,35 +4,57 @@
  * The pinned ORT Web 1.22.0 build keeps its `WebAssembly.Memory` private, so a
  * property read cannot report the capacity of the neural WASM instance. This
  * module installs a passive capacity tracker in every newly created worker,
- * shared worker and service-worker realm *before* the realm runs its first
- * script, then reads the live instances back through CDP.
+ * shared worker and service-worker realm, then reads the live instances back
+ * through Chromium's DevTools protocol.
  *
- * The tracker only wraps the `WebAssembly.Memory` constructor and the two
- * instantiate entry points, records `WeakRef`s and reports the current
- * `buffer.byteLength`. It does not change instantiation, memory growth,
- * ownership or transfer semantics, so it is measurement instrumentation rather
- * than a runtime change. It is never shipped in the application bundle and is
- * only installed by the production-browser probes.
+ * Dedicated and shared workers are paused before their first script, the
+ * tracker is installed, and only then is the realm resumed. That ordering is
+ * recorded per target and is required before a capacity total is considered
+ * complete. Nested workers (children of a worker target) are attached the same
+ * way. Service-worker realms are instrumented after they attach because a
+ * paused service worker cannot answer `Runtime.evaluate`; they are reported but
+ * never counted as an analysis runtime and never required for completeness.
  *
- * Workers are reached through Chromium's own DevTools endpoint. The probes
- * launch the disposable profile with `--remote-debugging-port=0`, read the
- * actual port from `DevToolsActivePort`, and auto-attach before each target
- * starts. If the endpoint is unavailable the observer reports an explicit
- * unavailable reason instead of a zero or an estimate.
+ * Accounting rules:
+ *  - Independent memories are counted once per live realm. The tracker
+ *    de-duplicates the same `WebAssembly.Memory` observed twice (constructor
+ *    and module export) by buffer identity inside one realm.
+ *  - Shared memories are de-duplicated inside a realm, but their identity
+ *    across realms cannot be proven with supported instrumentation even when
+ *    sizes match. When more than one realm reports shared memory, or its
+ *    renderer process is unknown, the shared capacity is reported as ambiguous
+ *    and the exact total becomes unavailable rather than under-counted.
+ *  - A realm that cannot be read is reported as unavailable with a reason.
+ *  - Watching a realm that never had the tracker installed before its first
+ *    script makes the observation incomplete, never a silent zero.
+ *
+ * Instrumentation is probe-only: it is never part of the application bundle or
+ * a production API, and the DevTools endpoint is only opened for disposable
+ * local probe profiles.
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const MIB = 1024 * 1024;
+const MAX_TRACKED_MEMORIES = 64;
+const ANALYSIS_RUNTIME_URL = /\/browser-analysis\/runtime\//;
 
 /** Installed in a paused realm before its first script runs. */
 export const WASM_CAPACITY_SOURCE = `(() => {
-  if (globalThis.__hnefataflWasmCapacity) return 'installed';
+  const existing = globalThis.__hnefataflWasmCapacity;
+  if (existing && existing.version === 2) return 'installed';
+  if (existing) return 'legacy';
   const NativeMemory = WebAssembly.Memory;
+  const NativeInstance = WebAssembly.Instance;
   const records = [];
+  let truncated = false;
   const track = (memory, source) => {
     if (!(memory instanceof NativeMemory)) return;
+    if (records.length >= ${MAX_TRACKED_MEMORIES}) {
+      truncated = true;
+      return;
+    }
     records.push({ ref: new WeakRef(memory), source });
   };
   function TrackedMemory(descriptor) {
@@ -47,13 +69,23 @@ export const WASM_CAPACITY_SOURCE = `(() => {
     writable: true,
     configurable: true,
   });
+  const trackExports = (exports) => {
+    if (!exports) return;
+    try {
+      for (const name of Object.keys(exports)) {
+        const value = exports[name];
+        if (value instanceof NativeMemory) track(value, 'export:' + name);
+      }
+    } catch {
+      /* A foreign exports object is not a WebAssembly instance. */
+    }
+  };
   const wrapInstantiation = (result) => {
     const instance = result && result.instance ? result.instance : result;
     try {
-      const exported = instance && instance.exports && instance.exports.memory;
-      if (exported instanceof NativeMemory) track(exported, 'module');
+      trackExports(instance && instance.exports);
     } catch {
-      /* A foreign result shape is not a WASM instance. */
+      /* Not a WebAssembly instance. */
     }
     return result;
   };
@@ -75,18 +107,37 @@ export const WASM_CAPACITY_SOURCE = `(() => {
         : wrapInstantiation(result);
     };
   }
+  if (typeof NativeInstance === 'function') {
+    function TrackedInstance(module, imports) {
+      const instance = new NativeInstance(module, imports);
+      try {
+        trackExports(instance.exports);
+      } catch {
+        /* Not a WebAssembly instance. */
+      }
+      return instance;
+    }
+    TrackedInstance.prototype = NativeInstance.prototype;
+    Object.defineProperty(TrackedInstance, 'name', { value: 'Instance' });
+    Object.defineProperty(WebAssembly, 'Instance', {
+      value: TrackedInstance,
+      writable: true,
+      configurable: true,
+    });
+  }
   globalThis.__hnefataflWasmCapacity = {
+    version: 2,
     isolated: globalThis.crossOriginIsolated === true,
     report() {
       const seen = new Set();
-      const reported = [];
+      const memories = [];
       for (const record of records) {
         const memory = record.ref.deref();
         if (!memory) continue;
         const buffer = memory.buffer;
         if (seen.has(buffer)) continue;
         seen.add(buffer);
-        reported.push({
+        memories.push({
           bytes: buffer.byteLength,
           shared:
             typeof SharedArrayBuffer !== 'undefined' &&
@@ -94,72 +145,117 @@ export const WASM_CAPACITY_SOURCE = `(() => {
           source: record.source,
         });
       }
-      return { isolated: globalThis.crossOriginIsolated === true, memories: reported };
+      return {
+        version: 2,
+        isolated: globalThis.crossOriginIsolated === true,
+        truncated,
+        memories,
+      };
     },
   };
   return 'installed';
 })()`;
 
-/** Shared memories are counted once across realms of the same renderer process. */
+/**
+ * Aggregate one observation. Shared memory is exact only when every shared
+ * observation is the sole one for its renderer process and the process is
+ * known; otherwise it is ambiguous and the exact total is withheld.
+ */
 export function summarizeWasmCapacity(targets) {
   const independent = [];
+  const sharedByRealm = [];
   const unobserved = [];
-  let unavailableReason = null;
-  const shared = new Map();
+  let truncated = false;
   for (const target of targets) {
     const report = target.capacity;
     if (!report) {
       unobserved.push({
+        targetId: target.targetId ?? null,
         type: target.type,
         url: target.url,
         reason: target.unavailable ?? 'the capacity tracker was not installed',
       });
       continue;
     }
+    if (report.truncated === true) truncated = true;
     for (const memory of report.memories ?? []) {
       const bytes = Number(memory.bytes);
       if (!Number.isFinite(bytes) || bytes < 0) continue;
       if (memory.shared === true) {
-        const key =
-          String(target.processId ?? 'unknown') +
-          ':' +
-          String(memory.source ?? 'shared') +
-          ':' +
-          String(bytes);
-        shared.set(key, (shared.get(key) ?? 0) + 1);
+        sharedByRealm.push({
+          targetId: target.targetId ?? null,
+          type: target.type,
+          url: target.url,
+          processId: Number.isSafeInteger(target.processId) ? target.processId : null,
+          bytes,
+        });
       } else {
-        independent.push({ type: target.type, url: target.url, bytes });
+        independent.push({
+          targetId: target.targetId ?? null,
+          type: target.type,
+          url: target.url,
+          bytes,
+        });
       }
     }
   }
   const independentBytes = independent.reduce((total, item) => total + item.bytes, 0);
-  const sharedBytes = [...shared.keys()].reduce((total, key) => {
-    const bytes = Number(key.split(':').at(-1));
-    return total + (Number.isFinite(bytes) ? bytes : 0);
-  }, 0);
-  if (!targets.length) {
-    unavailableReason = 'no analysis runtime realm exposed a live WASM capacity';
-  } else if (unobserved.length) {
-    unavailableReason =
-      unobserved.length +
-      ' realm(s) did not expose a live WASM capacity: ' +
-      unobserved
-        .slice(0, 4)
-        .map((item) => item.type + ': ' + item.reason)
-        .join('; ');
+  const perProcess = new Map();
+  let sharedAmbiguous = false;
+  for (const item of sharedByRealm) {
+    if (item.processId === null) {
+      sharedAmbiguous = true;
+      continue;
+    }
+    const key = String(item.processId);
+    const entries = perProcess.get(key) ?? [];
+    entries.push(item);
+    perProcess.set(key, entries);
+  }
+  let sharedExactBytes = 0;
+  let sharedAmbiguousBytes = 0;
+  for (const entries of perProcess.values()) {
+    if (entries.length > 1) {
+      // Equal capacity and shared renderer identity are not proof of identity.
+      sharedAmbiguous = true;
+      sharedAmbiguousBytes += entries.reduce((total, item) => total + item.bytes, 0);
+    } else {
+      sharedExactBytes += entries[0].bytes;
+    }
+  }
+  for (const item of sharedByRealm) {
+    if (item.processId === null) sharedAmbiguousBytes += item.bytes;
   }
   return {
-    available: targets.length > 0 && unobserved.length === 0,
-    reason: unavailableReason,
+    available: targets.length > 0 && unobserved.length === 0 && !sharedAmbiguous && !truncated,
+    reason:
+      unobserved.length > 0
+        ? unobserved.length +
+          ' realm(s) did not expose a live WASM capacity: ' +
+          unobserved
+            .slice(0, 4)
+            .map((item) => item.type + ': ' + item.reason)
+            .join('; ')
+        : sharedAmbiguous
+          ? 'shared WebAssembly memory was observed in more than one realm or without a renderer identity, so its capacity is ambiguous'
+          : truncated
+            ? 'a realm exceeded the bounded tracker capacity, so its live total is incomplete'
+            : !targets.length
+              ? 'no analysis runtime realm was observed'
+              : null,
     independent_bytes: independentBytes,
-    shared_bytes: sharedBytes,
-    total_bytes: independentBytes + sharedBytes,
+    shared_bytes: sharedAmbiguous ? null : sharedExactBytes,
+    ambiguous_bytes: sharedAmbiguous ? sharedAmbiguousBytes : 0,
+    total_bytes: sharedAmbiguous || truncated ? null : independentBytes + sharedExactBytes,
     instances: independent,
-    shared_instances: [...shared.entries()].map(([key, realms]) => ({
-      key,
-      realms,
+    shared_instances: sharedByRealm.map((item) => ({
+      targetId: item.targetId,
+      type: item.type,
+      processId: item.processId,
+      bytes: item.bytes,
     })),
     unobserved,
+    truncated,
   };
 }
 
@@ -186,6 +282,7 @@ class BrowserCdp {
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = new Set();
+    this.closed = false;
     socket.onmessage = ({ data }) => {
       let message;
       try {
@@ -202,9 +299,17 @@ class BrowserCdp {
       }
       for (const listener of this.listeners) listener(message);
     };
+    socket.onclose = () => this.#settle(new Error('CDP connection closed'));
+  }
+
+  #settle(error) {
+    this.closed = true;
+    for (const { reject } of this.pending.values()) reject(error);
+    this.pending.clear();
   }
 
   send(method, params = {}, sessionId) {
+    if (this.closed) return Promise.reject(new Error('CDP connection is closed'));
     const id = this.nextId++;
     const payload = { id, method, params };
     if (sessionId) payload.sessionId = sessionId;
@@ -233,6 +338,8 @@ class BrowserCdp {
   }
 
   close() {
+    if (this.closed) return;
+    this.#settle(new Error('CDP observer closed'));
     try {
       this.socket.close();
     } catch {
@@ -241,144 +348,188 @@ class BrowserCdp {
   }
 }
 
-/**
- * Attach to a disposable Chromium profile whose DevTools port is ephemeral.
- * Attach is idempotent per browser instance, so the probe can call it after
- * every launch/restart without leaking connections.
- */
-export async function attachWasmCapacity({ userDataDir, label = 'browser', timeoutMs = 5_000 }) {
+async function readEndpoint(userDataDir, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
-  let port = null;
-  let path = null;
   let lastError = null;
   while (Date.now() < deadline) {
     try {
-      const [portLine, pathLine] = (await readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8'))
+      const [portLine, pathLine] = (
+        await readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8')
+      )
         .trim()
         .split('\n');
       if (/^\d+$/.test(portLine) && pathLine?.startsWith('/')) {
-        port = Number(portLine);
-        path = pathLine;
-        break;
+        return { port: Number(portLine), path: pathLine };
       }
     } catch (error) {
       lastError = error;
     }
     await delay(50);
   }
-  if (port === null) {
-    return {
+  throw new Error(
+    'the disposable Chromium profile exposed no DevToolsActivePort: ' +
+      (lastError?.code ?? 'unknown reason'),
+  );
+}
+
+/**
+ * Attach to a disposable Chromium profile whose DevTools port is ephemeral.
+ * The observer keeps one bounded record per live target and reports an explicit
+ * unavailable result when the endpoint or a realm cannot be observed.
+ */
+export async function attachWasmCapacity({ userDataDir, label = 'browser', timeoutMs = 5_000 }) {
+  const unavailable = (reason) => ({
+    available: false,
+    reason,
+    attach: async () => undefined,
+    observe: async () => ({
       available: false,
-      reason:
-        'the disposable Chromium profile exposed no DevToolsActivePort: ' +
-        (lastError?.code ?? 'unknown reason'),
-      attach: async () => undefined,
-      observe: async () => ({}),
-      close: async () => undefined,
-    };
+      reason,
+      independent_bytes: null,
+      shared_bytes: null,
+      ambiguous_bytes: null,
+      total_bytes: null,
+      instances: [],
+      shared_instances: [],
+      unobserved: [],
+      incomplete: [{ reason }],
+      targets: [],
+    }),
+    close: async () => undefined,
+  });
+  let endpoint;
+  try {
+    endpoint = await readEndpoint(userDataDir, timeoutMs);
+  } catch (error) {
+    return unavailable(String(error.message ?? error));
   }
   let cdp;
   try {
-    cdp = await BrowserCdp.connect(port, path);
+    cdp = await BrowserCdp.connect(endpoint.port, endpoint.path);
   } catch (error) {
-    return {
-      available: false,
-      reason: 'the disposable Chromium DevTools endpoint is unavailable: ' + String(error),
-      attach: async () => undefined,
-      observe: async () => ({}),
-      close: async () => undefined,
-    };
+    return unavailable('the disposable Chromium DevTools endpoint is unavailable: ' + error);
   }
+
+  /** targetId -> live target record (deduplicates duplicate sessions). */
   const targets = new Map();
-  let failure = null;
-  const labelFor = (info) => label + ':' + info.type + ':' + (info.url ?? '').slice(0, 120);
-  const install = async (sessionId) => {
+  const pageAttachFailures = new Set();
+  const nestedAttachFailures = new Set();
+  let markSequence = 0;
+  let observedAnalysisTarget = false;
+  let closed = false;
+  let lock = Promise.resolve();
+
+  const markNameFor = (targetId) =>
+    `hnefatafl-wasm-capacity-${label}-${targetId.slice(0, 8)}-${++markSequence}`;
+
+  const install = async (sessionId, targetId, paused) => {
+    let installError = null;
     try {
-      await cdp.send(
+      const { result } = await cdp.send(
         'Runtime.evaluate',
-        { expression: WASM_CAPACITY_SOURCE, returnByValue: true },
+        {
+          expression: WASM_CAPACITY_SOURCE,
+          returnByValue: true,
+        },
         sessionId,
       );
-      return null;
+      if (result?.value === 'legacy') installError = 'a legacy tracker was already installed';
     } catch (error) {
-      return String(error.message ?? error);
+      installError = String(error.message ?? error);
     }
+    // The mark is only emitted if shared memory appears and renderer identity
+    // becomes necessary, so the common non-shared configuration pays nothing.
+    return {
+      installError,
+      mark: installError ? null : markNameFor(targetId),
+      beforeFirstScript: paused === true,
+    };
   };
+
+  const record = (sessionId, targetInfo, extra) => {
+    targets.set(targetInfo.targetId, {
+      sessionId,
+      targetId: targetInfo.targetId,
+      type: targetInfo.type,
+      url: targetInfo.url ?? '',
+      processId: null,
+      detached: false,
+      pendingMark: extra.mark,
+      ...extra,
+    });
+  };
+
   const resume = (sessionId) =>
     cdp.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => undefined);
-  cdp.on(async (message) => {
-    if (message.method === 'Target.attachedToTarget') {
-      const { sessionId, targetInfo, waitingForDebugger } = message.params;
+
+  const enableAutoAttach = (sessionId, failureSet) =>
+    cdp
+      .send(
+        'Target.setAutoAttach',
+        { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+        sessionId,
+      )
+      .catch(() => {
+        if (failureSet) failureSet.add(sessionId);
+      });
+
+  const handleAttachment = async ({ sessionId, targetInfo, waitingForDebugger }) => {
+    {
       const type = targetInfo.type;
       if (type === 'page') {
-        // Dedicated workers are children of the page target, so auto-attach must
-        // also be enabled on the page session itself, where pausing for the
-        // pre-execution install is safe.
-        cdp
-          .send(
-            'Target.setAutoAttach',
-            { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
-            sessionId,
-          )
-          .catch(() => undefined);
+        await enableAutoAttach(sessionId, pageAttachFailures);
         if (waitingForDebugger) await resume(sessionId);
         return;
       }
       if (type === 'worker' || type === 'shared_worker') {
-        const error = await install(sessionId);
-        // Chromium can attach the same target through more than one session;
-        // one target must count once.
+        if (ANALYSIS_RUNTIME_URL.test(targetInfo.url ?? '')) observedAnalysisTarget = true;
         if (targets.has(targetInfo.targetId)) {
+          // Duplicate attachment session: keep the first record, but adopt a
+          // pre-first-script observation if this session is the paused one.
+          const existing = targets.get(targetInfo.targetId);
+          if (waitingForDebugger) existing.beforeFirstScript = true;
           if (waitingForDebugger) await resume(sessionId);
           return;
         }
-        targets.set(targetInfo.targetId, {
-          sessionId,
-          targetId: targetInfo.targetId,
-          type,
-          url: targetInfo.url ?? '',
-          installError: error,
-          beforeFirstScript: waitingForDebugger === true,
-          label: labelFor(targetInfo),
-        });
-        if (error) failure = failure ?? error;
+        const installed = await install(sessionId, targetInfo.targetId, waitingForDebugger);
+        record(sessionId, targetInfo, installed);
+        // Nested workers of this worker are also paused before their first script.
+        await enableAutoAttach(sessionId, nestedAttachFailures);
         if (waitingForDebugger) await resume(sessionId);
         return;
       }
       if (type === 'service_worker') {
-        // A service worker that is paused before its first script cannot answer
-        // Runtime.evaluate, so it is instrumented immediately after attaching.
-        // The service worker is a static shell/cache realm; every analysis WASM
-        // runtime lives in a dedicated worker below. Its capacities are still
-        // reported when the tracker can read them.
         if (targets.has(targetInfo.targetId)) {
           if (waitingForDebugger) await resume(sessionId);
           return;
         }
-        targets.set(targetInfo.targetId, {
-          sessionId,
-          targetId: targetInfo.targetId,
-          type,
-          url: targetInfo.url ?? '',
+        record(sessionId, targetInfo, {
           installError: null,
+          mark: null,
           beforeFirstScript: false,
-          label: labelFor(targetInfo),
         });
         const targetId = targetInfo.targetId;
-        install(sessionId).then((error) => {
+        install(sessionId, targetId, false).then((installed) => {
           const target = targets.get(targetId);
-          if (target) target.installError = error;
+          if (target) Object.assign(target, installed);
         });
         if (waitingForDebugger) await resume(sessionId);
         return;
       }
       if (waitingForDebugger) await resume(sessionId);
+      return;
+    }
+  };
+  cdp.on((message) => {
+    if (message.method === 'Target.attachedToTarget') {
+      return handleAttachment(message.params);
     }
     if (message.method === 'Target.detachedFromTarget') {
-      for (const [targetId, target] of targets) {
-        if (target.sessionId === message.params.sessionId) targets.delete(targetId);
+      for (const target of targets.values()) {
+        if (target.sessionId === message.params.sessionId) target.detached = true;
       }
     }
+    return undefined;
   });
   try {
     await cdp.send('Target.setAutoAttach', {
@@ -388,28 +539,136 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
     });
   } catch (error) {
     cdp.close();
-    return {
-      available: false,
-      reason: 'Chromium auto-attach is unavailable: ' + String(error.message ?? error),
-      attach: async () => undefined,
-      observe: async () => ({}),
-      close: async () => undefined,
-    };
+    return unavailable('Chromium auto-attach is unavailable: ' + String(error.message ?? error));
   }
-  return {
-    available: true,
-    reason: failure,
-    async attach() {
-      /* Sessions are maintained by the auto-attach listener. */
-    },
-    async observe() {
+
+  const resolveProcesses = async (records) => {
+    const pending = records.filter(
+      (target) => target && target.mark && !Number.isSafeInteger(target.processId),
+    );
+    if (!pending.length) return;
+    const pids = new Map();
+    const receive = (message) => {
+      if (message.method !== 'Tracing.dataCollected') return;
+      for (const event of message.params.value ?? []) {
+        if (event.name) pids.set(event.name, event.pid);
+      }
+    };
+    const offTracing = cdp.on(receive);
+    let tracing = false;
+    try {
+      await cdp.send('Tracing.start', {
+        traceConfig: { includedCategories: ['blink.user_timing'] },
+        transferMode: 'ReportEvents',
+      });
+      tracing = true;
+      await Promise.all(
+        pending.map(async (target) => {
+          try {
+            await cdp.send(
+              'Runtime.evaluate',
+              {
+                expression: `performance.mark(${JSON.stringify(target.mark)}); performance.clearMarks(${JSON.stringify(target.mark)});`,
+                returnByValue: true,
+              },
+              target.sessionId,
+            );
+          } catch {
+            /* The target may have detached. */
+          }
+        }),
+      );
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1_000);
+        const stop = (message) => {
+          if (message.method !== 'Tracing.tracingComplete') return;
+          clearTimeout(timer);
+          offComplete();
+          resolve();
+        };
+        const offComplete = cdp.on(stop);
+      });
+    } catch {
+      /* Process attribution is optional; shared accounting becomes ambiguous. */
+    } finally {
+      offTracing();
+      if (tracing) await cdp.send('Tracing.end').catch(() => undefined);
+      for (const target of pending) {
+        const pid = pids.get(target.mark);
+        if (Number.isSafeInteger(pid)) target.processId = pid;
+      }
+    }
+  };
+
+  const observe = async ({ expectedAnalysisWorkers = null, includeHeap = false } = {}) => {
+    if (closed) {
+      return {
+        available: false,
+        reason: 'the WASM capacity observer is closed',
+        independent_bytes: null,
+        shared_bytes: null,
+        ambiguous_bytes: null,
+        total_bytes: null,
+        instances: [],
+        shared_instances: [],
+        unobserved: [],
+        incomplete: [{ reason: 'observer closed' }],
+        targets: [],
+      };
+    }
+    const run = async () => {
+      let liveTargetInfos = [];
+      try {
+        liveTargetInfos = (await cdp.send('Target.getTargets')).targetInfos;
+      } catch (error) {
+        return {
+          available: false,
+          reason: 'the browser target list is unavailable: ' + String(error.message ?? error),
+          independent_bytes: null,
+          shared_bytes: null,
+          ambiguous_bytes: null,
+          total_bytes: null,
+          instances: [],
+          shared_instances: [],
+          unobserved: [],
+          incomplete: [{ reason: 'target list unavailable' }],
+          targets: [],
+        };
+      }
+      const liveAnalysis = liveTargetInfos.filter(
+        (info) =>
+          (info.type === 'worker' || info.type === 'shared_worker') &&
+          ANALYSIS_RUNTIME_URL.test(info.url ?? ''),
+      );
+      // A probe that attached after a realm started (or missed an auto-attach
+      // event) still attaches the live target, records the late instrumentation
+      // and reports it as incomplete rather than silently omitting it.
+      for (const info of liveAnalysis) {
+        if (targets.has(info.targetId)) continue;
+        try {
+          const { sessionId } = await cdp.send('Target.attachToTarget', {
+            targetId: info.targetId,
+            flatten: true,
+          });
+          if (!sessionId) continue;
+          const installed = await install(sessionId, info.targetId, false);
+          record(sessionId, { type: info.type, targetId: info.targetId, url: info.url }, installed);
+          observedAnalysisTarget = true;
+        } catch {
+          /* The target may have detached; it stays reported as unobserved. */
+        }
+      }
+      const liveIds = new Set(liveAnalysis.map((info) => info.targetId));
       const results = [];
       for (const target of [...targets.values()]) {
+        if (target.detached || !liveIds.has(target.targetId)) continue;
         if (target.installError) {
           results.push({
             type: target.type,
             targetId: target.targetId,
             url: target.url,
+            processId: target.processId,
+            beforeFirstScript: target.beforeFirstScript,
             unavailable: target.installError,
           });
           continue;
@@ -425,15 +684,17 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
               },
               target.sessionId,
             ),
-            cdp
-              .send('Runtime.getHeapUsage', {}, target.sessionId)
-              .catch(() => null),
+            includeHeap
+              ? cdp.send('Runtime.getHeapUsage', {}, target.sessionId).catch(() => null)
+              : Promise.resolve(null),
           ]);
           const report = result?.value ? JSON.parse(result.value) : null;
           results.push({
             type: target.type,
             targetId: target.targetId,
             url: target.url,
+            processId: target.processId,
+            beforeFirstScript: target.beforeFirstScript,
             capacity: report,
             heap: heap
               ? {
@@ -449,25 +710,146 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
             type: target.type,
             targetId: target.targetId,
             url: target.url,
+            processId: target.processId,
+            beforeFirstScript: target.beforeFirstScript,
             unavailable: String(error.message ?? error),
           });
         }
       }
+      const sharedRecords = results.filter((result) =>
+        (result.capacity?.memories ?? []).some((memory) => memory.shared === true),
+      );
+      if (sharedRecords.length) {
+        await resolveProcesses(
+          sharedRecords.map((result) => targets.get(result.targetId)),
+        );
+        for (const result of sharedRecords) {
+          result.processId = targets.get(result.targetId)?.processId ?? null;
+        }
+      }
+      const analysisResults = results.filter(
+        (result) => result.type === 'worker' || result.type === 'shared_worker',
+      );
       const summary = summarizeWasmCapacity(results);
+      const unobservedLive = liveAnalysis.filter(
+        (info) => !results.some((result) => result.targetId === info.targetId),
+      );
+      const lateInstrumented = analysisResults.filter(
+        (result) => result.beforeFirstScript !== true,
+      );
+      const incomplete = [];
+      if (unobservedLive.length) {
+        incomplete.push(
+          unobservedLive.length +
+            ' live analysis worker(s) were not attached: ' +
+            unobservedLive
+              .slice(0, 3)
+              .map((info) => info.url)
+              .join(', '),
+        );
+      }
+      if (lateInstrumented.length) {
+        incomplete.push(
+          lateInstrumented.length +
+            ' analysis realm(s) were instrumented after their first script',
+        );
+      }
+      if (pageAttachFailures.size) {
+        incomplete.push(
+          pageAttachFailures.size + ' page target(s) could not enable nested auto-attach',
+        );
+      }
+      if (nestedAttachFailures.size) {
+        incomplete.push(
+          nestedAttachFailures.size + ' worker target(s) could not enable nested auto-attach',
+        );
+      }
+      if (Number.isSafeInteger(expectedAnalysisWorkers)) {
+        if (expectedAnalysisWorkers > analysisResults.length) {
+          incomplete.push(
+            expectedAnalysisWorkers +
+              ' active analysis worker(s) were reported by the page but only ' +
+              analysisResults.length +
+              ' were observed',
+          );
+        }
+        if (
+          expectedAnalysisWorkers === 0 &&
+          analysisResults.length === 0 &&
+          !observedAnalysisTarget
+        ) {
+          incomplete.push(
+            'no analysis runtime realm has ever been observed in this browser process',
+          );
+        }
+      } else if (!analysisResults.length && !liveAnalysis.length) {
+        incomplete.push('no analysis runtime realm is live and none was expected');
+      }
+      // A genuine disposal is a measured zero only when the page reports no
+      // active analysis workers and this observer already saw an analysis realm.
+      const disposedZero =
+        analysisResults.length === 0 &&
+        liveAnalysis.length === 0 &&
+        expectedAnalysisWorkers === 0 &&
+        observedAnalysisTarget;
+      const available = incomplete.length === 0 && (summary.available || disposedZero);
       return {
         ...summary,
-        targets: results.map(({ type, url, capacity, unavailable, heap, targetId }) => ({
-          type,
-          targetId: targetId ?? null,
-          url,
-          memories: capacity?.memories ?? null,
-          isolated: capacity?.isolated ?? null,
-          heap: heap ?? null,
-          unavailable: unavailable ?? null,
+        available,
+        reason: incomplete.length ? incomplete.join('; ') : summary.reason,
+        total_bytes: available ? (summary.available ? summary.total_bytes : 0) : null,
+        incomplete,
+        expected_analysis_workers: Number.isSafeInteger(expectedAnalysisWorkers)
+          ? expectedAnalysisWorkers
+          : null,
+        observed_analysis_workers: analysisResults.length,
+        targets: results.map((result) => ({
+          type: result.type,
+          targetId: result.targetId,
+          url: result.url,
+          processId: result.processId,
+          beforeFirstScript: result.beforeFirstScript,
+          memories: result.capacity?.memories ?? null,
+          isolated: result.capacity?.isolated ?? null,
+          heap: result.heap ?? null,
+          unavailable: result.unavailable ?? null,
         })),
       };
+    };
+    const result = lock.then(run, run);
+    lock = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+
+  return {
+    available: true,
+    reason: null,
+    async attach() {
+      /* Sessions are maintained by the auto-attach listener. */
+    },
+    observe,
+    /** Test-only: snapshot the tracked targets and replay an attachment event. */
+    __targets() {
+      return [...targets.values()].map((target) => ({
+        sessionId: target.sessionId,
+        targetId: target.targetId,
+        type: target.type,
+        url: target.url,
+        processId: target.processId,
+        beforeFirstScript: target.beforeFirstScript,
+        detached: target.detached,
+      }));
+    },
+    __attachForTest(params) {
+      return handleAttachment(params);
     },
     async close() {
+      if (closed) return;
+      closed = true;
+      await lock.catch(() => undefined);
       cdp.close();
     },
   };

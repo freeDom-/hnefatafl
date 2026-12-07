@@ -4,8 +4,8 @@
  * Run directly with `node scripts/test_browser_analysis_wasm_capacity.mjs`.
  * The frontend suite spawns it so CI exercises the real Node module. The test
  * evaluates the exact worker-side tracker source in an isolated VM context and
- * checks capacity observation, module-defined memories, shared-memory
- * de-duplication and explicit unavailable results.
+ * checks independent/shared accounting, process attribution, growth, tracker
+ * bounds and explicit unavailable results.
  */
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -24,6 +24,7 @@ function realm() {
   const facade = {
     Memory: WebAssembly.Memory,
     Module: WebAssembly.Module,
+    Instance: WebAssembly.Instance,
     instantiate: (...args) => WebAssembly.instantiate(...args),
     instantiateStreaming: (...args) => WebAssembly.instantiateStreaming(...args),
   };
@@ -31,6 +32,7 @@ function realm() {
     WebAssembly: facade,
     WeakRef,
     Set,
+    Map,
     JSON,
     SharedArrayBuffer:
       typeof SharedArrayBuffer === 'undefined' ? undefined : SharedArrayBuffer,
@@ -38,6 +40,10 @@ function realm() {
   });
   const installed = vm.runInContext(capacity.WASM_CAPACITY_SOURCE, context);
   check('the tracker installs in a worker realm', installed === 'installed');
+  check(
+    'a second install is idempotent',
+    vm.runInContext(capacity.WASM_CAPACITY_SOURCE, context) === 'installed',
+  );
   return {
     context,
     report: () =>
@@ -59,51 +65,65 @@ function realm() {
       ),
     instantiate: (bytes) =>
       vm.runInContext(
-        `WebAssembly.instantiate(globalThis.__bytes).then((result) => result.instance.exports.memory?.buffer.byteLength ?? null)`,
+        `WebAssembly.instantiate(globalThis.__bytes).then((result) => {
+          const memory = Object.values(result.instance.exports).find(
+            (value) => value instanceof WebAssembly.Memory,
+          );
+          return memory ? memory.buffer.byteLength : null;
+        })`,
         Object.assign(context, { __bytes: bytes }),
+      ),
+    instantiateDirect: (bytes) =>
+      vm.runInContext(
+        `(() => {
+          const module = new WebAssembly.Module(globalThis.__bytes);
+          const instance = new WebAssembly.Instance(module, {});
+          return instance.exports.memory?.buffer.byteLength ?? null;
+        })()`,
+        Object.assign(context, { __bytes: bytes }),
+      ),
+    many: (count) =>
+      vm.runInContext(
+        `for (let index = 0; index < ${count}; index += 1) new WebAssembly.Memory({ initial: 1 }); true`,
+        context,
       ),
   };
 }
 
-// A minimal module with one memory (min 1 page) exported as "memory".
-const wasmModuleWithMemory = new Uint8Array([
-  0x00,
-  0x61,
-  0x73,
-  0x6d,
-  0x01,
-  0x00,
-  0x00,
-  0x00,
-  0x05,
-  0x03,
-  0x01,
-  0x00,
-  0x01,
-  0x07,
-  0x0a,
-  0x01,
-  0x06,
-  0x6d,
-  0x65,
-  0x6d,
-  0x6f,
-  0x72,
-  0x79,
-  0x02,
-  0x00,
-]);
+function wasmModule(exportName = 'memory') {
+  const name = new TextEncoder().encode(exportName);
+  return new Uint8Array([
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x05,
+    0x03,
+    0x01,
+    0x00,
+    0x01,
+    0x07,
+    name.length + 4,
+    0x01,
+    name.length,
+    ...name,
+    0x02,
+    0x00,
+  ]);
+}
 
 // Constructor-created memory reports the real live capacity and follows growth.
 const memoryRealm = realm();
 const initial = memoryRealm.create({ initial: 2, maximum: 8 });
 check('a constructor memory reports its live capacity', initial === 2 * 65536);
-const report = memoryRealm.report();
+let report = memoryRealm.report();
+check('the tracker reports version 2', report.version === 2);
 check('the report contains exactly one memory', report.memories.length === 1);
-check(
-  'the reported capacity equals the live buffer',
-  report.memories[0].bytes === initial,
-);
+check('the reported capacity equals the live buffer', report.memories[0].bytes === initial);
 check('the memory is independent, not shared', report.memories[0].shared === false);
 check('the realm is not cross-origin isolated', report.isolated === false);
 const grown = memoryRealm.grow(3);
@@ -113,70 +133,162 @@ check(
   memoryRealm.report().memories[0].bytes === grown,
 );
 
-// A memory defined by the module itself is tracked through instantiation.
-const moduleRealm = realm();
-const moduleCapacity = await moduleRealm.instantiate(wasmModuleWithMemory);
-check('module-defined memory capacity is read', moduleCapacity === 65536);
-const moduleReport = moduleRealm.report();
+// Module-defined memories are tracked for every exported name and for direct
+// instance construction.
+const namedRealm = realm();
 check(
-  'module-defined memory is tracked exactly once',
-  moduleReport.memories.length === 1 && moduleReport.memories[0].source === 'module',
+  'a module exporting memory under a non-default name is tracked',
+  (await namedRealm.instantiate(wasmModule('mem'))) === 65536,
 );
+report = namedRealm.report();
+check(
+  'the module-defined memory is tracked once with its export source',
+  report.memories.length === 1 && report.memories[0].source === 'export:mem',
+);
+const directRealm = realm();
+check(
+  'a directly constructed instance is tracked',
+  directRealm.instantiateDirect(wasmModule()) === 65536,
+);
+check('the direct instance memory is reported', directRealm.report().memories.length === 1);
 
-// Shared memories are counted once even when several realms report them.
-const sharedTarget = (processId, url) => ({
+// Bounded tracking records.
+const bounded = realm();
+bounded.many(80);
+check('the tracker bounds its records', bounded.report().truncated === true);
+
+const target = (overrides) => ({
   type: 'worker',
-  url,
-  processId,
-  capacity: {
-    isolated: false,
-    memories: [{ bytes: 4 * 65536, shared: true, source: 'constructor' }],
-  },
+  targetId: 'target-a',
+  url: 'http://127.0.0.1/browser-analysis/runtime/0123456789abcdef/worker.js',
+  processId: 11,
+  capacity: { isolated: false, truncated: false, memories: [] },
+  ...overrides,
 });
-const summary = capacity.summarizeWasmCapacity([
-  sharedTarget(7, 'a'),
-  sharedTarget(7, 'b'),
-  {
-    type: 'worker',
-    url: 'c',
+
+// Independent memories are counted once per instance even with equal capacity.
+const independent = capacity.summarizeWasmCapacity([
+  target({
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 2048, shared: false, source: 'constructor' }],
+    },
+  }),
+  target({
+    targetId: 'target-b',
     capacity: {
       isolated: false,
       memories: [
-        { bytes: 2 * 65536, shared: false, source: 'constructor' },
-        { bytes: 65536, shared: false, source: 'constructor' },
+        { bytes: 2048, shared: false, source: 'constructor' },
+        { bytes: 2048, shared: false, source: 'export:memory' },
       ],
     },
-  },
-  {
-    type: 'service_worker',
-    url: 'sw',
-    capacity: { isolated: false, memories: [] },
-  },
+  }),
 ]);
-check('independent capacities are summed', summary.independent_bytes === 3 * 65536);
-check('a shared capacity is counted once', summary.shared_bytes === 4 * 65536);
-check('the total excludes double-counted shared memory', summary.total_bytes === 7 * 65536);
-check('a complete report is available', summary.available === true);
-check('a complete report has no reason', summary.reason === null);
-check('a realm with no memory reports zero, not unavailable', summary.unobserved.length === 0);
+check('equal-sized independent memories are counted independently', independent.independent_bytes === 6144);
+check('independent-only observation is exact', independent.available === true);
+check('independent-only total is exact', independent.total_bytes === 6144);
+check('independent-only has no ambiguous bytes', independent.ambiguous_bytes === 0);
 
-// Missing or failed reads stay explicitly unavailable and are never zero-filled.
-const unavailable = capacity.summarizeWasmCapacity([
-  { type: 'worker', url: 'a', unavailable: 'the capacity tracker was not installed' },
-  { type: 'worker', url: 'b', capacity: { isolated: false, memories: [] } },
+// A single shared memory in one realm with a known process is exact.
+const singleShared = capacity.summarizeWasmCapacity([
+  target({
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 4096, shared: true, source: 'constructor' }],
+    },
+  }),
 ]);
-check('an unobserved realm makes the report unavailable', unavailable.available === false);
+check('a single observed shared memory is exact', singleShared.available === true);
+check('its shared capacity is counted once', singleShared.shared_bytes === 4096);
+check('its total is the sum', singleShared.total_bytes === 4096);
+
+// Equal-sized shared memories in the same process cannot be proven distinct.
+const ambiguous = capacity.summarizeWasmCapacity([
+  target({
+    processId: 11,
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 4096, shared: true, source: 'constructor' }],
+    },
+  }),
+  target({
+    targetId: 'target-b',
+    processId: 11,
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 4096, shared: true, source: 'constructor' }],
+    },
+  }),
+]);
+check('same-process shared observations are ambiguous', ambiguous.available === false);
+check('ambiguous shared bytes are reported, not hidden', ambiguous.ambiguous_bytes === 8192);
+check('an ambiguous shared total is withheld', ambiguous.total_bytes === null);
+check('the ambiguity reason is explicit', /ambiguous/.test(ambiguous.reason));
+
+// Without process attribution, cross-realm shared identity is unknown.
+const missingProcess = capacity.summarizeWasmCapacity([
+  target({
+    processId: null,
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 1024, shared: true, source: 'constructor' }],
+    },
+  }),
+]);
+check('missing process attribution makes shared capacity ambiguous', missingProcess.available === false);
+check('missing process bytes stay visible', missingProcess.ambiguous_bytes === 1024);
+check('missing process total is withheld', missingProcess.total_bytes === null);
+
+// Distinct processes cannot share an ArrayBuffer, so their shared capacities
+// are separately attributable.
+const differentProcesses = capacity.summarizeWasmCapacity([
+  target({
+    processId: 11,
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 4096, shared: true, source: 'constructor' }],
+    },
+  }),
+  target({
+    targetId: 'target-b',
+    processId: 12,
+    capacity: {
+      isolated: false,
+      memories: [{ bytes: 4096, shared: true, source: 'constructor' }],
+    },
+  }),
+]);
+check('different-process shared memories are distinct', differentProcesses.available === true);
+check('both processes are counted', differentProcesses.shared_bytes === 8192);
+check('the combined total is exact', differentProcesses.total_bytes === 8192);
+
+// Missing realm reads and truncated trackers stay unavailable.
+const unavailableRealm = capacity.summarizeWasmCapacity([
+  target({ capacity: undefined, unavailable: 'the capacity tracker was not installed' }),
+  target({ targetId: 'target-b' }),
+]);
+check('an unobserved realm makes the report unavailable', unavailableRealm.available === false);
 check(
-  'the unavailable reason names the failed realm',
-  /1 realm\(s\) did not expose/.test(unavailable.reason),
+  'the unobserved reason names the realm',
+  /did not expose a live WASM capacity/.test(unavailableRealm.reason),
 );
-check('unobserved realms are reported', unavailable.unobserved.length === 1);
-
+const truncated = capacity.summarizeWasmCapacity([
+  target({
+    capacity: {
+      isolated: false,
+      truncated: true,
+      memories: [{ bytes: 1024, shared: false, source: 'constructor' }],
+    },
+  }),
+]);
+check('a truncated tracker is unavailable', truncated.available === false);
+check('a truncated tracker withholds its total', truncated.total_bytes === null);
 const empty = capacity.summarizeWasmCapacity([]);
 check('no realm makes the report unavailable', empty.available === false);
 check(
   'an empty observation explains itself',
-  empty.reason === 'no analysis runtime realm exposed a live WASM capacity',
+  empty.reason === 'no analysis runtime realm was observed',
 );
 
 check(

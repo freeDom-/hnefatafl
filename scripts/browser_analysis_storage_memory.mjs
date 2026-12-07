@@ -127,8 +127,12 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   }[profile];
   assert(duration, "Use a defined sustained or diagnostic memory profile");
   const diagnostic = profile === "diagnostic";
+  // Diagnostic-only comparison switch. Acceptance profiles always use the full
+  // capacity observation required by the memory gate.
+  const observation = diagnostic ? (api.observation ?? "full") : "full";
   const warmup = diagnostic ? 25_000 : 60_000;
   evidence.profile = profile;
+  evidence.observation = observation;
   evidence.warmup_ms = warmup;
   evidence.requested_duration_ms = duration;
   evidence.budgets = budgets;
@@ -264,24 +268,6 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
           metrics.metrics.find(({ name }) => name === "JSHeapTotalSize")
             ?.value ?? null;
         Object.assign(sample, storage);
-        if (api.observeWasm) {
-          const capacity = await api.observeWasm();
-          sample.wasm_capacity = {
-            available: capacity?.available === true,
-            reason: capacity?.reason ?? null,
-            independent_bytes: capacity?.independent_bytes ?? null,
-            shared_bytes: capacity?.shared_bytes ?? null,
-            targets: (capacity?.targets ?? []).map((target) => ({
-              type: target.type,
-              url: target.url,
-              memories: target.memories,
-              heap: target.heap,
-              unavailable: target.unavailable ?? null,
-            })),
-          };
-          if (capacity?.available === true)
-            sample.wasm_heap_capacity_bytes = capacity.total_bytes;
-        }
         sample.workers = api
           .context()
           .pages()
@@ -290,40 +276,76 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
             worker.url().includes("/browser-analysis/runtime/"),
           ).length;
         sample.service_workers = api.context().serviceWorkers().length;
-        const [dom, heap, renderers] = await Promise.all([
-          pageCdp.send("Memory.getDOMCounters").catch(() => null),
-          pageCdp.send("Runtime.getHeapUsage").catch(() => null),
-          Promise.all(
-            rss.processes
-              .filter(({ type }) => type === "renderer")
-              .map(async ({ id }) => ({ id, ...(await processMemoryDetail(id)) })),
-          ),
-        ]);
-        // Attribution only: DOM counters and Linux PSS are read from the probe,
-        // never from the application runtime.
-        sample.dom_counters = dom;
-        sample.heap_usage = heap;
-        sample.renderers = renderers;
-        sample.page_metrics = Object.fromEntries(
-          metrics.metrics
-            .filter(({ name }) =>
-              [
-                "Documents",
-                "Frames",
-                "Nodes",
-                "LayoutObjects",
-                "JSEventListeners",
-              ].includes(name),
-            )
-            .map(({ name, value }) => [name, value]),
-        );
-        if (diagnostic) {
+        if (api.observeWasm && observation !== "off") {
+          // One tracker read per live analysis realm. Heap reads, DOM counters
+          // and Linux PSS stay in the diagnostic profile so the acceptance
+          // sampler keeps its one-second cadence.
+          const capacity = await api.observeWasm({
+            expectedAnalysisWorkers: sample.workers,
+            includeHeap: observation === "full",
+          });
+          sample.wasm_capacity = {
+            available: capacity?.available === true,
+            reason: capacity?.reason ?? null,
+            independent_bytes: capacity?.independent_bytes ?? null,
+            shared_bytes: capacity?.shared_bytes ?? null,
+            ambiguous_bytes: capacity?.ambiguous_bytes ?? null,
+            total_bytes: capacity?.total_bytes ?? null,
+            incomplete: capacity?.incomplete ?? [],
+            expected_analysis_workers:
+              capacity?.expected_analysis_workers ?? null,
+            observed_analysis_workers:
+              capacity?.observed_analysis_workers ?? null,
+            targets: (capacity?.targets ?? []).map((target) => ({
+              type: target.type,
+              url: target.url,
+              processId: target.processId ?? null,
+              beforeFirstScript: target.beforeFirstScript ?? null,
+              memories: target.memories,
+              heap: target.heap,
+              unavailable: target.unavailable ?? null,
+            })),
+          };
+          if (capacity?.available === true)
+            sample.wasm_heap_capacity_bytes = capacity.total_bytes;
+        }
+        if (diagnostic && observation === "full") {
+          const [dom, heap, renderers] = await Promise.all([
+            pageCdp.send("Memory.getDOMCounters").catch(() => null),
+            pageCdp.send("Runtime.getHeapUsage").catch(() => null),
+            Promise.all(
+              rss.processes
+                .filter(({ type }) => type === "renderer")
+                .map(async ({ id }) => ({
+                  id,
+                  ...(await processMemoryDetail(id)),
+                })),
+            ),
+          ]);
+          // Attribution only: DOM counters and Linux PSS are read from the
+          // probe, never from the application runtime.
+          sample.dom_counters = dom;
+          sample.heap_usage = heap;
+          sample.renderers = renderers;
+          sample.page_metrics = Object.fromEntries(
+            metrics.metrics
+              .filter(({ name }) =>
+                [
+                  "Documents",
+                  "Frames",
+                  "Nodes",
+                  "LayoutObjects",
+                  "JSEventListeners",
+                ].includes(name),
+              )
+              .map(({ name, value }) => [name, value]),
+          );
           sample.diagnostic = { probeMemory: process.memoryUsage() };
         }
       } catch (error) {
         sample.unavailable = String(error).split("\n")[0];
       }
-      if (diagnostic) sample.sampling_ms = Math.round(performance.now() - tick);
+      sample.sampling_ms = Math.round(performance.now() - tick);
       evidence.samples.push(sample);
       const next = 1000 - (performance.now() - tick);
       if (next > 0) await delay(next);
@@ -336,9 +358,22 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     const observed = await rendererCheckpoint(api.context(), name).catch((error) => ({
       name, error: String(error).split("\n")[0],
     }));
-    const capacity = await api
-      .observeWasm?.()
-      .catch((error) => ({ available: false, reason: String(error) }));
+    const workers = api
+      .context()
+      .pages()
+      .flatMap((tab) => tab.workers())
+      .filter((worker) =>
+        worker.url().includes("/browser-analysis/runtime/"),
+      ).length;
+    const capacity =
+      observation === "off"
+        ? { available: false, reason: "observation disabled for this diagnostic" }
+        : await api
+            .observeWasm?.({
+              expectedAnalysisWorkers: workers,
+              includeHeap: observation === "full",
+            })
+            .catch((error) => ({ available: false, reason: String(error) }));
     evidence.diagnostics.push({ timestamp_ms: Math.round(performance.now() - started),
       ...observed, capacity, allocations });
   }
@@ -618,9 +653,28 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       : null,
     maximum_shared_bytes: capacitySamples.length
       ? Math.max(
-          ...capacitySamples.map((sample) => sample.wasm_capacity?.shared_bytes ?? 0),
+          ...capacitySamples.map(
+            (sample) => sample.wasm_capacity?.shared_bytes ?? 0,
+          ),
         )
       : null,
+    maximum_ambiguous_bytes: capacitySamples.length
+      ? Math.max(
+          ...capacitySamples.map(
+            (sample) => sample.wasm_capacity?.ambiguous_bytes ?? 0,
+          ),
+        )
+      : null,
+    incomplete_reasons: [
+      ...new Set(
+        measured.flatMap((sample) => sample.wasm_capacity?.incomplete ?? []),
+      ),
+    ].slice(0, 8),
+    expected_analysis_workers: [
+      ...new Set(
+        measured.map((sample) => sample.wasm_capacity?.expected_analysis_workers ?? null),
+      ),
+    ].filter((value) => value !== null),
     reason:
       lastCapacityReason ??
       "the disposable probe recorded no live WASM capacity observation",
@@ -628,6 +682,26 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   if (!evidence.wasmCapacity.available)
     evidence.unavailableMetrics.wasm_heap_capacity_bytes =
       evidence.wasmCapacity.reason;
+  const cadence = measured
+    .slice(1)
+    .map((sample, index) => sample.timestamp_ms - measured[index].timestamp_ms);
+  const samplingTimes = measured
+    .map((sample) => sample.sampling_ms)
+    .filter((value) => Number.isFinite(value))
+    .sort((left, right) => left - right);
+  const median = (values) =>
+    values.length ? values[Math.floor(values.length / 2)] : null;
+  evidence.sampling = {
+    samples: measured.length,
+    window_ms: evidence.duration_ms,
+    samples_per_second: evidence.duration_ms
+      ? measured.length / (evidence.duration_ms / 1000)
+      : null,
+    median_interval_ms: median([...cadence].sort((left, right) => left - right)),
+    maximum_interval_ms: cadence.length ? Math.max(...cadence) : null,
+    median_sampling_ms: median(samplingTimes),
+    maximum_sampling_ms: samplingTimes.length ? samplingTimes.at(-1) : null,
+  };
   const activeSamples = measured.filter(
     (sample, index) =>
       index > 0 &&

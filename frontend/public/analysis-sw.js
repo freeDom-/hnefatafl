@@ -504,11 +504,21 @@ self.addEventListener('message', (event) => {
   }
 });
 
-/** Verify bytes before handing them to a parser, worker or WebAssembly loader. */
-async function verifiedRuntimeResponse(request, cached, pin) {
+/**
+ * Verify cached bytes before handing them to a parser, worker or WebAssembly
+ * loader. Returns an explicit rejection reason so the caller can invalidate
+ * persistent readiness and repair the entry instead of only falling back.
+ */
+async function verifyRuntimeCacheEntry(request, cached, pin) {
+  let bytes;
+  try {
+    bytes = await cached.arrayBuffer();
+  } catch {
+    return { reason: 'unreadable' };
+  }
+  if (bytes.byteLength !== pin.bytes) return { reason: 'size-mismatch' };
+  if (!(await digestMatches(bytes, pin.sha256))) return { reason: 'digest-mismatch' };
   const url = new URL(request.url);
-  const bytes = await cached.arrayBuffer();
-  if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) return null;
   const expectedType = runtimeType(url.pathname);
   const storedType = cached.headers.get('content-type') || '';
   const headers = new Headers(cached.headers);
@@ -517,7 +527,75 @@ async function verifiedRuntimeResponse(request, cached, pin) {
     if (storedType !== 'application/octet-stream') headers.set('x-hnefatafl-mime-repaired', '1');
   }
   headers.set('x-hnefatafl-integrity', 'verified');
-  return new Response(bytes, { status: 200, headers });
+  return { verified: new Response(bytes, { status: 200, headers }) };
+}
+
+async function digestMatches(bytes, expected) {
+  try {
+    return typeof expected === 'string' && (await sha256Hex(bytes)) === expected;
+  } catch {
+    return false;
+  }
+}
+
+const DELIVERY_FAILURE_NOTIFY_MS = 10_000;
+const DELIVERY_FAILURE_LIMIT = 64;
+const deliveryFailures = new Map();
+
+function boundDeliveryFailures() {
+  while (deliveryFailures.size > DELIVERY_FAILURE_LIMIT) {
+    let oldestKey = null;
+    let oldestAt = Infinity;
+    for (const [key, value] of deliveryFailures) {
+      if (value.at < oldestAt) {
+        oldestAt = value.at;
+        oldestKey = key;
+      }
+    }
+    if (oldestKey === null) break;
+    deliveryFailures.delete(oldestKey);
+  }
+}
+
+/**
+ * Tell controlled documents that a persistent runtime resource failed
+ * verification. The document owns readiness and repair; the worker only reports
+ * the exact identity, reason and observation time, bounded per resource so a
+ * broken entry cannot spam clients.
+ */
+async function reportRuntimeResourceFailure({ runtimeId, path, pin, reason }) {
+  const key = runtimeId + ':' + path;
+  const now = Date.now();
+  const previous = deliveryFailures.get(key);
+  if (previous && previous.reason === reason && now - previous.at < DELIVERY_FAILURE_NOTIFY_MS) {
+    return false;
+  }
+  deliveryFailures.set(key, { at: now, reason });
+  boundDeliveryFailures();
+  const message = {
+    type: 'RUNTIME_RESOURCE_INVALID',
+    runtimeId,
+    path,
+    reason,
+    sha256: typeof pin?.sha256 === 'string' ? pin.sha256 : null,
+    bytes: Number.isSafeInteger(pin?.bytes) ? pin.bytes : null,
+    build: BUILD,
+    generation: GENERATION,
+    observedAt: now,
+  };
+  try {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      try {
+        client.postMessage(message);
+      } catch {
+        /* A departing document is not a delivery failure. */
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function runtimeResponse(request) {
@@ -538,19 +616,57 @@ async function runtimeResponse(request) {
   const pin =
     policy === 'unavailable' ? livePin : storedPin || pinFor(transientPins, runtimeId, path);
   if (!pin) return new Response('Runtime asset is not authorized for delivery', { status: 503 });
+  let staleReason = null;
   if (storedPin) {
+    let cached = null;
     try {
-      const cached = await caches.match(request, { cacheName: RUNTIME_CACHE });
-      const verified = cached && (await verifiedRuntimeResponse(request, cached, storedPin));
-      if (verified && (await isCurrentWorker())) return verified;
+      cached = await caches.match(request, { cacheName: RUNTIME_CACHE });
     } catch {
       /* Storage unavailable: fall through to a verified network transfer. */
     }
+    if (cached === null) {
+      staleReason = 'missing-cache-entry';
+    } else {
+      const state = await verifyRuntimeCacheEntry(request, cached, storedPin);
+      if (state.verified) {
+        if (await isCurrentWorker()) return state.verified;
+      } else {
+        staleReason = state.reason;
+        // Never keep bytes that failed verification: the document repairs the
+        // entry through its verified preparation and admission path.
+        try {
+          const bucket = await caches.open(RUNTIME_CACHE);
+          await bucket.delete(request);
+        } catch {
+          /* Storage became unavailable; the network path is still verified. */
+        }
+      }
+    }
   }
-  const response = storedPin ? await fetch(request) : await fetch(request, { cache: 'no-store' });
+  if (staleReason) {
+    await reportRuntimeResourceFailure({
+      runtimeId,
+      path,
+      pin: storedPin || pin,
+      reason: staleReason,
+    });
+  }
+  let response;
+  try {
+    response = storedPin ? await fetch(request) : await fetch(request, { cache: 'no-store' });
+  } catch (error) {
+    await reportRuntimeResourceFailure({ runtimeId, path, pin, reason: 'network-unavailable' });
+    throw error;
+  }
   if (!response.ok) return response;
   const bytes = await response.arrayBuffer();
-  if (bytes.byteLength !== pin.bytes || (await sha256Hex(bytes)) !== pin.sha256) {
+  if (bytes.byteLength !== pin.bytes || !(await digestMatches(bytes, pin.sha256))) {
+    await reportRuntimeResourceFailure({
+      runtimeId,
+      path,
+      pin,
+      reason: 'network-digest-mismatch',
+    });
     throw new Error('Runtime network response does not match its trusted manifest pin');
   }
   const current = await workerPolicy();
@@ -877,6 +993,10 @@ self.__analysisSwAccountingTest = {
   writeJsonAdmitted,
   canonicalShellUrl,
   shellSizeMetadata,
+  verifyRuntimeCacheEntry,
+  reportRuntimeResourceFailure,
+  deliveryFailures,
+  RUNTIME_CACHE,
   SHELL_CACHE,
   SHELL_META,
   PINS,

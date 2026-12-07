@@ -8,7 +8,9 @@ import {
   JARL_SETTINGS,
   normalizeJarlSettings,
 } from './runtime';
+import { AnalysisPersistence } from './persistence';
 import { ArtifactCache, MemoryArtifactStore } from './storage';
+import { ANALYSIS_BUILD_ID } from './serviceWorker';
 import { RuntimeAssetCache, type CacheLike, type CacheStorageLike } from './runtimeCache';
 import {
   availabilityWire,
@@ -2634,6 +2636,207 @@ describe('browser analysis runtime — persistent offline restoration', () => {
     });
     expect(env.fetches).toBe(0);
     expect(env.runtime.getStatus().state).toBe('error');
+    await env.runtime.dispose();
+  });
+});
+
+describe('browser analysis runtime — delivery failure readiness invalidation', () => {
+  const BASE_PATH = 'runtime/pyodide.js';
+  const controller = {
+    scriptURL: `http://localhost/analysis-sw.js?build=${ANALYSIS_BUILD_ID}&generation=3`,
+    postMessage(message: { type?: string; requestId?: string }, ports?: MessagePort[]) {
+      const port = ports?.[0];
+      if (!port) return;
+      queueMicrotask(() => {
+        if (message.type === 'PIN_RUNTIME') {
+          port.postMessage({
+            type: 'PIN_RUNTIME_ACK',
+            requestId: message.requestId,
+            ok: true,
+            persistent: true,
+            reason: 'published',
+          });
+        }
+      });
+    },
+  };
+
+  function stubWorkerContainer() {
+    const listeners = new Set<(event: Event) => void>();
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        controller,
+        addEventListener: (type: string, listener: (event: Event) => void) => {
+          if (type === 'message') listeners.add(listener);
+        },
+        removeEventListener: (type: string, listener: (event: Event) => void) => {
+          if (type === 'message') listeners.delete(listener);
+        },
+      },
+    });
+    return listeners;
+  }
+
+  class ReadinessPersistence extends AnalysisPersistence {
+    deleted: Array<{ runtimeId: string; group: string; buildId: string; before?: number }> = [];
+    override async deleteRuntimeReadiness(
+      runtimeId: string,
+      group: 'base' | 'neural' | 'recovery',
+      buildId = '',
+      verifiedBefore?: number,
+    ): Promise<boolean> {
+      this.deleted.push({ runtimeId, group, buildId, before: verifiedBefore });
+      return true;
+    }
+  }
+
+  type Internals = {
+    verifiedGroups: Set<string>;
+    offlineReadyGroups: Set<string>;
+    readinessInvalidated: Set<string>;
+    groupVerifiedAt: Map<string, number>;
+    processRuntimeResourceFailure: (failure: Record<string, unknown>) => Promise<void>;
+    readinessActivity: () => {
+      invalidatedGroups: string[];
+      pendingRepairs: number;
+      events: Array<{ kind: string; reason: string }>;
+    };
+  };
+
+  async function runtimeWithReadiness() {
+    const listeners = stubWorkerContainer();
+    const persistence = new ReadinessPersistence();
+    const env = harness({ persistence });
+    await env.runtime.initialize();
+    const internals = env.runtime as unknown as Internals;
+    internals.groupVerifiedAt.set(`${manifest.runtimeId}:base`, Date.now() - 5_000);
+    return { env, internals, persistence, listeners };
+  }
+
+  const failure = (overrides: Record<string, unknown> = {}) => ({
+    type: 'RUNTIME_RESOURCE_INVALID',
+    runtimeId: manifest.runtimeId,
+    path: BASE_PATH,
+    reason: 'digest-mismatch',
+    sha256: 'a'.repeat(64),
+    bytes: 123,
+    build: ANALYSIS_BUILD_ID,
+    generation: 3,
+    observedAt: Date.now(),
+    ...overrides,
+  });
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  });
+
+  it('invalidates in-memory and durable readiness and schedules a verified repair', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const repair = vi
+      .spyOn(
+        env.runtime as unknown as {
+          verifyRuntimeAssets: (op: unknown, group: string) => Promise<void>;
+        },
+        'verifyRuntimeAssets',
+      )
+      .mockResolvedValue(undefined);
+    const record = failure();
+    await internals.processRuntimeResourceFailure(record);
+    expect(persistence.deleted).toEqual([
+      {
+        runtimeId: manifest.runtimeId,
+        group: 'base',
+        buildId: ANALYSIS_BUILD_ID,
+        before: record.observedAt,
+      },
+    ]);
+    expect(internals.verifiedGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
+    expect(internals.offlineReadyGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
+    expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
+    expect(repair).toHaveBeenCalledTimes(1);
+    expect(repair.mock.calls[0][1]).toBe('base');
+    await vi.waitFor(() => expect(internals.readinessActivity().pendingRepairs).toBe(0));
+    await env.runtime.dispose();
+  });
+
+  it('ignores a late failure superseded by a newer verification', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    internals.groupVerifiedAt.set(`${manifest.runtimeId}:base`, Date.now() + 1_000);
+    await internals.processRuntimeResourceFailure(failure({ observedAt: Date.now() }));
+    expect(persistence.deleted).toHaveLength(0);
+    expect(repair).not.toHaveBeenCalled();
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('ignored');
+    await env.runtime.dispose();
+  });
+
+  it('ignores other runtime identities, builds and superseded controller generations', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    await internals.processRuntimeResourceFailure(failure({ runtimeId: 'fedcba9876543210' }));
+    await internals.processRuntimeResourceFailure(failure({ build: 'other-build' }));
+    await internals.processRuntimeResourceFailure(failure({ generation: 2 }));
+    await internals.processRuntimeResourceFailure(failure({ path: 'runtime/unknown.js' }));
+    expect(persistence.deleted).toHaveLength(0);
+    expect(repair).not.toHaveBeenCalled();
+    await env.runtime.dispose();
+  });
+
+  it('invalidates but does not attempt repair while offline', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    await internals.processRuntimeResourceFailure(failure());
+    expect(persistence.deleted).toHaveLength(1);
+    expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
+    expect(repair).not.toHaveBeenCalled();
+    await env.runtime.dispose();
+  });
+
+  it('keeps readiness invalid when a repair fails', async () => {
+    const { env, internals } = await runtimeWithReadiness();
+    vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    ).mockRejectedValue(new Error('network unavailable'));
+    await internals.processRuntimeResourceFailure(failure());
+    await vi.waitFor(() => expect(internals.readinessActivity().pendingRepairs).toBe(0));
+    expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('repair-failed');
+    await env.runtime.dispose();
+  });
+
+  it('accepts only controlling-worker messages through the window listener', async () => {
+    const { env, persistence, listeners } = await runtimeWithReadiness();
+    const repair = vi
+      .spyOn(
+        env.runtime as unknown as {
+          verifyRuntimeAssets: (op: unknown, group: string) => Promise<void>;
+        },
+        'verifyRuntimeAssets',
+      )
+      .mockResolvedValue(undefined);
+    // The runtime registers its own message listener at construction.
+    expect(listeners.size).toBe(1);
+    const delivered = failure();
+    const fromOtherSource = { data: delivered, source: {} } as unknown as Event;
+    for (const listener of [...listeners]) listener(fromOtherSource);
+    expect(persistence.deleted).toHaveLength(0);
+    const fromController = { data: delivered, source: controller } as unknown as Event;
+    for (const listener of [...listeners]) listener(fromController);
+    await vi.waitFor(() => expect(persistence.deleted).toHaveLength(1));
+    expect(repair).toHaveBeenCalledTimes(1);
     await env.runtime.dispose();
   });
 });

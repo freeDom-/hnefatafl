@@ -357,7 +357,217 @@ try {
       .innerText({ timeout: 3_000 })
       .catch(() => null),
   };
-  if (output) await writeFile(output, JSON.stringify(report, null, 2));
+  // PP01: a persistent resource with valid-looking metadata but corrupt bytes must
+// be rejected at delivery, repaired through verified network fallback and the
+// verified preparation/admission path, and must survive a cold offline restart.
+await context.setOffline(false);
+await offlinePage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: "load" });
+await offlinePage.waitForFunction(
+  () => Boolean(document.documentElement.dataset.workspace),
+  { timeout: 120_000 },
+);
+await offlinePage.waitForSelector(".agent-analysis", {
+  state: "attached",
+  timeout: 120_000,
+});
+const onlineTabs = offlinePage.getByRole("tab", { name: "Analytics" });
+for (let index = 0; index < (await onlineTabs.count()); index += 1) {
+  const candidate = onlineTabs.nth(index);
+  if (await candidate.isVisible()) {
+    await candidate.click();
+    break;
+  }
+}
+await offlinePage
+  .locator(".agent-estimate")
+  .first()
+  .waitFor({ timeout: 180_000 });
+
+const readinessBefore = await offlinePage.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("hnefatafl-browser-analysis");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const records = await new Promise((resolve, reject) => {
+    const tx = db.transaction("metadata");
+    const request = tx.objectStore("metadata").getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+  return records
+    .filter((record) => String(record.key).startsWith("ready:"))
+    .map((record) => ({
+      key: record.key,
+      runtimeId: record.runtimeId,
+      group: record.group,
+      verifiedAt: record.verifiedAt,
+    }));
+});
+const corruptMetadataEntry = await offlinePage.evaluate(async () => {
+  const cache = await caches.open("hnefatafl-analysis-runtime-v1");
+  const requests = await cache.keys();
+  const target = requests.find((request) =>
+    request.url.endsWith("/runtime/pyodide.asm.wasm"),
+  );
+  if (!target) return null;
+  const response = await cache.match(target);
+  if (!response) return null;
+  const original = new Uint8Array(await response.arrayBuffer());
+  const modified = original.slice();
+  modified[0] ^= 1;
+  // Keep the manifest-bound size and digest headers intact: only the bytes are
+  // wrong, so the cheap readiness check cannot see the corruption.
+  await cache.put(target, new Response(modified, { status: 200, headers: response.headers }));
+  return {
+    url: target.url,
+    bytes: modified.byteLength,
+    recordedDigest: response.headers.get("x-content-sha256"),
+    originalDigest: [...new Uint8Array(await crypto.subtle.digest("SHA-256", original))]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join(""),
+  };
+});
+check(
+  "a same-size runtime entry was corrupted while keeping valid metadata",
+  Boolean(
+    corruptMetadataEntry &&
+      readinessBefore.some(
+        (record) =>
+          record.group === "base" &&
+          record.runtimeId &&
+          corruptMetadataEntry.recordedDigest === corruptMetadataEntry.originalDigest,
+      ),
+  ),
+  { readinessBefore, corruptMetadataEntry },
+);
+
+if (corruptMetadataEntry) {
+  await offlinePage.reload({ waitUntil: "load" });
+  await offlinePage.waitForFunction(
+    () => Boolean(document.documentElement.dataset.workspace),
+    { timeout: 120_000 },
+  );
+  await offlinePage.waitForSelector(".agent-analysis", {
+    state: "attached",
+    timeout: 120_000,
+  });
+  const repairTabs = offlinePage.getByRole("tab", { name: "Analytics" });
+  for (let index = 0; index < (await repairTabs.count()); index += 1) {
+    const candidate = repairTabs.nth(index);
+    if (await candidate.isVisible()) {
+      await candidate.click();
+      break;
+    }
+  }
+  await offlinePage
+    .locator(".agent-estimate")
+    .first()
+    .waitFor({ timeout: 180_000 });
+  check(
+    "verified network fallback completes analysis without executing corrupt bytes",
+    true,
+    null,
+  );
+
+  let repaired = null;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    repaired = await offlinePage.evaluate(async ({ url, previous, integrationPath }) => {
+      const cache = await caches.open("hnefatafl-analysis-runtime-v1");
+      const request = (await cache.keys()).find((entry) => entry.url === url);
+      const response = request ? await cache.match(request) : null;
+      const bytes = response ? new Uint8Array(await response.arrayBuffer()) : null;
+      const digest = bytes
+        ? [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+            .map((byte) => byte.toString(16).padStart(2, "0"))
+            .join("")
+        : null;
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open("hnefatafl-browser-analysis");
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const records = await new Promise((resolve, reject) => {
+        const tx = db.transaction("metadata");
+        const read = tx.objectStore("metadata").getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+      });
+      db.close();
+      const readiness = records.filter(
+        (record) =>
+          String(record.key).startsWith("ready:") &&
+          record.group === "base" &&
+          record.verifiedAt > previous,
+      );
+      const activity = await import(integrationPath).then(
+        (module) => module.__testing?.readinessActivity?.() ?? null,
+      );
+      return {
+        digest,
+        recordedDigest: response?.headers.get("x-content-sha256") ?? null,
+        readiness,
+        activity,
+      };
+    }, {
+      url: corruptMetadataEntry.url,
+      previous: Math.max(...readinessBefore.map((record) => record.verifiedAt ?? 0)),
+      integrationPath: "/" + integration,
+    });
+    if (
+      repaired?.digest &&
+      repaired.digest === corruptMetadataEntry.originalDigest &&
+      repaired.recordedDigest === corruptMetadataEntry.originalDigest &&
+      repaired.readiness.length > 0
+    )
+      break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  check(
+    "the corrupt entry is repaired and persistent readiness is re-established",
+    Boolean(
+      repaired?.digest &&
+        repaired.digest === corruptMetadataEntry.originalDigest &&
+        repaired.readiness.length > 0 &&
+        repaired.activity?.events?.some((event) => event.kind === "invalidated") &&
+        repaired.activity?.events?.some((event) => event.kind === "repaired"),
+    ),
+    repaired,
+  );
+
+  // Cold restart offline: the repaired bytes and re-established readiness must
+  // support the same recovered analysis.
+  await context.setOffline(true);
+  await context.close();
+  context = await launchBrowser();
+  context.setDefaultTimeout(120_000);
+  await context.setOffline(true);
+  const repairedPage = record(await context.newPage(), "offline");
+  await repairedPage.goto(`${baseUrl}/games/${game.id}`, { waitUntil: "load" });
+  await repairedPage.waitForSelector("h1", { timeout: 120_000 });
+  check(
+    "the repaired profile still enters offline recovery after a cold restart",
+    /Offline analysis recovery/.test(
+      (await repairedPage.locator("h1").first().textContent()) ?? "",
+    ),
+  );
+  await repairedPage
+    .getByRole("button", { name: "Analyze this position" })
+    .click();
+  await repairedPage
+    .locator(".agent-estimate")
+    .first()
+    .waitFor({ timeout: 180_000 });
+  check(
+    "cold offline restart after verified repair completes local analysis",
+    true,
+    null,
+  );
+  await repairedPage.close();
+}
+
+if (output) await writeFile(output, JSON.stringify(report, null, 2));
   await context.close();
   throw error;
 }

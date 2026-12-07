@@ -496,6 +496,49 @@ export class AnalysisPersistence {
     }
   }
 
+  /**
+   * Remove a readiness record only when it is still the record that the failed
+   * delivery was based on. A newer record (verified after the failure started)
+   * belongs to a completed repair and must survive a late obsolete notification.
+   */
+  async deleteRuntimeReadiness(
+    runtimeId: string,
+    group: 'base' | 'neural' | 'recovery',
+    buildId = '',
+    verifiedBefore?: number,
+  ): Promise<boolean> {
+    const db = await this.db();
+    if (!db) return false;
+    try {
+      const tx = db.transaction(METADATA, 'readwrite');
+      const store = tx.objectStore(METADATA);
+      const key = this.readinessKey(runtimeId, group, buildId);
+      const record = await requestResult<ReadinessRecord | undefined>(store.get(key));
+      if (
+        !record ||
+        record.runtimeId !== runtimeId ||
+        record.group !== group ||
+        record.buildId !== buildId
+      ) {
+        tx.abort();
+        return false;
+      }
+      if (
+        typeof verifiedBefore === 'number' &&
+        Number.isFinite(verifiedBefore) &&
+        record.verifiedAt > verifiedBefore
+      ) {
+        tx.abort();
+        return false;
+      }
+      store.delete(key);
+      await waitForTransaction(tx);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // -------------------------------------------------------------------- contexts
   async saveContext(
     record: Omit<PersistedContext, 'bytes' | 'savedAt' | 'epoch'>,

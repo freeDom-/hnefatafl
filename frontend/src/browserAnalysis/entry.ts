@@ -96,6 +96,7 @@ export interface BrowserAnalysisApi {
     grants: number;
   }>;
   storageActivity?(): ReturnType<BrowserAnalysisRuntime['storageActivity']>;
+  readinessActivity?(): ReturnType<BrowserAnalysisRuntime['readinessActivity']>;
 }
 
 export async function createBrowserAnalysis(

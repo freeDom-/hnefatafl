@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+
+const hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 class Cache {
   entries = new Map<string, Response>();
@@ -55,10 +58,14 @@ function worker(lockAvailable = true) {
       href: 'http://localhost/analysis-sw.js?build=testbuild',
     },
     navigator: { locks },
-    clients: { claim: async () => undefined },
+    clients: {
+      claim: async () => undefined,
+      matchAll: async () => clients,
+    },
     addEventListener: () => undefined,
     skipWaiting: () => undefined,
   };
+  const clients: Array<{ postMessage: (message: unknown) => void }> = [];
   const sandbox = {
     self,
     caches,
@@ -79,6 +86,7 @@ function worker(lockAvailable = true) {
   return {
     api: (self as unknown as { __analysisSwAccountingTest: any }).__analysisSwAccountingTest,
     cache,
+    clients,
   };
 }
 
@@ -139,5 +147,70 @@ describe('analysis service-worker accounting', () => {
   it('fails closed when shared coordination is unavailable', async () => {
     const { api, cache } = worker(false);
     expect(await store(api, cache, '/assets/no-lock.js', '1234')).toBe(false);
+  });
+});
+
+describe('analysis service-worker runtime delivery failures', () => {
+  it('classifies exact, wrong-size and wrong-digest cached entries', async () => {
+    const { api } = worker();
+    const body = new TextEncoder().encode('verified-runtime-bytes');
+    const pin = { bytes: body.byteLength, sha256: hex(body) };
+    const request = new Request(
+      'http://localhost/browser-analysis/runtime/0123456789abcdef/runtime/pyodide.js',
+    );
+    const cached = (bytes: Uint8Array) =>
+      new Response(bytes as unknown as BodyInit, {
+        headers: { 'content-type': 'text/javascript; charset=utf-8' },
+      });
+    const exact = await api.verifyRuntimeCacheEntry(request, cached(body), pin);
+    expect(exact.reason).toBeUndefined();
+    expect(exact.verified.headers.get('x-hnefatafl-integrity')).toBe('verified');
+    const short = await api.verifyRuntimeCacheEntry(request, cached(body.slice(0, 4)), pin);
+    expect(short.reason).toBe('size-mismatch');
+    const corrupt = new Uint8Array(body);
+    corrupt[0] ^= 1;
+    const wrong = await api.verifyRuntimeCacheEntry(request, cached(corrupt), pin);
+    expect(wrong.reason).toBe('digest-mismatch');
+  });
+
+  it('reports a failure once per resource and reason and stays bounded', async () => {
+    const { api, clients } = worker();
+    const received: any[] = [];
+    clients.push({ postMessage: (message: unknown) => received.push(message) });
+    const pin = { bytes: 4, sha256: 'a'.repeat(64) };
+    const base = { runtimeId: '0123456789abcdef', pin, reason: 'digest-mismatch' };
+    expect(await api.reportRuntimeResourceFailure({ ...base, path: 'runtime/one.wasm' })).toBe(
+      true,
+    );
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      type: 'RUNTIME_RESOURCE_INVALID',
+      runtimeId: base.runtimeId,
+      path: 'runtime/one.wasm',
+      reason: 'digest-mismatch',
+      bytes: 4,
+      build: 'testbuild',
+      generation: 0,
+    });
+    expect(typeof received[0].observedAt).toBe('number');
+    // The same resource and reason inside the notification window is suppressed.
+    expect(await api.reportRuntimeResourceFailure({ ...base, path: 'runtime/one.wasm' })).toBe(
+      false,
+    );
+    expect(received).toHaveLength(1);
+    // A different reason is reported.
+    expect(
+      await api.reportRuntimeResourceFailure({
+        ...base,
+        path: 'runtime/one.wasm',
+        reason: 'missing-cache-entry',
+      }),
+    ).toBe(true);
+    expect(received).toHaveLength(2);
+    for (let index = 0; index < 80; index += 1) {
+      await api.reportRuntimeResourceFailure({ ...base, path: `runtime/${index}.wasm` });
+    }
+    expect(api.deliveryFailures.size).toBeLessThanOrEqual(64);
+    expect(received.length).toBe(82);
   });
 });

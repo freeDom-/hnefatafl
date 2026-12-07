@@ -467,6 +467,37 @@ export function onAnalysisWorkerRetirement(retire: () => void): void {
   });
 }
 
+export interface AnalysisRuntimeResourceFailure {
+  runtimeId: string;
+  path: string;
+  reason: string;
+  sha256: string | null;
+  bytes: number | null;
+  build: string;
+  generation: number;
+  observedAt: number;
+}
+
+/**
+ * Observe verified-delivery rejections from the controlling analysis worker.
+ * The document owns readiness invalidation and repair, so the worker reports the
+ * rejected resource identity and observation time and nothing else.
+ */
+export function onAnalysisRuntimeResourceFailure(
+  handler: (failure: AnalysisRuntimeResourceFailure) => void,
+): () => void {
+  if (!available()) return () => undefined;
+  const listener = (event: MessageEvent) => {
+    const controller = navigator.serviceWorker.controller;
+    if (!controller || event.source !== controller) return;
+    const data = event.data as (Partial<AnalysisRuntimeResourceFailure> & { type?: string }) | null;
+    if (!data || data.type !== 'RUNTIME_RESOURCE_INVALID') return;
+    handler(data as AnalysisRuntimeResourceFailure);
+  };
+  navigator.serviceWorker.addEventListener('message', listener as EventListener);
+  return () => navigator.serviceWorker.removeEventListener('message', listener as EventListener);
+}
+
 export function notifyAnalysisRuntimeSettled(): void {
   try {
     retiredController?.postMessage({ type: 'REAP_RETIRED_STORAGE' });
