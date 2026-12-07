@@ -105,6 +105,9 @@ let browserNumber = 0;
 async function launchBrowser() {
   const browser = await chromium.launchPersistentContext(profile, {
     headless: true,
+    // The headless *shell* cannot restore the back-forward cache; the full
+    // Chromium build can once Playwright's default disable flag is removed.
+    channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL || undefined,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined,
     args: ['--disable-dev-shm-usage', '--renderer-process-limit=3'],
     ignoreDefaultArgs: ['--disable-back-forward-cache'],

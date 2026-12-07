@@ -1048,3 +1048,148 @@ record](evidence/browser-analysis-phase6-pp-checks-dd5b7a6-2026-12-07.json.gz).
 
 Keep Phase 6 open: the peak-growth acceptance gate and the genuine-deployment
 browser rollback remain unsatisfied, and the external gates above are unchanged.
+
+## Phase 6 QQ follow-up — cache-mutation ownership and final acceptance
+
+Application revision `2151441ade1c1c7611fdb4e3b5f3c1e9a6322985` (dist fingerprint
+`21a34d4cde1726bd16ea9dc97fb9c711f841dd1ba4a2fee375a43c4b437100f4`). The final
+branch head changes probe scripts and tests only; this fingerprint is the
+application bundle, so the production-browser runs below apply to the final
+application artifacts. Node 22.23.4, Python 3.12.16, Playwright 1.64.1, Chromium
+156.0.8078.4, and the pinned runtime/model from the disposable fixture.
+
+### QQ01 cache mutations are ownership- and generation-aware
+
+The delivery worker no longer deletes a verified-against-cache entry. A runtime
+preparation can hold `hnefatafl-analysis-runtime-admission-v1` while it waits for
+the intercepted fetch, so taking the same exclusive lock (or deleting
+synchronously) inside the fetch would deadlock or delete newly repaired bytes
+from a stale verification. The worker instead classifies the rejection
+(`size-mismatch`, `digest-mismatch`, `unreadable`, or a missing entry when a
+confirmed resource set exists), records the durable marker described below, and
+serves the verified network fallback. Deletion and rewrite happen only in the
+existing `RuntimeAssetCache.prepare` path, under the admission lock, where a
+fresh verification owns the exact bytes being replaced.
+
+Normal first-time cache misses and misses during an in-progress preparation
+(admission lock held or pending) are not classified as corruption, so a repair no
+longer triggers recursive or redundant preparation. `CacheStorage.match()`
+returning `undefined` is handled explicitly. Immutable identities and unrelated
+resources are never touched, and the verified network fallback keeps online
+analysis working when optional persistence is unavailable.
+
+### QQ02 durable, version-bound readiness invalidation
+
+Readiness now carries a monotonic `version` and a `verification: verified`
+marker. Each runtime group additionally has at most one durable corruption
+marker containing the readiness version observed when the rejected bytes were
+delivered, the storage generation, path, reason and pin identity. A readiness
+record is current only when it is complete, bound to the active storage
+generation, not retired, and strictly newer than any marker for that generation.
+Ordering never uses wall-clock time.
+
+The marker is written inside the worker's transaction **before** any
+notification, and the notification throttle is keyed by readiness version, so a
+known corruption is never left authoritatively ready because a client missed a
+message. Failed marker writes fail closed: that resource is never served from
+cache again in that worker's lifetime, and the readiness lookup fails closed.
+Repairs write a new readiness version above the marker; an obsolete failure
+therefore cannot invalidate a newer repair, and a late notification is ignored by
+version. Historical readiness reuse writes nothing and is reported as `reused`,
+so it never creates evidence of a new verification.
+
+A page still repairs online through the verified preparation and admission path
+and only re-asserts readiness after persistence and acknowledgement; offline it
+does not repair and the next start fails with a precise missing-resource error.
+
+Production evidence: same-size corruption with valid metadata is rejected,
+the verified fallback completes analysis, a documentless rejection (the only app
+document closed before the rejected fetch) durably invalidates readiness, a new
+verified preparation repairs it under a higher version, and a cold offline
+restart after the repair completes local analysis. Unresolved offline corruption
+leaves readiness ineligible and is reported instead of executed. The diagnostic
+run recorded zero spurious delivery invalidations during normal preparation.
+[Readiness/repair probe](evidence/browser-analysis-phase6-qq-readiness-repair-2151441-2026-12-07.json.gz)
+
+### QQ03 instrumentation evidence is session- and context-bound
+
+Every install attempt records its session, a unique token, whether the realm was
+paused before its first script, and the installation result. A target is
+`early` only when a paused attempt's own token is present in the live realm; a
+duplicate attachment never promotes a target merely because another session was
+paused, and a failed first installation stays unavailable. Attachment handling is
+serialized per target, attempts are bounded, and a tracker that disappears from a
+live realm (execution-context replacement) is reported as replaced/unavailable
+rather than reused as a complete total. New page targets are paused until their
+session auto-attach is enabled, so a page cannot start an analysis worker before
+worker auto-attach is active; the resume is ordered to avoid a paused-session
+command timeout.
+
+Five unit checks were added (47 total) and four real-Chromium tests cover early
+and late attachment, a failed/legacy first installation, successful and failed
+duplicate sessions, context replacement, nested workers, growth, disposal,
+missing targets and a missing endpoint.
+[Observation runs](evidence/browser-analysis-phase6-qq-observation-2151441-2026-12-07.json.gz)
+
+### QQ04 sustained-memory acceptance
+
+| Metric | 10 minutes | 30 minutes |
+| --- | --- | --- |
+| Measured window | [603.823 s](evidence/browser-analysis-phase6-qq-memory-10m-2151441-2026-12-07.json.gz) | [1,802.023 s](evidence/browser-analysis-phase6-qq-memory-30m-2151441-2026-12-07.json.gz) |
+| RSS baseline → peak and growth limit | 897.4 → 1,341.8 MB (+444.43, limit 224.34 MB) | 899.6 → 1,357.2 MB (+457.62, limit 224.89 MB) |
+| RSS early → late mean | 900.1 → 923.7 MB | 905.6 → 877.7 MB |
+| Page heap growth / limit | +4.15 / 1.67 MB | +4.43 / 1.76 MB |
+| Sampled intervals | 593 (0.98/s, median 1,000 ms) | 1,792 (0.99/s, median 1,000 ms) |
+| Live WASM capacity / coverage | 63.05 MB, 578/593 (97.5%) | 63.05 MB, 1,776/1,792 (99.1%) |
+| Jarl + neural completions | 323 + 106 | 1,058 + 351 |
+| Transitions / unexpected failures / optional server requests | 8/8, 0, 0 | 8/8, 0, 0 |
+
+Both windows complete all lifecycle, productive-work, coverage, disposal and
+zero-optional-server gates; the WASM-capacity gate is available with no
+ambiguity. Peak RSS and heap growth remain above the unchanged limits, and the
+10-minute late mean is slightly above its early mean because the
+reacquisition-induced peak persists until the retirement transition; the
+30-minute late mean is below its early mean, so there is no sustained growth.
+The measured improvements from removing spurious repair churn and the delivery
+call are 29.3 MB (10 m) and 22.3 MB (30 m) versus the PP run. The remaining peak
+is native renderer allocator retention (PartitionAlloc) after genuine Pyodide/ORT
+worker reconstruction; live JS heaps, DOM and WASM capacities stay flat and the
+same renderer releases the memory when its document is replaced. No further
+application-level optimization is supported by the evidence. A separate proposal
+for owner consideration is recorded in the roadmap; the acceptance limits are
+not changed.
+
+### QQ05 final regressions and BFCache
+
+| Production scenario on `2151441` | Result |
+| --- | ---: |
+| Seven-scenario core matrix (including QQ01/QQ02 corruption-repair checks) | **210/210** |
+| Genuine receipt lifecycle and local/server exclusion | **53/53** |
+| Runtime ownership, concurrent pins, eviction and settlement | **53/53** |
+| Storage-policy failure and missed durable retirement | **8/8** |
+| Extended authorization lifecycle, group `all` | **110/110** |
+
+The authorization run used the **full Chromium build**
+(`PLAYWRIGHT_CHROMIUM_CHANNEL=chromium`) with Playwright's default
+`--disable-back-forward-cache` argument removed. Chromium then performed genuine
+back-forward-cache restoration (`backForwardCacheRestored: true`, no denial
+reasons) and the real production recovery document revalidated on restore; the
+assertion was not weakened and no synthetic `pageshow` was used. The headless
+shell remains unable to restore the cache, which explains the earlier failure.
+[Core](evidence/browser-analysis-phase6-qq-core-2151441-2026-12-07.json.gz) ·
+[Receipt](evidence/browser-analysis-phase6-qq-receipt-2151441-2026-12-07.json.gz) ·
+[Ownership](evidence/browser-analysis-phase6-qq-ownership-2151441-2026-12-07.json.gz) ·
+[Policy](evidence/browser-analysis-phase6-qq-policy-2151441-2026-12-07.json.gz) ·
+[Authorization](evidence/browser-analysis-phase6-qq-authorization-2151441-2026-12-07.json.gz)
+
+The two-build worker lifecycle browser probe and the genuine populated Phase 5
+deployment rollback with a persistent browser profile were not re-executed. The
+supported rollback contract remains snapshot restoration with the previous
+release (never an in-place downgrade), and the genuine historical cross-version
+suite continues to cover it at the deployment/schema level. The browser rollback
+gate stays open with this precise limitation; no reverse migration or production
+data change was performed.
+
+Keep Phase 6 open: the peak-growth acceptance gate, the two-build worker rerun and
+the genuine-deployment browser rollback remain unsatisfied, and the external
+gates above are unchanged.

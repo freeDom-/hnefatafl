@@ -199,11 +199,27 @@ For controlled overhead comparisons run the diagnostic profile with
 `--observation off`. The comparison is diagnostic; acceptance always uses the
 full capacity observation.
 
-The readiness boundary is fail-closed: a verified-delivery rejection makes the
-document delete the stale readiness record, ignore superseded notifications and
-repair online through the verified preparation path before re-asserting
-readiness. Offline starts with a rejected resource report a missing-resource
-failure instead of claiming readiness.
+The readiness boundary is fail-closed and version-bound: the delivery worker
+records a durable corruption marker for the readiness version it observed before
+notifying any document, and never mutates Cache Storage itself. A readiness
+record is current only above any marker for the same storage generation, so a
+missed notification or closed document cannot leave a corrupt resource
+authoritatively ready. Repairs run through the admission-owned preparation path
+and advance the readiness version; offline starts with an unresolved corruption
+report a missing-resource failure instead of claiming readiness. `--observation`
+modes are diagnostic only.
+
+For the extended authorization probe, run the full Chromium build so the
+back-forward-cache check exercises genuine restoration:
+
+```sh
+PLAYWRIGHT_CHROMIUM_CHANNEL=chromium node scripts/verify_browser_analysis_authorization_lifecycle.mjs ...
+```
+
+The probe already removes Playwright's default `--disable-back-forward-cache`
+argument. The headless *shell* cannot restore the back-forward cache; its run
+reports the browser's denial reasons and the check fails rather than being
+weakened.
 
 A new runtime instance reuses the durable readiness record (written only after
 full size/digest/MIME verification for the current runtime identity, build and

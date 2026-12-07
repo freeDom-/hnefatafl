@@ -172,16 +172,23 @@ per-worker JS heaps. Those per-sample diagnostic reads are not part of the
 acceptance sampler, which keeps the one-second cadence.
 
 Live WebAssembly capacity is read from a passive tracker installed in each
-analysis realm. Dedicated and shared workers are paused before their first
-script, instrumented with a `WebAssembly.Memory`/`Instance` wrapper and a DevTools
-binding, and then resumed; a nested worker is attached the same way. A realm
-that was instrumented only after its first script, a live analysis worker that
-was not attached, or a page/worker auto-attach failure makes the observation
-explicitly incomplete. An empty observation is never reported as zero unless the
-page reports no active analysis workers and the observer previously saw an
-analysis realm. Service workers are instrumented after attaching because a
-paused service worker cannot be evaluated; they are reported but never required
-for completeness and never host an analysis runtime.
+analysis realm. New page targets are paused until the observer has enabled
+worker auto-attach for that page session and are then resumed, so a page cannot
+start an analysis worker before worker auto-attach is active; dedicated and
+shared workers (including nested ones) are paused before their first script,
+instrumented with a `WebAssembly.Memory`/`Instance` wrapper, a unique install
+token and a DevTools binding, and then resumed. Every install attempt records its
+session and whether it ran paused, and a realm counts as pre-execution
+instrumented only when a paused attempt's own token is present in the live
+realm. A duplicate attachment never promotes a target because another session
+was paused, and a failed or legacy first install stays unavailable. A live
+analysis worker that was not attached, a page/worker auto-attach failure, or a
+tracker that disappeared from a live realm (execution-context replacement) makes
+the observation explicitly incomplete. An empty observation is never reported as
+zero unless the page reports no active analysis workers and the observer
+previously saw an analysis realm. Service workers are instrumented after
+attaching because a paused service worker cannot be evaluated; they are reported
+but never required for completeness and never host an analysis runtime.
 
 Accounting rules: independent memories are counted once per live instance even
 when capacities match; module-exported memories are tracked under any export
@@ -209,25 +216,45 @@ MIME verification under one runtime identity, build and storage generation. It i
 not authorization by itself, and it is invalidated when delivery proves it wrong.
 
 The delivery worker verifies every cached and network runtime byte against the
-trusted pin before handing it to a parser, worker or WebAssembly loader. A
-cached rejection (`size-mismatch`, `digest-mismatch`, `unreadable`) deletes that
-entry and reports the runtime identity, path, expected digest/size, build,
-storage generation and observation time to controlled documents, bounded per
-resource and reason. The verified network fallback still runs, so online analysis
-can complete with verified bytes.
+trusted pin before handing it to a parser, worker or WebAssembly loader. It never
+deletes or rewrites Cache Storage in the fetch path: a preparation may hold the
+runtime admission lock while it waits for that intercepted fetch, so a mutation
+there could deadlock or remove newly repaired bytes based on a stale
+verification. A cached rejection (`size-mismatch`, `digest-mismatch`,
+`unreadable`, or a missing entry when a confirmed resource set existed) instead
+records a durable corruption marker and reports the runtime identity, path,
+expected digest/size, build, storage generation and readiness version to
+controlled documents, bounded per resource and reason. The verified network
+fallback still runs, so online analysis can complete with verified bytes.
+Deletion and rewrite happen only inside `RuntimeAssetCache.prepare` under the
+admission lock, where a fresh verification owns the exact bytes being replaced.
+Normal first-time cache misses and misses during an in-progress preparation
+(admission lock held or pending) are not corruption, and native
+`CacheStorage.match()` returning `undefined` is handled explicitly.
 
-A document invalidates the affected group's in-memory verification and readiness
-and deletes the durable readiness record only when that record predates the
-observed failure. Notifications for another runtime identity, build or controller
-generation, and notifications superseded by a newer local verification, are
-ignored, so a late failure from an obsolete generation cannot invalidate a
-prepared replacement. Offline it does not attempt a repair, and the next offline
-start fails closed with a precise missing-resource error. Online it re-runs the
-existing verified preparation and admission path (pin publication, admission,
-size/digest/MIME verification, persistent write, readiness acknowledgement) and
-re-asserts readiness only after that acknowledgement succeeds. A missing size or
-self-digest header is not readiness evidence: it takes the full path, which
-re-verifies the bytes and repairs the metadata.
+Readiness is versioned rather than timestamped. Each runtime group has at most
+one bounded corruption marker recording the readiness version observed at
+delivery and the storage generation. A readiness record is current only when it
+is complete, bound to the active generation, not retired, and strictly newer than
+any marker for that generation. The marker is written before any notification and
+the notification throttle is keyed by readiness version, so a known corruption is
+never left authoritatively ready because a client missed a message or a document
+closed. Failed marker writes fail closed: that resource is not served from cache
+again in the worker's lifetime, and readiness lookups fail closed. A repair
+writes a new readiness version above the marker; obsolete failures are ignored by
+version and cannot invalidate a newer repair. Historical readiness reuse writes
+nothing and is reported as reused, so it never creates evidence of a new
+verification.
+
+A document still invalidates its in-memory verification and readiness for the
+affected group, ignores notifications for another runtime identity, build or
+controller generation, and only deletes a durable record at or below the observed
+version. Offline it does not attempt a repair, and the next offline start fails
+closed with a precise missing-resource error. Online it re-runs the existing
+verified preparation and admission path and re-asserts readiness only after
+persistence and an acknowledgement. A missing size or self-digest header is not
+readiness evidence: it takes the full path, which re-verifies the bytes and
+repairs the metadata.
 
 ## Admission error classification (S01)
 
@@ -252,10 +279,11 @@ structural smoke model at a different cursor. The
 [Phase 6 acceptance matrix](roadmap/browser-analysis.md#phase-6-acceptance-matrix)
 records the two-build worker lifecycle and residual authorization evidence.
 Browser storage resilience and the complete UI matrix are recorded; the PP
-follow-up on `dd5b7a6` made durable readiness fail closed and repair itself after
-a verified-delivery rejection, completed live WASM capacity measurement and
-restored the one-second acceptance sampling cadence, but peak RSS and page-heap
-growth still exceed the established limits without sustained late growth. A
+QQ follow-up on `2151441` made readiness invalidation durable and version-bound,
+removed the delivery worker's cache mutation so only admission-owned preparation
+can delete or rewrite runtime bytes, and bound WASM instrumentation evidence to
+the installing session and execution context. Peak RSS and page-heap growth
+still exceed the established limits without sustained late growth. A
 browser-profile rollback across a genuine populated Phase 5 deployment remains
 unverified. Competitive checkpoints,
 physical devices, verified GPU execution, sustained memory, distribution
