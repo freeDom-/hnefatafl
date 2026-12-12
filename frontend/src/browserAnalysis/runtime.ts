@@ -462,8 +462,12 @@ export class BrowserAnalysisRuntime {
   /** Groups whose durable readiness must not be trusted until re-verified. */
   private readinessInvalidated = new Set<string>();
   private repairRequests = new Map<string, Promise<void>>();
-  /** Groups whose verification+publication is currently owned by this document. */
-  private preparingGroups = new Set<string>();
+  /**
+   * Groups whose verification+publication is currently owned by this document.
+   * The token prevents an older overlapping attempt from releasing a newer
+   * attempt's ownership.
+   */
+  private preparingGroups = new Map<string, symbol>();
   /** Bounded consecutive stale-publication retries per group. */
   private publicationRetries = new Map<string, number>();
   private deliveryWork = new Set<Promise<void>>();
@@ -605,6 +609,12 @@ export class BrowserAnalysisRuntime {
       this.recordDeliveryEvent('ignored', group, failure);
       return;
     }
+    if (failure.invalidation === 'stale') {
+      // The worker refused an obsolete observation: a newer marker or a newer
+      // verified readiness already superseded it. Terminal no-op.
+      this.recordDeliveryEvent('ignored', group, failure);
+      return;
+    }
     const currentVersion = this.readinessVersions.get(groupKey) ?? 0;
     if (currentVersion > failureVersion) {
       // A completed repair already superseded this observation.
@@ -616,7 +626,7 @@ export class BrowserAnalysisRuntime {
     this.readinessVersions.delete(groupKey);
     this.reusedGroups.delete(groupKey);
     this.readinessInvalidated.add(groupKey);
-    if (this.preparingGroups.has(groupKey)) {
+    if (this.ownsPreparing(groupKey)) {
       // This document already owns the verification+publication for the group;
       // its conditional publication will reject the attempt if the marker is
       // newer. Do not start a second preparation.
@@ -624,16 +634,24 @@ export class BrowserAnalysisRuntime {
     } else {
       this.recordDeliveryEvent('invalidated', group, failure);
     }
-    if (typeof this.persistence.deleteRuntimeReadiness === 'function') {
+    // The durable marker is the authority when it committed. Only a genuine
+    // persistence failure falls back to deleting the readiness record, and that
+    // deletion is guarded by the observed version and active storage generation
+    // so it can never remove newer verified readiness or touch a newer
+    // generation.
+    const needsFallbackDeletion =
+      failure.invalidation !== 'recorded' && failure.readinessDeleted !== true;
+    if (needsFallbackDeletion && typeof this.persistence.deleteRuntimeReadiness === 'function') {
       await this.persistence.deleteRuntimeReadiness(
         manifest.runtimeId,
         group,
         ANALYSIS_BUILD_ID,
         failureVersion,
+        failure.generation,
       );
     }
     if (this.disposed) return;
-    if (this.preparingGroups.has(groupKey)) return;
+    if (this.ownsPreparing(groupKey)) return;
     if (navigator.onLine === false || this.offlineRuntime) {
       // The worker already reported the failure to the caller; durable readiness
       // stays invalid so a later offline start fails closed.
@@ -651,16 +669,26 @@ export class BrowserAnalysisRuntime {
   ): Promise<void> {
     const manifest = this.manifest;
     if (!manifest) return Promise.resolve();
-    const key = `${manifest.runtimeId}:${group}`;
+    // Bind the repair to the storage generation it started in. A replacement
+    // or retirement during verification must not report a repair into the new
+    // generation, and must not release another repair's ownership.
+    const generation = analysisControllerStorageGeneration();
+    const key = `${manifest.runtimeId}:${group}:${generation ?? 'none'}`;
     const existing = this.repairRequests.get(key);
     if (existing) return existing;
     const repair = (async () => {
       const op = this.begin(null);
       try {
         await this.verifyRuntimeAssets(op, group);
+        const currentGeneration = analysisControllerStorageGeneration();
+        if (currentGeneration !== generation) {
+          this.abandon(op);
+          this.recordDeliveryEvent('repair-failed', group, failure);
+          return;
+        }
         this.finish(op);
-        if (this.offlineReadyGroups.has(key)) {
-          this.readinessInvalidated.delete(key);
+        if (this.offlineReadyGroups.has(`${manifest.runtimeId}:${group}`)) {
+          this.readinessInvalidated.delete(`${manifest.runtimeId}:${group}`);
           this.recordDeliveryEvent('repaired', group, failure);
         }
       } catch (error) {
@@ -1524,9 +1552,9 @@ export class BrowserAnalysisRuntime {
         );
         this.assertOwned(op, 'Runtime pin promotion was superseded');
         if (publication === 'published') {
-          const observed = await this.observeMarkerVersion(manifest.runtimeId, group);
+          const observed = await this.observeCorruptionState(manifest.runtimeId, group);
           this.assertOwned(op, 'Runtime readiness promotion was superseded');
-          this.preparingGroups.add(groupKey);
+          const token = this.beginPreparing(groupKey);
           try {
             const prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
             const complete =
@@ -1546,13 +1574,13 @@ export class BrowserAnalysisRuntime {
                 this.offlineReadyGroups.add(groupKey);
                 this.readinessInvalidated.delete(groupKey);
                 this.reusedGroups.delete(groupKey);
-                await this.recordReadinessVersion(groupKey, manifest.runtimeId, group);
+                await this.recordReadinessVersion(groupKey, manifest.runtimeId, group, op);
               } else if (outcome === 'stale') {
                 this.recordPublicationStale(groupKey, group, manifest.runtimeId);
               }
             }
           } finally {
-            this.preparingGroups.delete(groupKey);
+            this.endPreparing(groupKey, token);
           }
         }
       }
@@ -1619,14 +1647,14 @@ export class BrowserAnalysisRuntime {
     // Capture the corruption state before reading any bytes. Publication uses
     // this observation so a marker committed during verification rejects the
     // attempt instead of being superseded by it.
-    const observedMarker = await this.observeMarkerVersion(manifest.runtimeId, group);
+    const observedMarker = await this.observeCorruptionState(manifest.runtimeId, group);
     this.assertOwned(op, 'Runtime verification was superseded');
-    this.preparingGroups.add(groupKey);
+    const preparingToken = this.beginPreparing(groupKey);
     let prepared: { admitted: boolean; complete: boolean; verified: Set<string> };
     try {
       prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
     } finally {
-      this.preparingGroups.delete(groupKey);
+      this.endPreparing(groupKey, preparingToken);
     }
     if (!prepared.admitted && !this.offlineRuntime) {
       // Optional persistence is unavailable. Ordinary verified online execution
@@ -1678,23 +1706,43 @@ export class BrowserAnalysisRuntime {
       this.readinessInvalidated.delete(groupKey);
       this.reusedGroups.delete(groupKey);
       this.publicationRetries.delete(groupKey);
-      await this.recordReadinessVersion(groupKey, manifest.runtimeId, group);
+      await this.recordReadinessVersion(groupKey, manifest.runtimeId, group, op);
     } else if (outcome === 'stale') {
       this.recordPublicationStale(groupKey, group, manifest.runtimeId);
     }
   }
 
-  private async observeMarkerVersion(
+  private beginPreparing(groupKey: string): symbol {
+    const token = Symbol(groupKey);
+    this.preparingGroups.set(groupKey, token);
+    return token;
+  }
+
+  /** Release ownership only when this attempt still owns it. */
+  private endPreparing(groupKey: string, token: symbol): boolean {
+    if (this.preparingGroups.get(groupKey) !== token) return false;
+    this.preparingGroups.delete(groupKey);
+    return true;
+  }
+
+  private ownsPreparing(groupKey: string): boolean {
+    return this.preparingGroups.has(groupKey);
+  }
+
+  private async observeCorruptionState(
     runtimeId: string,
     group: 'base' | 'neural',
-  ): Promise<number | undefined> {
+  ): Promise<{ version: number; revision: number } | undefined> {
     if (typeof this.persistence.inspectRuntimeReadiness !== 'function') return undefined;
     const state = await this.persistence.inspectRuntimeReadiness(
       runtimeId,
       group,
       ANALYSIS_BUILD_ID,
     );
-    return state.marker?.version ?? -1;
+    return {
+      version: state.marker?.version ?? -1,
+      revision: state.marker?.revision ?? 0,
+    };
   }
 
   private async publishReadiness(
@@ -1702,7 +1750,7 @@ export class BrowserAnalysisRuntime {
     group: 'base' | 'neural',
     files: number,
     storageGeneration: number | null | undefined,
-    observedMarkerVersion: number | undefined,
+    observedMarker: { version: number; revision: number } | undefined,
   ): Promise<'published' | 'stale' | 'unavailable'> {
     if (typeof this.persistence.publishRuntimeReadiness === 'function') {
       return this.persistence.publishRuntimeReadiness(
@@ -1713,7 +1761,10 @@ export class BrowserAnalysisRuntime {
         undefined,
         ANALYSIS_BUILD_ID,
         storageGeneration,
-        { observedMarkerVersion },
+        {
+          observedMarkerVersion: observedMarker?.version,
+          observedMarkerRevision: observedMarker?.revision,
+        },
       );
     }
     if (typeof this.persistence.saveRuntimeReadiness === 'function') {
@@ -1761,14 +1812,29 @@ export class BrowserAnalysisRuntime {
     }
   }
 
+  /**
+   * Reconcile local readiness with the durable record after an asynchronous
+   * publication. A disposed, cancelled or superseded attempt must not restore
+   * readiness, and a missing/invalid durable record clears local readiness so
+   * this document cannot claim offline readiness it no longer owns.
+   */
   private async recordReadinessVersion(
     groupKey: string,
     runtimeId: string,
     group: 'base' | 'neural' | 'recovery',
+    op?: Operation,
   ): Promise<void> {
     const saved = await this.persistence.loadRuntimeReadiness(runtimeId, group, ANALYSIS_BUILD_ID);
-    if (saved) this.readinessVersions.set(groupKey, saved.version);
-    else this.readinessVersions.delete(groupKey);
+    if (this.disposed || this.runtimeId !== runtimeId || (op && op.controller.signal.aborted)) {
+      return;
+    }
+    if (saved) {
+      this.readinessVersions.set(groupKey, saved.version);
+    } else {
+      this.readinessVersions.delete(groupKey);
+      this.offlineReadyGroups.delete(groupKey);
+      this.readinessInvalidated.add(groupKey);
+    }
   }
 
   private async loadRuntimeModule(op: Operation, name: string): Promise<AnyRecord> {

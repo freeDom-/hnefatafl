@@ -212,6 +212,29 @@ declares a capacity budget and evaluates the measured total; diagnostics add
 allocation sampling, PSS and `smaps` groups that are never enabled in the
 acceptance windows.
 
+## Readiness state model and invariants (Phase 6)
+
+Readiness is derived durable state, never authorization. The following
+identities, revisions and ownership rules bound it.
+
+| Concept | Invariant |
+| --- | --- |
+| Runtime identity | Every pin, readiness record, marker and delivery decision is bound to the exact manifest `runtimeId`. A record for another runtime identity never authorizes delivery or offline readiness. |
+| Application build identity | Pins and readiness are keyed by the content build identity. A build never reuses another build's readiness, and a worker only serves caches for its own build. |
+| Storage generation | The `storage-policy` record carries a monotonic generation and a retired flag. Readiness records, markers and fallback deletions apply only to the active generation; records from a replaced generation are stale no-ops, and a retired generation fails closed. |
+| Published readiness version | Monotonic per (build, runtime, group), written inside the same transaction as the readiness record, and strictly greater than the marker version it supersedes. Only the attempt that owns preparation may publish it. |
+| Corruption-state revision | Monotonic per (runtime, group) inside the single bounded marker record. Every applicable corruption event increments it, even when the group is already invalid at the same readiness version; it is never decremented and never grows beyond one record per group. |
+| Active verification attempt | Identified by its operation and its preparation token. It must observe the applicable marker state before reading any bytes, and it publishes conditionally on that observation. |
+| Preparation ownership | The document holds one token per (runtime, group). Only the token holder releases ownership, so an overlapping or cancelled attempt cannot release a newer attempt's ownership. A deferred repair is bound to the runtime identity, group and storage generation it started in. |
+| Persistent resource verification | Readiness is claimed only after every mandatory file passed size, digest and MIME verification and was admitted to persistent storage under the trusted pin. Historical reuse is not a new cryptographic verification. |
+| In-memory readiness | Derived and non-authoritative. It is cleared on invalidation, disposal, cancellation, a superseded publication, or when the durable record is missing, invalid or unavailable. |
+| Pending repair | Coalesced per (runtime, group, generation); at most one in flight per document; bounded stale-publication retries; offline starts never schedule one. |
+| Storage retirement and reactivation | Retirement makes existing readiness, markers and deletions stale. Reactivation is a new generation; an old record can never become current again. |
+
+Conversely, no readiness, marker or deletion operation is valid when the policy
+is retired, the generation differs, or the record identity (build, runtime,
+group) differs.
+
 ## Readiness invalidation and repair (Phase 6)
 
 Persistent offline readiness is a claim about bytes that passed size, digest and
@@ -239,37 +262,51 @@ Normal first-time cache misses and misses during an in-progress preparation
 (admission lock held or pending) are not corruption, and native
 `CacheStorage.match()` returning `undefined` is handled explicitly.
 
-Readiness is versioned rather than timestamped. Each runtime group has at most
-one bounded corruption marker recording the readiness version observed at
-delivery and the storage generation. A readiness record is current only when it
-is complete, bound to the active generation, not retired, and strictly newer than
-any marker for that generation. The marker is written before any notification and
-the notification throttle is keyed by readiness version, so a known corruption is
-never left authoritatively ready because a client missed a message or a document
-closed. The marker transaction reports success only after it commits; a transient
-abort is retried once and, if the marker still cannot be committed, the worker
-deletes the durable readiness record in a separate transaction so a transient
-write failure cannot leave a corrupt resource authoritatively ready. Where every
-persistence mechanism is unavailable the guarantee is explicitly session-only:
-the worker refuses to serve that resource from cache and each delivery
-re-verifies and rejects corrupt bytes, so no unverified code executes and offline
-analysis fails at delivery, but no durable state can be claimed.
+Readiness is versioned rather than timestamped, and the corruption state has its
+own monotonic revision. Each runtime group has at most one bounded marker
+recording the readiness version observed at delivery, the storage generation and
+a corruption-state revision. A readiness record is current only when it is
+complete, bound to the active generation, not retired, and strictly newer than
+any marker for that generation. A repeated rejection of the same group while it is
+already invalid still increments the revision, so it supersedes a verification
+attempt that started after the previous event; the readiness version alone would
+not distinguish the two.
+
+The marker is written before any notification and the notification throttle is
+keyed by readiness version, so a known corruption is never left authoritatively
+ready because a client missed a message or a document closed. The marker
+transaction reports success only after it commits; a transient abort is retried
+once. A stale observation (newer verified readiness, newer marker, replaced or
+retired generation) is a terminal no-op: it is never retried, deletes nothing and
+notifies nobody. If the marker still cannot be committed because of a genuine
+persistence failure, the worker deletes the durable readiness record in a
+separate transaction that re-checks the active generation, the exact record
+identity and the observed version, so it can never remove newer verified
+readiness or touch a newer generation. Where every persistence mechanism is
+unavailable the guarantee is explicitly session-only: the worker refuses to
+serve that resource from cache and each delivery re-verifies and rejects corrupt
+bytes, so no unverified code executes and offline analysis fails at delivery, but
+no durable state can be claimed.
 
 A repair writes a new readiness version above the marker only if the attempt
-observed the marker state before it read any bytes; a newer marker committed
-during verification makes the publication stale and the attempt is rejected with
-bounded online retries. Obsolete failures are ignored by version and cannot
-invalidate a newer repair. Historical readiness reuse writes nothing and is
-reported as reused, so it never creates evidence of a new verification; the
-historical shortcut re-reads durable readiness after the metadata inspection so
-an invalidation committed during the lookup is not ignored.
+observed both the marker version and revision before it read any bytes; a newer
+applicable marker event during verification makes the publication stale and the
+attempt is rejected with bounded online retries. Obsolete failures are ignored
+by version and revision and cannot invalidate a newer repair. Historical
+readiness reuse writes nothing and is reported as reused, so it never creates
+evidence of a new verification; the historical shortcut re-reads durable
+readiness after the metadata inspection so an invalidation committed during the
+lookup is not ignored.
 
 A document still invalidates its in-memory verification and readiness for the
 affected group, ignores notifications for another runtime identity, build or
-controller generation, and only deletes a durable record at or below the observed
-version. While it owns the group's verification it defers a duplicate repair; its
-conditional publication rejects the attempt if the marker arrived meanwhile. Offline it does not attempt a repair, and the next offline start fails
-closed with a precise missing-resource error. Online it re-runs the existing
+controller generation, and performs fallback deletion only when the worker
+reports a genuine persistence failure and only at or below the observed version
+and active generation. A stale notification is a terminal no-op that leaves a
+newer verified readiness in place. While it owns the group's verification it
+defers a duplicate repair; its conditional publication rejects the attempt if an
+applicable marker event arrived meanwhile. Offline it does not attempt a repair,
+and the next offline start fails closed with a precise missing-resource error. Online it re-runs the existing
 verified preparation and admission path and re-asserts readiness only after
 persistence and an acknowledgement. A missing size or self-digest header is not
 readiness evidence: it takes the full path, which re-verifies the bytes and

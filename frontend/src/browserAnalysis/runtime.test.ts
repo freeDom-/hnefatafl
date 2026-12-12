@@ -2679,9 +2679,17 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
   }
 
   class ReadinessPersistence extends AnalysisPersistence {
-    deleted: Array<{ runtimeId: string; group: string; buildId: string; version?: number }> = [];
+    deleted: Array<{
+      runtimeId: string;
+      group: string;
+      buildId: string;
+      version?: number;
+      generation?: number;
+    }> = [];
     publicationOutcome: 'published' | 'stale' | 'unavailable' = 'published';
     observedMarkers: Array<number | undefined> = [];
+    observedRevisions: Array<number | undefined> = [];
+    durableReadiness: { version: number } | null = { version: 4 };
     override async publishRuntimeReadiness(
       _runtimeId: string,
       _group: 'base' | 'neural' | 'recovery',
@@ -2690,18 +2698,33 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
       _urls?: string[],
       _buildId = '',
       _generation?: number | null,
-      options: { observedMarkerVersion?: number } = {},
+      options: { observedMarkerVersion?: number; observedMarkerRevision?: number } = {},
     ): Promise<'published' | 'stale' | 'unavailable'> {
       this.observedMarkers.push(options.observedMarkerVersion);
+      this.observedRevisions.push(options.observedMarkerRevision);
       return this.publicationOutcome;
+    }
+    override async loadRuntimeReadiness(
+      _runtimeId: string,
+      _group: 'base' | 'neural' | 'recovery',
+      _buildId = '',
+    ): Promise<Awaited<ReturnType<AnalysisPersistence['loadRuntimeReadiness']>>> {
+      return this.durableReadiness as never;
     }
     override async deleteRuntimeReadiness(
       runtimeId: string,
       group: 'base' | 'neural' | 'recovery',
       buildId = '',
       invalidatedVersion?: number,
+      storageGeneration?: number,
     ): Promise<boolean> {
-      this.deleted.push({ runtimeId, group, buildId, version: invalidatedVersion });
+      this.deleted.push({
+        runtimeId,
+        group,
+        buildId,
+        version: invalidatedVersion,
+        generation: storageGeneration,
+      });
       return true;
     }
   }
@@ -2768,14 +2791,9 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
       .mockResolvedValue(undefined);
     const record = failure();
     await internals.processRuntimeResourceFailure(record);
-    expect(persistence.deleted).toEqual([
-      {
-        runtimeId: manifest.runtimeId,
-        group: 'base',
-        buildId: ANALYSIS_BUILD_ID,
-        version: record.version,
-      },
-    ]);
+    // A committed marker is the durable authority: the guarded fallback
+    // deletion is not needed, so newer readiness could never be removed.
+    expect(persistence.deleted).toEqual([]);
     expect(internals.verifiedGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
     expect(internals.offlineReadyGroups.has(`${manifest.runtimeId}:base`)).toBe(false);
     expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
@@ -2824,7 +2842,7 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
       'verifyRuntimeAssets',
     );
     await internals.processRuntimeResourceFailure(failure());
-    expect(persistence.deleted).toHaveLength(1);
+    expect(persistence.deleted).toHaveLength(0);
     expect(internals.readinessInvalidated.has(`${manifest.runtimeId}:base`)).toBe(true);
     expect(repair).not.toHaveBeenCalled();
     await env.runtime.dispose();
@@ -2837,14 +2855,17 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
       env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
       'verifyRuntimeAssets',
     );
-    (internals as unknown as { preparingGroups: Set<string> }).preparingGroups.add(groupKey);
+    const preparingGroups = (internals as unknown as { preparingGroups: Map<string, symbol> })
+      .preparingGroups;
+    preparingGroups.set(groupKey, Symbol(groupKey));
     try {
       await internals.processRuntimeResourceFailure(failure({ path: 'runtime/pyodide.js' }));
     } finally {
-      (internals as unknown as { preparingGroups: Set<string> }).preparingGroups.delete(groupKey);
+      preparingGroups.delete(groupKey);
     }
-    // Mandatory durability still happens; only the duplicate repair is skipped.
-    expect(persistence.deleted).toHaveLength(1);
+    // Mandatory durability still happens (in the worker); only the duplicate
+    // repair is skipped.
+    expect(persistence.deleted).toHaveLength(0);
     expect(internals.readinessInvalidated.has(groupKey)).toBe(true);
     expect(repair).not.toHaveBeenCalled();
     expect(internals.readinessActivity().events.at(-1)?.kind).toBe('deferred');
@@ -2911,6 +2932,116 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     await env.runtime.dispose();
   });
 
+  it('treats a stale worker observation as a terminal no-op', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    const groupKey = `${manifest.runtimeId}:base`;
+    const repair = vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    );
+    internals.verifiedGroups.add(groupKey);
+    internals.offlineReadyGroups.add(groupKey);
+    await internals.processRuntimeResourceFailure(
+      failure({ invalidation: 'stale', reason: 'obsolete-observation' }),
+    );
+    expect(persistence.deleted).toHaveLength(0);
+    expect(repair).not.toHaveBeenCalled();
+    // The newer verified readiness is preserved, not cleared by an obsolete
+    // notification.
+    expect(internals.offlineReadyGroups.has(groupKey)).toBe(true);
+    expect(internals.verifiedGroups.has(groupKey)).toBe(true);
+    expect(internals.readinessActivity().events.at(-1)?.kind).toBe('ignored');
+    await env.runtime.dispose();
+  });
+
+  it('falls back to a generation-guarded readiness deletion only on persistence failure', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    ).mockResolvedValue(undefined);
+    await internals.processRuntimeResourceFailure(
+      failure({ invalidation: 'unavailable', readinessDeleted: false }),
+    );
+    expect(persistence.deleted).toEqual([
+      {
+        runtimeId: manifest.runtimeId,
+        group: 'base',
+        buildId: ANALYSIS_BUILD_ID,
+        version: 4,
+        generation: 3,
+      },
+    ]);
+    await env.runtime.dispose();
+  });
+
+  it('does not repeat a deletion the worker already committed', async () => {
+    const { env, internals, persistence } = await runtimeWithReadiness();
+    vi.spyOn(
+      env.runtime as unknown as { verifyRuntimeAssets: () => Promise<void> },
+      'verifyRuntimeAssets',
+    ).mockResolvedValue(undefined);
+    await internals.processRuntimeResourceFailure(
+      failure({ invalidation: 'unavailable', readinessDeleted: true }),
+    );
+    expect(persistence.deleted).toHaveLength(0);
+    await env.runtime.dispose();
+  });
+
+  it('clears local readiness when the durable record is missing after publication', async () => {
+    const runtimeCache = {
+      hasExpectedFiles: async () => true,
+      prepare: async (
+        _id: string,
+        files: Array<{ path: string }>,
+        load: (file: { path: string }) => Promise<ArrayBuffer | null>,
+      ) => {
+        const verified = new Set<string>();
+        for (const file of files) {
+          const bytes = await load(file as never);
+          if (bytes) verified.add(file.path);
+        }
+        return { admitted: true, complete: true, verified };
+      },
+      retainIdentities: async () => undefined,
+      whenSettled: async () => undefined,
+      outstanding: 0,
+    };
+    const { env, internals, persistence } = await runtimeWithReadiness({ runtimeCache });
+    const groupKey = `${manifest.runtimeId}:base`;
+    persistence.durableReadiness = null;
+    (internals as unknown as { activeLeaseHeld: boolean }).activeLeaseHeld = true;
+    internals.verifiedGroups.delete(groupKey);
+    internals.offlineReadyGroups.delete(groupKey);
+    const op = internals.begin(null);
+    try {
+      await internals.verifyRuntimeAssets(op, 'base');
+    } finally {
+      internals.finish(op);
+    }
+    expect(internals.offlineReadyGroups.has(groupKey)).toBe(false);
+    expect(internals.readinessInvalidated.has(groupKey)).toBe(true);
+    expect(internals.readinessActivity().readinessVersions[groupKey]).toBeUndefined();
+    await env.runtime.dispose();
+  });
+
+  it('never releases preparation ownership held by another attempt', async () => {
+    const { env, internals } = await runtimeWithReadiness();
+    const groupKey = `${manifest.runtimeId}:base`;
+    const internalsWithTokens = internals as unknown as {
+      beginPreparing: (key: string) => symbol;
+      endPreparing: (key: string, token: symbol) => boolean;
+      ownsPreparing: (key: string) => boolean;
+    };
+    const first = internalsWithTokens.beginPreparing(groupKey);
+    const second = internalsWithTokens.beginPreparing(groupKey);
+    expect(internalsWithTokens.endPreparing(groupKey, first)).toBe(false);
+    expect(internalsWithTokens.ownsPreparing(groupKey)).toBe(true);
+    expect(internalsWithTokens.endPreparing(groupKey, second)).toBe(true);
+    expect(internalsWithTokens.ownsPreparing(groupKey)).toBe(false);
+    await env.runtime.dispose();
+  });
+
   it('accepts only controlling-worker messages through the window listener', async () => {
     const { env, persistence, listeners } = await runtimeWithReadiness();
     const repair = vi
@@ -2929,7 +3060,7 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     expect(persistence.deleted).toHaveLength(0);
     const fromController = { data: delivered, source: controller } as unknown as Event;
     for (const listener of [...listeners]) listener(fromController);
-    await vi.waitFor(() => expect(persistence.deleted).toHaveLength(1));
+    await vi.waitFor(() => expect(repair).toHaveBeenCalledTimes(1));
     expect(repair).toHaveBeenCalledTimes(1);
     await env.runtime.dispose();
   });

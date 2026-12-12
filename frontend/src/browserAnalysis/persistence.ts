@@ -121,6 +121,13 @@ interface CorruptionRecord {
   group: 'base' | 'neural' | 'recovery';
   /** Readiness version that was current when the corrupt bytes were rejected. */
   version: number;
+  /**
+   * Monotonic corruption-state revision for this runtime group. A repeated
+   * corruption at the same readiness version still advances the revision so it
+   * supersedes verification attempts that started after the previous event.
+   * Absent in records written before the revision field existed; treated as 0.
+   */
+  revision?: number;
   storageGeneration: number;
   path: string;
   reason: string;
@@ -159,14 +166,23 @@ export function nextReadinessVersion(
 /**
  * A verification attempt observed the marker state before it read any bytes.
  * If a newer marker was committed while that attempt was running, the attempt's
- * verification predates the corruption and must not publish readiness.
+ * verification predates the corruption and must not publish readiness. Both the
+ * readiness version and the corruption-state revision take part in the
+ * comparison: a repeated corruption at the same readiness version advances only
+ * the revision, and must still supersede an in-flight attempt.
  */
 export function readinessPublicationSuperseded(
-  observedMarkerVersion: number | undefined,
-  marker: Pick<CorruptionRecord, 'version'> | null | undefined,
+  observed: { version: number | undefined; revision?: number | undefined } | number | undefined,
+  marker: Pick<CorruptionRecord, 'version' | 'revision'> | null | undefined,
 ): boolean {
-  if (observedMarkerVersion === undefined) return false;
-  return (marker?.version ?? -1) > observedMarkerVersion;
+  if (observed === undefined) return false;
+  const observedVersion = typeof observed === 'number' ? observed : observed.version;
+  const observedRevision = typeof observed === 'number' ? undefined : observed.revision;
+  if (observedVersion === undefined) return Boolean(marker);
+  if (!marker) return false;
+  if (marker.version > observedVersion) return true;
+  if (observedRevision === undefined) return false;
+  return (marker.revision ?? 0) > observedRevision;
 }
 
 interface EpochRecord {
@@ -499,7 +515,7 @@ export class AnalysisPersistence {
     urls?: string[],
     buildId = '',
     storageGeneration?: number | null,
-    options: { observedMarkerVersion?: number } = {},
+    options: { observedMarkerVersion?: number; observedMarkerRevision?: number } = {},
   ): Promise<boolean> {
     const outcome = await this.publishRuntimeReadiness(
       runtimeId,
@@ -528,7 +544,7 @@ export class AnalysisPersistence {
     urls?: string[],
     buildId = '',
     storageGeneration?: number | null,
-    options: { observedMarkerVersion?: number } = {},
+    options: { observedMarkerVersion?: number; observedMarkerRevision?: number } = {},
   ): Promise<'published' | 'stale' | 'unavailable'> {
     if (!complete || storageGeneration === null) return 'unavailable';
     if (urls && urls.length > RECOVERY_INVENTORY_LIMIT) return 'unavailable';
@@ -552,7 +568,15 @@ export class AnalysisPersistence {
           store.get(this.corruptionKey(runtimeId, group, buildId)),
         ),
       ]);
-      if (readinessPublicationSuperseded(options.observedMarkerVersion, marker)) {
+      if (
+        readinessPublicationSuperseded(
+          {
+            version: options.observedMarkerVersion,
+            revision: options.observedMarkerRevision,
+          },
+          marker,
+        )
+      ) {
         tx.abort();
         return 'stale';
       }
@@ -662,6 +686,7 @@ export class AnalysisPersistence {
     group: 'base' | 'neural' | 'recovery',
     buildId = '',
     invalidatedVersion?: number,
+    storageGeneration?: number,
   ): Promise<boolean> {
     const db = await this.db();
     if (!db) return false;
@@ -669,17 +694,32 @@ export class AnalysisPersistence {
       const tx = db.transaction(METADATA, 'readwrite');
       const store = tx.objectStore(METADATA);
       const key = this.readinessKey(runtimeId, group, buildId);
-      const record = await requestResult<ReadinessRecord | undefined>(store.get(key));
+      const [policy, record] = await Promise.all([
+        readStoragePolicy(store),
+        requestResult<ReadinessRecord | undefined>(store.get(key)),
+      ]);
+      if (!policy || policy.retired) {
+        tx.abort();
+        return false;
+      }
+      if (storageGeneration !== undefined && policy.generation !== storageGeneration) {
+        tx.abort();
+        return false;
+      }
       if (
         !record ||
         record.runtimeId !== runtimeId ||
         record.group !== group ||
-        record.buildId !== buildId
+        record.buildId !== buildId ||
+        (record.storageGeneration ?? 0) !== policy.generation
       ) {
+        // Nothing applicable to delete in the active generation.
         tx.abort();
         return false;
       }
       if (typeof invalidatedVersion === 'number' && record.version > invalidatedVersion) {
+        // A completed repair published newer verified readiness; a late
+        // observation must not delete it.
         tx.abort();
         return false;
       }

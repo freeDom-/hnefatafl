@@ -475,6 +475,8 @@ export interface AnalysisRuntimeResourceFailure {
   /** Readiness version that was current when the rejected bytes were observed. */
   version: number;
   invalidation?: 'recorded' | 'stale' | 'unavailable';
+  /** Worker-side fallback readiness deletion outcome (RR02). */
+  readinessDeleted?: boolean;
   sha256: string | null;
   bytes: number | null;
   build: string;

@@ -1471,6 +1471,154 @@ if (corruptMetadataEntry) {
     repaired?.notifications ?? null,
   );
 
+  // SS01/SS02: exercise the worker's real IndexedDB transactions. Repeated
+  // corruption at the same readiness version must advance the corruption-state
+  // revision; an obsolete observation or a newer verified readiness must make
+  // the invalidation and the fallback deletion terminal stale no-ops.
+  const transactionalState = await offlinePage.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("hnefatafl-browser-analysis");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const records = await new Promise((resolve, reject) => {
+      const tx = db.transaction("metadata");
+      const read = tx.objectStore("metadata").getAll();
+      read.onsuccess = () => resolve(read.result);
+      read.onerror = () => reject(read.error);
+    });
+    db.close();
+    const readiness = records.find(
+      (record) => String(record.key).startsWith("ready:") && record.group === "base",
+    );
+    const marker = records.find(
+      (record) => String(record.key).startsWith("corrupt:") && record.group === "base",
+    );
+    return {
+      runtimeId: readiness?.runtimeId ?? null,
+      generation: readiness?.storageGeneration ?? null,
+      readinessVersion: readiness?.version ?? null,
+      markerRevision: marker?.revision ?? 0,
+    };
+  });
+  const swWorkers = context
+    .serviceWorkers()
+    .filter((worker) => new URL(worker.url()).pathname === "/analysis-sw.js");
+  let transactional = null;
+  if (
+    transactionalState.runtimeId &&
+    Number.isInteger(transactionalState.readinessVersion) &&
+    swWorkers.length === 1
+  ) {
+    transactional = await swWorkers[0].evaluate(async (state) => {
+      const api = self.__analysisSwAccountingTest;
+      const base = {
+        runtimeId: state.runtimeId,
+        group: "base",
+        path: "runtime/pyodide.asm.wasm",
+        reason: "probe-second-corruption",
+        pin: { sha256: null, bytes: null },
+      };
+      const observedAtStart = await api.readinessSnapshot(state.runtimeId, "base");
+      const obsolete = await api.recordRuntimeCorruption({
+        ...base,
+        version: state.readinessVersion - 1,
+        storageGeneration: state.generation,
+      });
+      const afterObsolete = await api.readinessSnapshot(state.runtimeId, "base");
+      const first = await api.recordRuntimeCorruption({
+        ...base,
+        version: state.readinessVersion,
+        storageGeneration: state.generation,
+      });
+      const afterFirst = await api.readinessSnapshot(state.runtimeId, "base");
+      const second = await api.recordRuntimeCorruption({
+        ...base,
+        version: state.readinessVersion,
+        storageGeneration: state.generation,
+      });
+      const afterSecond = await api.readinessSnapshot(state.runtimeId, "base");
+      const guardedDeletion = await api.deleteReadinessRecord(state.runtimeId, "base", {
+        version: state.readinessVersion - 1,
+        generation: state.generation,
+      });
+      const afterDeletion = await api.readinessSnapshot(state.runtimeId, "base");
+      const obsoleteGeneration = await api.recordRuntimeCorruption({
+        ...base,
+        version: state.readinessVersion,
+        storageGeneration: state.generation + 1,
+      });
+      const staleDeletion = await api.deleteReadinessRecord(state.runtimeId, "base", {
+        version: state.readinessVersion,
+        generation: state.generation + 1,
+      });
+      return {
+        observedAtStart: Boolean(observedAtStart?.record),
+        obsolete,
+        revisionBefore: observedAtStart?.marker?.revision ?? 0,
+        revisionAfterObsolete: afterObsolete?.marker?.revision ?? 0,
+        first,
+        revisionAfterFirst: afterFirst?.marker?.revision ?? 0,
+        second,
+        revisionAfterSecond: afterSecond?.marker?.revision ?? 0,
+        markerKey: afterSecond?.marker?.key ?? null,
+        guardedDeletion,
+        readinessPreserved: Boolean(afterDeletion?.record),
+        obsoleteGeneration,
+        staleDeletion,
+      };
+    }, transactionalState);
+    // Remove the probe marker again so the following cold restart observes the
+    // genuinely repaired readiness from the preceding analysis.
+    if (transactional?.markerKey) {
+      await offlinePage.evaluate(async (key) => {
+        const db = await new Promise((resolve, reject) => {
+          const request = indexedDB.open("hnefatafl-browser-analysis");
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction("metadata", "readwrite");
+          tx.objectStore("metadata").delete(key);
+          tx.oncomplete = () => resolve(null);
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      }, transactional.markerKey);
+    }
+  }
+  check(
+    "an obsolete corruption observation is a terminal no-op",
+    Boolean(
+      transactional &&
+        transactional.obsolete === "stale" &&
+        transactional.revisionAfterObsolete === transactional.revisionBefore,
+    ),
+    transactional,
+  );
+  check(
+    "repeated corruption advances the corruption-state revision monotonically",
+    Boolean(
+      transactional &&
+        transactional.first === "recorded" &&
+        transactional.second === "recorded" &&
+        transactional.revisionAfterFirst === transactional.revisionBefore + 1 &&
+        transactional.revisionAfterSecond === transactional.revisionBefore + 2,
+    ),
+    transactional,
+  );
+  check(
+    "guarded fallback deletion preserves newer verified readiness and generations",
+    Boolean(
+      transactional &&
+        transactional.guardedDeletion === "stale" &&
+        transactional.readinessPreserved === true &&
+        transactional.obsoleteGeneration === "stale" &&
+        transactional.staleDeletion === "stale",
+    ),
+    transactional,
+  );
+
   // A delivery rejection with no live analysis document must still invalidate
   // durable readiness. A bare controlled page fetches the runtime asset, closes,
   // and a new document observes the durable marker without any repair tab.

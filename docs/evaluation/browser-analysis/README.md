@@ -1226,7 +1226,7 @@ runtime asset fetched by a second document; the readiness/repair probe passes
 delivery deadlock, repair above the marker and a cold offline restart. The core
 matrix is 225/225. The diagnostic recorded zero spurious invalidations during
 normal preparation.
-[Readiness/repair probe](evidence/browser-analysis-phase6-rr-readiness-repair-6982edd-2026-12-07.json.gz)
+[Readiness/repair probe](evidence/browser-analysis-phase6-rr-readiness-repair-6982ed6-2026-12-07.json.gz)
 
 ### RR02 failed invalidation is explicit and recoverable
 
@@ -1275,7 +1275,7 @@ total.
 
 | Metric | 10 minutes | 30 minutes |
 | --- | --- | --- |
-| Measured window | [602.134 s](evidence/browser-analysis-phase6-rr-memory-10m-6982edd-2026-12-07.json.gz) | [1,801.036 s](evidence/browser-analysis-phase6-rr-memory-30m-6982edd-2026-12-07.json.gz) |
+| Measured window | [602.134 s](evidence/browser-analysis-phase6-rr-memory-10m-6982ed6-2026-12-07.json.gz) | [1,801.036 s](evidence/browser-analysis-phase6-rr-memory-30m-6982ed6-2026-12-07.json.gz) |
 | RSS baseline → peak and growth limit | 903.77 → 1,351.93 MB (+448.15, limit 225.94 MB) | 898.88 → 1,364.01 MB (+465.13, limit 224.72 MB) |
 | RSS early → late mean | 904.3 → 917.3 MB | 905.3 → 879.6 MB |
 | Page heap growth / limit | +4.86 / 1.76 MB | +4.31 / 1.78 MB |
@@ -1294,7 +1294,7 @@ proposal remains a proposal; no limit or validator was changed.
 
 ### RR06 regression matrix and remaining lifecycle validation
 
-| Production scenario on `6982edd` | Result |
+| Production scenario on `6982ed6` | Result |
 | --- | ---: |
 | Seven-scenario core matrix (including corruption, documentless and lock-held repair checks) | **225/225** |
 | Genuine receipt lifecycle and local/server exclusion | **53/53** |

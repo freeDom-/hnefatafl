@@ -284,25 +284,45 @@ async function recordRuntimeCorruption({
       let aborted = 'unavailable';
       let policy = null;
       let marker = null;
+      let readiness = null;
       let reads = 0;
       const decide = () => {
-        if (++reads < 2) return;
+        if (++reads < 3) return;
         if (!policy || policy.retired || policy.generation !== storageGeneration) {
+          // An obsolete worker, or a generation that was retired/replaced, must
+          // not write into newer state.
           aborted = 'stale';
           tx.abort();
           return;
         }
         if (marker && marker.version > version) {
+          // A marker was written for a later readiness basis than this
+          // observation; the observation is obsolete.
           aborted = 'stale';
           tx.abort();
           return;
         }
+        if (
+          readiness &&
+          (readiness.storageGeneration ?? 0) === policy.generation &&
+          readiness.version > version
+        ) {
+          // A verified repair published newer readiness after this observation.
+          aborted = 'stale';
+          tx.abort();
+          return;
+        }
+        // Every applicable corruption event advances the corruption-state
+        // revision, even when the group is already invalid at the same
+        // readiness version, so a repeated corruption cannot disappear behind
+        // an unchanged readiness version.
         store.put({
           key: corruptionKey(runtimeId, group),
           runtimeId,
           buildId: BUILD,
           group,
           version,
+          revision: (Number.isSafeInteger(marker?.revision) ? marker.revision : 0) + 1,
           storageGeneration,
           path,
           reason,
@@ -322,6 +342,11 @@ async function recordRuntimeCorruption({
         marker = markerRequest.result ?? null;
         decide();
       };
+      const readinessRequest = store.get(readinessKey(runtimeId, group));
+      readinessRequest.onsuccess = () => {
+        readiness = readinessRequest.result ?? null;
+        decide();
+      };
       tx.oncomplete = () => resolve(scheduled ? 'recorded' : 'unavailable');
       tx.onabort = () =>
         resolve(aborted === 'stale' ? 'stale' : scheduled ? 'aborted' : 'unavailable');
@@ -336,31 +361,66 @@ async function recordRuntimeCorruption({
  * When the marker cannot be committed, the readiness record is the remaining
  * durable authority for that group. Delete it in its own transaction so a
  * transient write failure does not leave a corrupt resource authoritatively
- * ready. Returns true only when the deletion committed for the active
- * generation.
+ * ready. The transaction checks the active generation, the exact record
+ * identity and the observed readiness version, so an obsolete observation can
+ * never delete newer verified readiness or touch a newer generation. Returns
+ * 'deleted' only after the deletion commits.
  */
-async function deleteReadinessRecord(runtimeId, group) {
+async function deleteReadinessRecord(runtimeId, group, { version, generation }) {
   try {
     const database = await openPolicyDatabase();
     return await new Promise((resolve) => {
       const tx = database.transaction('metadata', 'readwrite');
       const store = tx.objectStore('metadata');
       let scheduled = false;
-      const policyRequest = store.get(STORAGE_POLICY_KEY);
-      policyRequest.onsuccess = () => {
-        const policy = policyRequest.result;
-        if (!policy || policy.retired) {
+      let aborted = 'unavailable';
+      let policy = null;
+      let record = null;
+      let reads = 0;
+      const decide = () => {
+        if (++reads < 2) return;
+        if (!policy || policy.retired || policy.generation !== generation) {
+          aborted = 'stale';
+          tx.abort();
+          return;
+        }
+        if (
+          !record ||
+          record.runtimeId !== runtimeId ||
+          record.group !== group ||
+          record.buildId !== BUILD ||
+          (record.storageGeneration ?? 0) !== policy.generation
+        ) {
+          // Nothing applicable to delete in the active generation.
+          aborted = 'stale';
+          tx.abort();
+          return;
+        }
+        if (Number.isSafeInteger(version) && record.version > version) {
+          // A completed repair published newer verified readiness.
+          aborted = 'stale';
           tx.abort();
           return;
         }
         store.delete(readinessKey(runtimeId, group));
         scheduled = true;
       };
-      tx.oncomplete = () => resolve(scheduled);
-      tx.onabort = tx.onerror = () => resolve(false);
+      const policyRequest = store.get(STORAGE_POLICY_KEY);
+      policyRequest.onsuccess = () => {
+        policy = policyRequest.result ?? { generation: 0, retired: false };
+        decide();
+      };
+      const recordRequest = store.get(readinessKey(runtimeId, group));
+      recordRequest.onsuccess = () => {
+        record = recordRequest.result ?? null;
+        decide();
+      };
+      tx.oncomplete = () => resolve(scheduled ? 'deleted' : 'unavailable');
+      tx.onabort = () => resolve(aborted === 'stale' ? 'stale' : 'aborted');
+      tx.onerror = () => resolve('unavailable');
     });
   } catch {
-    return false;
+    return 'unavailable';
   }
 }
 
@@ -754,10 +814,9 @@ async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version
     reason,
     pin,
   });
-  let readinessDeleted = false;
-  if (invalidation !== 'recorded') {
-    // Retry once for a transient transaction abort, then fall back to removing
-    // the durable readiness record this marker would have invalidated.
+  if (invalidation === 'aborted') {
+    // Retry once for a transient transaction abort only. A stale observation is
+    // a terminal no-op and must never be retried into newer state.
     invalidation = await recordRuntimeCorruption({
       runtimeId,
       group,
@@ -767,11 +826,22 @@ async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version
       reason,
       pin,
     });
-    if (invalidation !== 'recorded') {
-      readinessDeleted = await deleteReadinessRecord(runtimeId, group);
-    }
   }
-  if (invalidation === 'recorded') {
+  // A stale invalidation means a newer marker or a newer verified readiness
+  // already superseded this observation: nothing may be deleted or notified.
+  if (invalidation === 'stale') return 'stale';
+  let readinessOutcome = 'not-needed';
+  if (invalidation === 'aborted' || invalidation === 'unavailable') {
+    // A genuine persistence failure: fall back to the version- and
+    // generation-guarded deletion of the durable readiness record.
+    readinessOutcome = await deleteReadinessRecord(runtimeId, group, {
+      version,
+      generation: GENERATION,
+    });
+    if (readinessOutcome === 'stale') return 'stale';
+  }
+  const readinessDeleted = readinessOutcome === 'deleted';
+  if (invalidation === 'recorded' || readinessDeleted) {
     invalidatedResources.delete(runtimeId + ':' + path);
   } else {
     // Session-only guard: never serve this resource from cache in this worker.
@@ -792,6 +862,7 @@ async function invalidateRuntimeResource({ runtimeId, path, pin, reason, version
     reason,
     version,
     invalidation,
+    readinessOutcome,
     readinessDeleted,
     sha256: typeof pin?.sha256 === 'string' ? pin.sha256 : null,
     bytes: Number.isSafeInteger(pin?.bytes) ? pin.bytes : null,

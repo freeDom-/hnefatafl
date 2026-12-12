@@ -416,6 +416,34 @@ describe('analysis service-worker durable corruption markers', () => {
     expect(await worker(true, newer.indexedDB).api.recordRuntimeCorruption(base)).toBe('stale');
   });
 
+  it('advances the corruption revision on a repeated event at the same readiness version', async () => {
+    const { store, indexedDB } = fakeIndexedDb();
+    store.set(policy.key, policy);
+    const { api } = worker(true, indexedDB);
+    expect(await api.recordRuntimeCorruption(base)).toBe('recorded');
+    const first = store.get('corrupt:testbuild:0123456789abcdef:base') as Record<string, unknown>;
+    expect(first).toMatchObject({ version: 3, revision: 1 });
+    // The group is already invalid at the same readiness version; the second
+    // applicable event must still advance the corruption-state revision.
+    expect(await api.recordRuntimeCorruption(base)).toBe('recorded');
+    const second = store.get('corrupt:testbuild:0123456789abcdef:base') as Record<string, unknown>;
+    expect(second).toMatchObject({ version: 3, revision: 2 });
+    expect(await api.recordRuntimeCorruption(base)).toBe('recorded');
+    const third = store.get('corrupt:testbuild:0123456789abcdef:base') as Record<string, unknown>;
+    expect(third).toMatchObject({ version: 3, revision: 3 });
+  });
+
+  it('does not invalidate newer verified readiness with an obsolete observation', async () => {
+    const { store, indexedDB } = fakeIndexedDb();
+    store.set(policy.key, policy);
+    store.set(ready(5).key, ready(5));
+    const { api } = worker(true, indexedDB);
+    // An observation based on readiness version 3 is obsolete once version 5
+    // was verified.
+    expect(await api.recordRuntimeCorruption(base)).toBe('stale');
+    expect(store.has('corrupt:testbuild:0123456789abcdef:base')).toBe(false);
+  });
+
   it('falls back to deleting the durable readiness record when the marker fails', async () => {
     const { store, indexedDB } = fakeIndexedDb({ abortPut: true });
     store.set(policy.key, policy);
@@ -426,22 +454,66 @@ describe('analysis service-worker durable corruption markers', () => {
     expect(await api.invalidateRuntimeResource(base)).toBe('aborted');
     expect(store.has(ready(3).key)).toBe(false);
     expect(received).toHaveLength(1);
-    expect(received[0]).toMatchObject({ invalidation: 'aborted', readinessDeleted: true });
-    expect(api.invalidatedResources.has('0123456789abcdef:runtime/pyodide.asm.wasm')).toBe(true);
+    expect(received[0]).toMatchObject({
+      invalidation: 'aborted',
+      readinessOutcome: 'deleted',
+      readinessDeleted: true,
+    });
+    expect(api.invalidatedResources.has('0123456789abcdef:runtime/pyodide.asm.wasm')).toBe(false);
   });
 
-  it('deletes readiness only for the active generation', async () => {
+  it('treats a stale invalidation as a terminal no-op without deleting or notifying', async () => {
+    const { store, indexedDB } = fakeIndexedDb();
+    store.set(policy.key, policy);
+    store.set(ready(9).key, ready(9));
+    const { api, clients } = worker(true, indexedDB);
+    const received: any[] = [];
+    clients.push({ postMessage: (message: unknown) => received.push(message) });
+    expect(await api.invalidateRuntimeResource(base)).toBe('stale');
+    expect(store.has(ready(9).key)).toBe(true);
+    expect(received).toHaveLength(0);
+    expect(api.invalidatedResources.has('0123456789abcdef:runtime/pyodide.asm.wasm')).toBe(false);
+  });
+
+  it('deletes readiness only for the active generation and an applicable version', async () => {
     const retired = fakeIndexedDb();
     retired.store.set(policy.key, { ...policy, retired: true });
     expect(
-      await worker(true, retired.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base'),
-    ).toBe(false);
+      await worker(true, retired.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base', {
+        version: 3,
+        generation: 0,
+      }),
+    ).toBe('stale');
+
+    const replaced = fakeIndexedDb();
+    replaced.store.set(policy.key, { ...policy, generation: 1 });
+    expect(
+      await worker(true, replaced.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base', {
+        version: 3,
+        generation: 0,
+      }),
+    ).toBe('stale');
+
+    const newer = fakeIndexedDb();
+    newer.store.set(policy.key, policy);
+    newer.store.set(ready(5).key, ready(5));
+    expect(
+      await worker(true, newer.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base', {
+        version: 3,
+        generation: 0,
+      }),
+    ).toBe('stale');
+    expect(newer.store.has(ready(5).key)).toBe(true);
+
     const active = fakeIndexedDb();
     active.store.set(policy.key, policy);
     active.store.set(ready(3).key, ready(3));
     expect(
-      await worker(true, active.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base'),
-    ).toBe(true);
+      await worker(true, active.indexedDB).api.deleteReadinessRecord('0123456789abcdef', 'base', {
+        version: 3,
+        generation: 0,
+      }),
+    ).toBe('deleted');
     expect(active.store.has(ready(3).key)).toBe(false);
   });
 });
