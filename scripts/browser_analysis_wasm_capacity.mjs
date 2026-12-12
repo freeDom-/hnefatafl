@@ -582,6 +582,11 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       }
       if (type === 'worker' || type === 'shared_worker') {
         if (ANALYSIS_RUNTIME_URL.test(targetInfo.url ?? '')) observedAnalysisTarget = true;
+        // Enable nested-worker auto-attach before installing or resuming. A
+        // worker that is already executing can still create children during the
+        // install round-trips; enabling first is what makes those children
+        // paused before their first script.
+        await enableAutoAttach(sessionId, nestedAttachFailures);
         if (targets.has(targetInfo.targetId)) {
           // Duplicate attachment session. It proves early instrumentation only
           // when this session is genuinely paused and the install performed
@@ -601,8 +606,6 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
         }
         const installed = await install(sessionId, targetInfo.targetId, waitingForDebugger);
         record(sessionId, targetInfo, installed);
-        // Nested workers of this worker are also paused before their first script.
-        await enableAutoAttach(sessionId, nestedAttachFailures);
         if (waitingForDebugger) await resume(sessionId);
         // The paused-context install can precede the realm's final execution
         // context. Record a separate post-resume attempt so a replaced context
@@ -864,6 +867,21 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
           );
           return current ? 'post-start' : 'unverified';
         };
+        if (
+          !latestReports.get(target.targetId)?.report &&
+          !attempts.some(successful) &&
+          (target.retries ?? 0) < 2
+        ) {
+          // A target attached during teardown or a context replacement can have
+          // its first install race the execution context. Retry the install a
+          // bounded number of times; a genuinely dead realm still reports
+          // incomplete and is never counted as observed.
+          target.retries = (target.retries ?? 0) + 1;
+          const retry = await install(target.sessionId, target.targetId, false);
+          appendAttempt(target, retry);
+          void requestReport(target);
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
         const failedAttempt = attempts.find(
           (attempt) => attempt.installError && !attempt.paused,
         );
