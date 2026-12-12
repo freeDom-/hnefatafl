@@ -22,6 +22,17 @@ const budgets = {
 };
 const comparisonLimit = (baseline) => Math.max(MiB, baseline * 0.25);
 
+const DOCUMENT_LIFECYCLE = {
+  "warm offline recovery": "preserved",
+  "cancellation and disposal": "preserved",
+  "cold neural model restoration": "replaced",
+  "runtime replacement": "preserved",
+  "native quota pressure and exact-grant repair": "preserved",
+  "signed expiry": "preserved",
+  "genuine session revocation and reacquisition": "preserved",
+  "policy retirement and reactivation": "preserved",
+};
+
 async function processRss(processInfo) {
   const values = await Promise.all(
     processInfo.map(async ({ id, type, cpuTime }) => {
@@ -384,6 +395,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     const record = {
       name,
       started_ms: Math.round(performance.now() - started),
+      document: DOCUMENT_LIFECYCLE[name] ?? "preserved",
     };
     evidence.transitions.push(record);
     try {
@@ -792,6 +804,25 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     samples: evidence.samples,
     unavailable_metrics: evidence.unavailableMetrics,
   });
+  // Non-authoritative multidimensional evaluation over identical samples. The
+  // legacy acceptance above remains the only authoritative memory gate until
+  // the owner explicitly approves the proposed profile.
+  if (typeof api.validateProposed === "function") {
+    evidence.proposedAcceptance = api.validateProposed({
+      profile,
+      warmup_ms: warmup,
+      duration_ms: evidence.duration_ms,
+      budgets,
+      samples: evidence.samples,
+      transitions: evidence.transitions,
+      sampling: evidence.sampling,
+      work: evidence.work,
+      progress: evidence.progress,
+      wasmCapacity: evidence.wasmCapacity,
+      unavailable_metrics: evidence.unavailableMetrics,
+      afterDisposal: evidence.afterDisposal,
+    });
+  }
   api.check(
     profile + " meets the established measurable sustained-memory gates",
     evidence.acceptance.structural_ok,

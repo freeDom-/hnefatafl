@@ -1373,6 +1373,11 @@ def main() -> int:
     parser.add_argument(
         "--phase6", action="store_true", help="Validate a production lifecycle sample"
     )
+    parser.add_argument(
+        "--proposed",
+        action="store_true",
+        help="Evaluate the non-authoritative multidimensional acceptance profile",
+    )
     args = parser.parse_args()
     try:
         report = json.load(sys.stdin) if args.report == Path("-") else _read_json(args.report)
@@ -1391,12 +1396,19 @@ def main() -> int:
             args.output.write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result, indent=2))
         return 1
-    result = validate_phase6_sustained(report) if args.phase6 else validate_report(report)
+    if args.proposed:
+        from memory_acceptance_v2 import evaluate
+
+        result = evaluate(report)
+    else:
+        result = validate_phase6_sustained(report) if args.phase6 else validate_report(report)
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
     if not result["structural_ok"]:
         return 1
+    if args.proposed:
+        return 0
     return 0 if result["acceptance_ok"] else 2
 
 

@@ -4,6 +4,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
+import { availableParallelism, cpus, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -2600,6 +2601,55 @@ async function memoryScenario(evidence, profile) {
           "genuine server-only storage retirement",
         ),
       waitForReactivation,
+      validateProposed: (sample) => {
+        const path = join(root, "spikes/browser_offline/memory_validation.py");
+        const evaluation = {
+          ...sample,
+          identity: {
+            application: {
+              revision: build.revision,
+              fingerprint: build.fingerprint,
+            },
+            probe: {
+              name: PROBE,
+              profile: "sustained-memory",
+            },
+            runtime: { runtime_id: runtimeId ?? null },
+            model: {
+              publication_id: report.fixture?.model?.publication ?? null,
+              sha256: report.fixture?.model?.sha256 ?? null,
+            },
+            environment: {
+              ...report.environment,
+              browser: report.environment.browser,
+            },
+            host: {
+              platform: process.platform,
+              arch: process.arch,
+              cpus: cpus().length,
+              available_parallelism: availableParallelism(),
+              cpu_model: cpus()[0]?.model ?? null,
+              total_memory_bytes: totalmem(),
+            },
+          },
+        };
+        const { status, stdout, stderr, error } = spawnSync(
+          python,
+          [path, "-", "--proposed"],
+          {
+            encoding: "utf8",
+            input: JSON.stringify(evaluation),
+            maxBuffer: 32 * 1024 * 1024,
+          },
+        );
+        if (error || status !== 0 || !stdout) {
+          throw new Error(
+            "Proposed sustained-memory evaluation failed to run: " +
+              (error ?? stderr),
+          );
+        }
+        return JSON.parse(stdout);
+      },
       validate: (sample) => {
         const path = join(root, "spikes/browser_offline/memory_validation.py");
         const { status, stdout, stderr, error } = spawnSync(
