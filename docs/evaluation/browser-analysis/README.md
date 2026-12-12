@@ -1315,6 +1315,169 @@ suite continues to validate the deployment and snapshot mechanism (10/10). Those
 gates stay open with this precise limitation; no reverse migration or production
 data change was performed.
 
-Keep Phase 6 open: the peak-growth acceptance gate, the two-build worker rerun,
-the genuine Phase 5 browser rollback and the external gates above remain
+## Phase 6 finalization — S1 readiness correctness, cross-build lifecycle and memory model
+
+Final production runs used application revision
+`f5a610dfcb2587147be68f9fa4f019353f5e7377` (frontend `40e25e6`, distribution
+fingerprint recorded in each report). Chromium 156.0.8078.4, Node 22.23.4,
+Python 3.12.16. Later commits change probe scripts, tests and documentation
+only; the frontend fingerprint is unchanged.
+
+### S1 — final readiness-state correctness
+
+The canonical [state model](../../development/browser-analysis.md#readiness-state-model-and-invariants-phase-6)
+now names every identity, revision, ownership rule and transition. The
+following defects were corrected and regression-tested.
+
+| Requirement | Result |
+| --- | --- |
+| **SS01** generation-safe fallback invalidation | A stale observation is a terminal no-op: it is never retried, deletes nothing and notifies nobody. Fallback readiness deletion is limited to genuine persistence failures (`aborted`/`unavailable`) and, inside one transaction, re-checks the active policy generation, the exact build/runtime/group record and the observed readiness version, so it cannot remove newer verified readiness or touch a newer generation. Verified network fallback is unchanged. |
+| **SS02** monotonic corruption ordering | Every applicable corruption event advances a dedicated corruption-state revision, even at an unchanged readiness version. A verification attempt observes both version and revision before reading bytes; conditional publication rejects an attempt superseded by either. Repeated corruption therefore cannot disappear behind an unchanged readiness version, and an obsolete observation cannot invalidate a newer repair. The marker stays one bounded record per group; notification throttling remains version-keyed and independent. |
+| **SS03** local/durable readiness and ownership | Preparation ownership uses a per-group token, so overlapping or cancelled attempts cannot release a newer attempt's ownership. Repairs are bound to the runtime, group and storage generation they started in. Local readiness is reconciled after asynchronous publication; disposal, cancellation or a missing/invalid durable record clears it. Fast-path reuse still re-reads durable readiness after metadata inspection. |
+| **SS04** evidence provenance | Historical RR evidence was renamed from the erroneous `6982edd` abbreviation to the verified `6982ed6`; full commit identifiers inside the evidence remain unchanged. |
+
+Coverage: 329 browser-analysis unit tests (including commit/abort/stale/
+generation transaction outcomes and token ownership), 5 Chromium observation
+tests, and a 43/43 offline readiness/repair probe. The probe adds real IndexedDB
+assertions for an obsolete observation, two applicable events at one readiness
+version (revision 1→2→3) and the guarded fallback deletion, plus the existing
+real Web Lock case. No deadlock, unbounded repair loop, integrity, authorization
+or UI regression was observed.
+
+### S2 — cross-build lifecycle and genuine rollback
+
+The standalone two-build probe passed **42/42** on the same application revision
+with three pinned builds and the same persistent profile:
+
+| Build | Identity |
+| --- | --- |
+| A | `f5a610d` Phase 6, distribution `b8a64d06…` |
+| B | `0933b28` Phase 6, distribution `51bd1602…` |
+| Phase 5 | tag `0.43` (`4b3a6b9`), distribution `569d5f70…` |
+
+It validates A installation and persistent offline preparation, cold offline
+analysis, B installation with A documents active, a real waiting worker and
+continued A operation, interrupted B installation without a recovery claim,
+controller replacement, an offline restart before B preparation, complete graph
+repair through the existing lease, cross-build readiness invalidation,
+corruption markers across storage generations, retirement/reactivation,
+unrelated-resource preservation, rollback to the genuine Phase 5 release,
+re-upgrade, and genuine cold offline recovery after re-upgrade. The Phase 5
+fixture is created by the release's own code with a `scripts/prepare_browser_analysis_phase5_fixture.py` staging helper; no second deployment mechanism was added.
+
+**Genuine native deployment rollback: not executed.** The supported contract is
+snapshot restoration with the previous release through the updater/systemd
+deployment. This container has no native systemd or updater unit, no supported
+pre-upgrade snapshot tooling, and no disposable VM/CI target with those
+capabilities; its only Docker-less process is the development launcher. The
+executable procedure, exact identities, prerequisites, assertions and cleanup
+are documented in
+[platform-validation-phase6.md](platform-validation-phase6.md#genuine-native-deployment-rollback)
+and `docs/development/setup.md`. No reverse database migration and no
+production data were used. The historical cross-version suite remains at 10/10.
+
+### S3 — multidimensional memory acceptance (non-authoritative)
+
+The legacy schema-3 gates remain authoritative. Both final windows still fail
+the legacy *growth* thresholds while passing the absolute budget:
+
+| Metric | 10 min | 30 min |
+| --- | ---: | ---: |
+| Process-tree peak / absolute budget | 1,282.2 / 2,048 MB | 1,296.1 / 2,048 MB |
+| Legacy growth / threshold | **428.2 / 213.5 MB** | **437.6 / 214.6 MB** |
+| Early → late mean RSS | 857.1 → 873.4 MB | 863.1 → 839.6 MB |
+| Legacy heap growth / threshold | **4.70 / 1.73 MB** | **4.98 / 1.78 MB** |
+| Sampling / maximum interval | 586 / 9,864 ms | 1,793 / 9,756 ms |
+| WASM coverage / maximum | 566/586, 60.1 MiB | 1,778/1,793, 60.1 MiB |
+| Jarl + neural completions | 257 + 84 | 1,049 + 348 |
+
+The new evaluator (`spikes/browser_offline/memory_acceptance_v2.py`, profile
+`phase6-memory-2` v1) separates absolute peak, per-transition reconstruction
+overhead, settling time, comparable-window steady growth, excess memory-time,
+post-disposal retention, heap, WASM capacity and productive work. It is computed
+over the same samples and reported as `proposedAcceptance`; it does not alter the
+legacy result and is not authoritative until owner approval.
+
+| Proposed criterion | Limit | 10 min | 30 min |
+| --- | --- | --- | --- |
+| A absolute process-tree peak | 2,048 MB | pass (1,282) | pass (1,296) |
+| B transient per transition | +640 MB / +75 % / 240 s | pass (max +87.9) | pass (max +158.4) |
+| C settling to warmup envelope +10 % | 90 s preserved / 240 s restarted, 20 s hold | **unavailable** (last transitions end too near the window end) | **fail** (signed expiry and revocation plateaus persist to the next transition) |
+| D early/late steady growth | 96 MB or 10 %, slope 64 KiB/s | **unavailable** (no 60 s late window after the final transition) | pass (−41.4 MB) |
+| E excess memory-time | 10 % of envelope × window | pass (38,649 / 56,446 MB·s) | pass (128,497 / 168,403 MB·s) |
+| F post-disposal | zero workers/leases/ops, +512 MB | pass | pass |
+| G heap | 384 MB peak / 32 MB growth | pass (11.1 / 1.1) | pass (11.5 / 1.0) |
+| H WASM capacity | 128 MiB, ≥80 % coverage, no ambiguity | pass | pass |
+| I productive work | unchanged workload gates | pass | pass |
+
+Historical calibration over 15 phase-6 runs (MM/NN/OO/PP/QQ/RR, 10 and 30
+minutes) shows process-tree peaks of 1,230–1,444 MB and per-transition increases
+of 16–210 MB. The legacy failure is the *cold-start baseline* comparison: growth
+is measured from the first post-warmup sample to the absolute peak, which
+conflates initial reconstruction with transition peaks and therefore exceeds 25 %
+even when early and late stable means are flat or lower. The proposed thresholds
+are declared before evaluation and are not derived from the lowest passing run:
+2,048 MB keeps the shipped budget (42 % headroom above the observed maximum);
+640 MB/75 % is ~3× the observed transient maximum; 96 MB/10 % matches a
+no-detectable-growth band; the 10 % memory-time budget bounds a persistent
+plateau while allowing bounded reconstruction; 512 MB/32 MB bound native
+retention and heap growth. A separate per-platform profile is not introduced
+because no materially different platform evidence exists yet.
+
+The evaluator has 17 deterministic synthetic-trace tests covering stable
+workloads, bounded reconstruction, excessive peak, slow recovery, repeated
+increasing peaks, linear growth, persistent elevation, failed disposal, missing
+samples near a peak, ambiguous WASM, insufficient work, an inflated baseline,
+irregular sampling, boundaries, overlapping transitions, incomplete traces,
+invalid timestamps and absent identity. **Owner approval is required before
+these criteria replace the legacy gate; until then the memory gate remains
+open.**
+
+### S4 — platform validation
+
+Desktop Chromium 156 is the only actually executed platform. The runbook records
+the tested capability set (WASM, SIMD, storage quota, service worker, Web Locks,
+IndexedDB, Cache Storage, BFCache, offline restart) and explicitly lists
+desktop Firefox, desktop WebKit/Safari, Android Chromium, iOS Safari and
+low-memory desktop profiles as **not executed**. No physical device, device farm
+or WebGPU-capable adapter is available here, and Playwright's Firefox/WebKit
+builds are not installed; these are the exact missing prerequisites, not a
+generic environment statement. Physical-device validation, verified GPU
+execution and OS-level suspension therefore remain open external gates. No
+production device-degradation change was made because no tested device
+demonstrated a need.
+
+### Consolidated final acceptance matrix
+
+| Item | Result |
+| --- | --- |
+| Core scenarios (brandubh, tablut, copenhagen, neural, origin-unreachable, auth-denied) | **228/228** |
+| Offline readiness/repair probe (incl. Web Lock and SS01/SS02 transactions) | **43/43** |
+| Genuine receipt lifecycle and local/server exclusion | **53/53** |
+| Runtime ownership, concurrent pins, eviction, settlement | **53/53** |
+| Storage-policy failure and durable retirement | **8/8** |
+| Extended authorization lifecycle, group `all`, genuine BFCache | **110/110** |
+| Two-build service-worker lifecycle incl. Phase 5 rollback/re-upgrade | **42/42** |
+| Chromium WASM observation tests / unit accounting | **5/5**, 47 checks |
+| Sustained 10-minute and 30-minute workloads | Executed; **legacy growth gate fails**, all other legacy gates pass; proposed model non-authoritative |
+| UI recovery smoke | Offline recovery entry, corrupt-byte rejection, repair and cold restart in the offline probe; full UI matrix in CI |
+| Genuine native deployment rollback | **Not executed** (prerequisites and procedure documented) |
+| Physical devices, Firefox/WebKit, Android/iOS, OS suspension | **Not executed** |
+| Verified GPU execution, competitive-model strength, redistribution licensing, Copenhagen depth-5, K10 | **Open external/owner gates** |
+| Memory acceptance policy approval | **Owner decision required** |
+
+### Final evidence
+
+- [Core matrix](evidence/browser-analysis-phase6-s1-core-f5a610d-2026-12-12.json.gz)
+- [Receipt lifecycle](evidence/browser-analysis-phase6-s1-receipt-f5a610d-2026-12-12.json.gz)
+- [Runtime ownership](evidence/browser-analysis-phase6-s1-ownership-f5a610d-2026-12-12.json.gz)
+- [Storage policy](evidence/browser-analysis-phase6-s1-policy-f5a610d-2026-12-12.json.gz)
+- [Authorization and BFCache](evidence/browser-analysis-phase6-s1-authorization-f5a610d-2026-12-12.json.gz)
+- [Two-build worker lifecycle and rollback](evidence/browser-analysis-phase6-s1-worker-lifecycle-f5a610d-2026-12-12.json.gz)
+- [10-minute sustained workload](evidence/browser-analysis-phase6-s1-memory-10m-f5a610d-2026-12-12.json.gz)
+- [30-minute sustained workload](evidence/browser-analysis-phase6-s1-memory-30m-f5a610d-2026-12-12.json.gz)
+
+Keep Phase 6 open: the authoritative sustained-memory acceptance gate, the
+genuine native deployment rollback, physical-device/Firefox/WebKit validation,
+the external gates and the owner decisions on the memory policy and K10 remain
 unsatisfied.

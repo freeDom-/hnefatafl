@@ -131,6 +131,16 @@ flock /run/lock/hnefatafl-tests.lock node scripts/verify_browser_analysis_servic
   --output /absolute/service-worker-evidence.json
 ```
 
+Build the Phase 5 fixture with the release's own package so the rollback target
+has a compatible populated database and a staged Phase 5 runtime. Run this from
+the checkout with `PYTHONPATH` pointing at the Phase 5 release tree:
+
+```sh
+PYTHONPATH=/absolute/phase5 .venv/bin/python \
+  scripts/prepare_browser_analysis_phase5_fixture.py \
+  --data-dir /absolute/phase5-fixture --asset-cache /absolute/pinned-assets
+```
+
 The lifecycle probe starts each staged release through the validated launcher at
 the same loopback origin. It checks worker control, exact Cache Storage bytes and
 IndexedDB readiness. It preserves one owned browser profile across release
@@ -193,11 +203,32 @@ application bundle. Each memory profile declares
 `budgets.max_wasm_heap_capacity_bytes` (128 MiB, more than twice the measured
 maximum) and the shared validator applies coverage and peak checks.
 
+Each sustained memory report now carries two evaluations over the same samples:
+the authoritative legacy acceptance (`acceptance`) and a non-authoritative
+multidimensional proposal (`proposedAcceptance`, profile `phase6-memory-2` v1).
+The legacy result still decides the check and the exit status. To inspect or
+re-evaluate a saved report directly:
+
+```sh
+gzip -dc /absolute/evidence/memory-30m.json.gz | \
+  .venv/bin/python spikes/browser_offline/memory_validation.py - --proposed
+```
+
+The proposed profile is not authoritative until the project owner approves it;
+do not change the legacy thresholds or report the memory gate as passed on the
+proposal alone. Threshold rationale and the final comparison are in the
+[Phase 6 evaluation record](../evaluation/browser-analysis/README.md#s3--multidimensional-memory-acceptance-non-authoritative).
+
 Per-sample renderer PSS, DOM counters and worker heap reads are diagnostic-only.
 For controlled overhead comparisons run the diagnostic profile with
 `--observation full`, `--observation minimal` (capacity only) or
 `--observation off`. The comparison is diagnostic; acceptance always uses the
 full capacity observation.
+
+Physical-device, Firefox/WebKit, OS-suspension and genuine native deployment
+rollback validation are documented with their exact prerequisites and executable
+procedure in the
+[platform runbook](../evaluation/browser-analysis/platform-validation-phase6.md).
 
 The readiness boundary is fail-closed and version-bound: the delivery worker
 records a durable corruption marker for the readiness version it observed before

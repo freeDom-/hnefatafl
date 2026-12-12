@@ -582,11 +582,6 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
       }
       if (type === 'worker' || type === 'shared_worker') {
         if (ANALYSIS_RUNTIME_URL.test(targetInfo.url ?? '')) observedAnalysisTarget = true;
-        // Enable nested-worker auto-attach before installing or resuming. A
-        // worker that is already executing can still create children during the
-        // install round-trips; enabling first is what makes those children
-        // paused before their first script.
-        await enableAutoAttach(sessionId, nestedAttachFailures);
         if (targets.has(targetInfo.targetId)) {
           // Duplicate attachment session. It proves early instrumentation only
           // when this session is genuinely paused and the install performed
@@ -604,6 +599,11 @@ export async function attachWasmCapacity({ userDataDir, label = 'browser', timeo
           if (!attempt.installError) void requestReport(existing);
           return;
         }
+        // Enable nested-worker auto-attach before installing or resuming. A
+        // worker that is already executing can still create children during the
+        // install round-trips; enabling first is what makes those children
+        // paused before their first script.
+        await enableAutoAttach(sessionId, nestedAttachFailures);
         const installed = await install(sessionId, targetInfo.targetId, waitingForDebugger);
         record(sessionId, targetInfo, installed);
         if (waitingForDebugger) await resume(sessionId);

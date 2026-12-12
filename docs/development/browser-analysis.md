@@ -187,7 +187,10 @@ realm. A duplicate attachment never promotes a target because another session
 was paused, and a failed or legacy first install stays unavailable. A live
 analysis worker that was not attached, a page/worker auto-attach failure, or a
 tracker that disappeared from a live realm (execution-context replacement) makes
-the observation explicitly incomplete. An empty observation is never reported as
+the observation explicitly incomplete. A failed late install is retried a
+bounded number of times; a genuinely dead realm still reports incomplete and is
+never counted as observed. A target attached during teardown can therefore only
+affect the samples in which it is still live. An empty observation is never reported as
 zero unless the page reports no active analysis workers and the observer
 previously saw an analysis realm. Service workers are instrumented after
 attaching because a paused service worker cannot be evaluated; they are reported
@@ -211,6 +214,68 @@ report age and age beyond a bounded limit is unavailable. The acceptance sampler
 declares a capacity budget and evaluates the measured total; diagnostics add
 allocation sampling, PSS and `smaps` groups that are never enabled in the
 acceptance windows.
+
+## Sustained-memory acceptance model
+
+Two evaluators run over identical sustained-probe samples. The legacy schema-3
+validator in `spikes/browser_offline/memory_validation.py` remains authoritative:
+it declares absolute RSS/heap/cache budgets and rejects growth from the first
+post-warmup sample to the peak. The Phase 6 probes also emit a non-authoritative
+multidimensional evaluation (`spikes/browser_offline/memory_acceptance_v2.py`,
+profile `phase6-memory-2` v1) that separates:
+
+- **absolute peak** process-tree RSS against the shipped 2,048 MiB budget;
+- **transient reconstruction** per lifecycle transition, measured from a stable
+  pre-transition baseline to the transition peak (absolute, relative and
+  elevated duration), still bounded;
+- **settling time** back to a declared stable envelope (warmup median +10%),
+  requiring a continuous hold, with different deadlines for preserved documents
+  and genuine restarts; a transition observed for less than its deadline is
+  reported incomplete, not passed;
+- **steady growth** between an early window (before the first transition) and a
+  late window (after the final transition plus hold), including medians, P95 and
+  a least-squares slope;
+- **excess memory-time**: the integral of RSS above the envelope in MB-seconds,
+  with missing sampling intervals reported explicitly and excluded from the
+  integral rather than treated as zero;
+- **post-disposal retention**, worker/lease/operation settlement and page/worker
+  heap;
+- **WASM capacity** with the existing independent/conservative shared accounting
+  and coverage requirement;
+- **productive work** with the existing Jarl/neural, progress and zero-failure
+  gates.
+
+The proposed profile is declared before evaluation and is not derived from the
+lowest passing run. It is non-authoritative until the project owner approves it;
+the probe records both results and the legacy result is unchanged. The full
+threshold table, historical calibration and final measurements are in the
+[evaluation record](../evaluation/browser-analysis/README.md#s3--multidimensional-memory-acceptance-non-authoritative).
+
+## Platform compatibility and degradation
+
+Browser analysis is validated on desktop Chromium. Other engines and physical
+devices are listed with their exact missing prerequisites in the
+[platform runbook](../evaluation/browser-analysis/platform-validation-phase6.md);
+they are not claimed as validated, and mobile memory observations are never
+reported as desktop RSS results. Capability detection already fails closed with
+`capability-missing`, uses only the existing optional fallback where policy
+allows it, and exposes the documented browser-only limitations. No device-specific
+production change was introduced without device evidence; the existing resource
+budgets, cancellation and fallback behavior remain the degradation mechanism.
+
+## Upgrade and rollback contract
+
+The supported upgrade/rollback contract is a published stable release installed
+through the updater, with a full pre-upgrade data/config snapshot and snapshot
+restoration for rollback. Phase 6 does not introduce a reverse database
+migration. Browser state is handled separately: a new build gets its own worker,
+caches and readiness namespace, the previous worker retires after its clients
+leave, obsolete caches are retired under the storage policy, and unrelated
+browser resources are preserved. The standalone two-build probe validates that
+browser-profile contract against the genuine Phase 5 release; the native
+updater/snapshot rollback remains an open gate because no Phase 6 stable release
+is authorized yet. The executable procedure is in
+[platform-validation-phase6.md](../evaluation/browser-analysis/platform-validation-phase6.md#genuine-native-deployment-rollback).
 
 ## Readiness state model and invariants (Phase 6)
 
