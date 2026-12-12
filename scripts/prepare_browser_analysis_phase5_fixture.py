@@ -28,6 +28,11 @@ MARKER_SCHEMA = 1
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", required=True, type=Path)
+    parser.add_argument(
+        "--asset-cache",
+        type=Path,
+        help="Reuse a previously downloaded pyodide/ort cache",
+    )
     args = parser.parse_args()
     data = args.data_dir.resolve()
     marker = data / MARKER
@@ -59,6 +64,7 @@ def main() -> None:
     )
 
     from hnefatafl.auth import Auth, SecuritySettings
+    from hnefatafl.browser_runtime import build_runtime
     from hnefatafl.storage import Store
 
     store = Store(data / "hnefatafl.sqlite3")
@@ -70,12 +76,20 @@ def main() -> None:
         connection.execute("DELETE FROM login_attempts")
     if not exists:
         auth.create_account("Odin", "odin@example.test", PASSWORD, "ADMIN", bootstrap=True)
+    runtime = build_runtime(
+        data,
+        asset_cache=args.asset_cache,
+        fetch=False,
+        activate=True,
+        development=True,
+    )
     print(
         json.dumps(
             {
                 "data_dir": str(data),
                 "password": PASSWORD,
                 "release": "phase5",
+                "runtime_id": runtime["runtime_id"],
                 "serve": [
                     "HNEFATAFL_DATA_DIR=" + str(data),
                     "HNEFATAFL_ENV=development",
