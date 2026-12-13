@@ -46,7 +46,8 @@ export function recoveryRoute(
   if (pathname === '/archive') {
     const query = new URLSearchParams(search);
     const gameId = query.get('selected');
-    if (!gameId || !/^[a-f0-9]{32}$/.test(gameId) || query.get('view') === 'list') return null;
+    if (!gameId || !/^(?:online-)?[a-f0-9]{32}$/.test(gameId) || query.get('view') === 'list')
+      return null;
     const review = query.get('review');
     if (review === 'account-single-player') return { gameId, basePath: '/games' };
     if (review === 'online') return { gameId, basePath: '/history/online' };

@@ -52,6 +52,7 @@ test('Play shows the continue hierarchy and creates a real local 1v1 game', asyn
   const gameId = new URL(page.url()).pathname.split('/').pop()!;
   await expect(page.getByRole('grid')).toBeVisible();
   await expect(page.getByText('Local 1v1').first()).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Analytics' })).toHaveCount(0);
   // Pass-and-play keeps both server-owned seat labels next to the board.
   await expect(page.getByText('Odin').first()).toBeVisible();
   await expect(page.getByText('Jarl').first()).toBeVisible();

@@ -1245,7 +1245,7 @@ function appNavigation(url) {
   return (
     query.get('view') !== 'list' &&
     ['account-single-player', 'online'].includes(query.get('review')) &&
-    /^[a-f0-9]{32}$/.test(query.get('selected') ?? '')
+    /^(?:online-)?[a-f0-9]{32}$/.test(query.get('selected') ?? '')
   );
 }
 

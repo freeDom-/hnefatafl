@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sign, webcrypto } from 'node:crypto';
 import vectors from './grantVectors.json';
-import { canonicalJson } from './offlineAuthorization';
+import { canonicalJson, contextIdentityHash } from './offlineAuthorization';
 import type { AnalysisPersistence, PersistedContext, PersistedGrant } from './persistence';
 import { loadOfflineRecovery, recoveryRoute } from './recovery';
 
@@ -72,22 +72,24 @@ function persistedGrant(overrides: Partial<PersistedGrant> = {}): PersistedGrant
   };
 }
 
+const persistedContext: PersistedContext = {
+  key: 'context',
+  account: vectors.payload.account_id,
+  gameId: vectors.payload.game_id,
+  basePath: '/games',
+  version: vectors.payload.game_version,
+  revision: vectors.payload.advisor_revision,
+  cursor: 0,
+  positionKey: vectors.context.position_keys[0],
+  payload: context,
+  bytes: 100,
+  epoch: 0,
+  savedAt: 1000,
+};
+
 function persistence(
   grants: PersistedGrant[] = [persistedGrant()],
-  contextOverride: PersistedContext | null = {
-    key: 'context',
-    account: vectors.payload.account_id,
-    gameId: vectors.payload.game_id,
-    basePath: '/games',
-    version: vectors.payload.game_version,
-    revision: vectors.payload.advisor_revision,
-    cursor: 0,
-    positionKey: vectors.context.position_keys[0],
-    payload: context,
-    bytes: 100,
-    epoch: 0,
-    savedAt: 1000,
-  },
+  contextOverride: PersistedContext | null = persistedContext,
 ) {
   return {
     available: async () => true,
@@ -139,6 +141,46 @@ describe('restarted-browser recovery', () => {
     const online = selection + '&review=online';
     expect(recoveryRoute('/archive', online)).toEqual({ gameId, basePath: '/history/online' });
     expect(await restore(online)).toBeNull();
+  });
+
+  it('restores a completed online review only with its own signed online grant', async () => {
+    const gameId = 'online-' + vectors.payload.game_id;
+    const basePath = '/history/online';
+    const contextSha = await contextIdentityHash({
+      gameId,
+      version: context.version,
+      ruleset: context.ruleset,
+      revision: context.advisor_revision,
+      seed: context.seed,
+      advisor: context.advisor,
+      positionKeys: context.position_keys,
+    });
+    const grant = persistedGrant({
+      gameId,
+      basePath,
+      grant: signedGrant({
+        ...vectors.payload,
+        game_id: gameId,
+        base_path: basePath,
+        context_sha256: contextSha,
+      }),
+    });
+    const restore = (review: string) =>
+      loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: '/archive',
+        search: '?review=' + review + '&selected=' + gameId,
+        accountHint: ACCOUNT,
+        persistence: persistence([grant], {
+          ...persistedContext,
+          gameId,
+          basePath,
+          payload: { ...context, game_id: gameId },
+        }),
+      });
+    expect(await restore('online')).toMatchObject({ gameId, basePath });
+    expect(await restore('account-single-player')).toBeNull();
   });
 
   it('never restores anything while online', async () => {

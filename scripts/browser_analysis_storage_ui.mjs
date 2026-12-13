@@ -433,7 +433,12 @@ export async function inspectProductionRecoveryUI(evidence, api) {
         const page = await api.context().newPage();
         try {
           await configureView(page, theme, language, spec);
-          const response = await page.goto(api.origin + "/games/" + game);
+          // Exercise the real review URL with the origin stopped, including
+          // shell delivery and a fresh search on the recovered position.
+          row.path = name === "classic-table-en-desktop"
+            ? "/archive?review=account-single-player&selected=" + game
+            : "/games/" + game;
+          const response = await page.goto(api.origin + row.path);
           await page
             .locator(".analysis-recovery-board")
             .waitFor({ timeout: 15_000 });
@@ -524,6 +529,12 @@ export async function inspectProductionRecoveryUI(evidence, api) {
             const result = main.locator(".agent-estimate").first();
             await result.waitFor({ timeout: 45_000 });
             row.estimate = await main.locator(".agent-analysis").innerText();
+            api.check(
+              name + " shows the estimate and both suggested squares",
+              (await main.getByRole("meter").isVisible()) &&
+                (await main.locator(".hint-source").isVisible()) &&
+                (await main.locator(".hint-target").isVisible()),
+            );
             const file = files[name];
             const path = join(api.output, file);
             await captureDocumentationScreenshot(page, path, true);

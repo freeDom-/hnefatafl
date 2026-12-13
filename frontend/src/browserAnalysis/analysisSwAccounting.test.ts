@@ -204,7 +204,7 @@ describe('analysis service-worker accounting', () => {
     const { appNavigation } = worker();
     const matches = (query: string) => appNavigation(new URL('http://localhost/archive?' + query));
     const selected = 'selected=' + 'a'.repeat(32);
-    expect(matches(selected + '&review=online')).toBe(true);
+    expect(matches('review=online&selected=online-' + 'b'.repeat(32))).toBe(true);
     expect(matches(selected + '&review=account-single-player')).toBe(true);
     expect(matches(selected + '&review=local')).toBe(false);
     expect(matches(selected + '&review=online&view=list')).toBe(false);
