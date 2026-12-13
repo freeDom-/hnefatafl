@@ -1,3 +1,4 @@
+import { readConfigFileJson } from './configFileImport';
 import { object } from './trainingDashboardData';
 import { validTrainingNumbers } from './TrainingFields';
 import {
@@ -164,36 +165,16 @@ export function parseImportedConfig(
   return result;
 }
 
-function readFileText(file: File): Promise<string> {
-  if (typeof file.text === 'function') return file.text();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'));
-    reader.readAsText(file);
-  });
-}
-
 /** Read a bounded local JSON file and map it onto the form. */
 export async function readImportedConfig(
   file: File,
   previous: TrainingConfig,
   options: ImportOptions,
 ): Promise<ImportedConfig> {
-  if (file.size > MAX_CONFIG_BYTES) {
-    throw new ConfigImportError('The configuration file is too large.');
-  }
-  let text: string;
-  try {
-    text = await readFileText(file);
-  } catch {
-    throw new ConfigImportError('The configuration file could not be read.');
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new ConfigImportError('The configuration is not valid JSON.');
-  }
+  const value = await readConfigFileJson(
+    file,
+    MAX_CONFIG_BYTES,
+    (message) => new ConfigImportError(message),
+  );
   return parseImportedConfig(value, previous, options);
 }

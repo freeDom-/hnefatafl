@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, errorMessage } from './api';
-import { notify } from './notifications';
+import { api } from './api';
 import { useI18n } from './i18n';
 import type { Model } from './types';
+import RenameDialog from './RenameDialog';
 
 export default function ModelRenameDialog({
   model,
@@ -14,75 +13,20 @@ export default function ModelRenameDialog({
   onRenamed: () => void;
 }) {
   const { t } = useI18n();
-  const ref = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState(model.name);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const dialog = ref.current;
-    dialog?.showModal();
-    return () => dialog?.close();
-  }, []);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!name.trim() || name.trim().length > 100) return;
-    setBusy(true);
-    try {
-      await api(`/models/${model.id}`, { name: name.trim() }, 'PATCH');
-      onRenamed();
-    } catch (error) {
-      notify.error(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
-    <dialog
-      ref={ref}
-      className="modal model-rename-dialog"
-      aria-label={t('Rename model')}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
+    <RenameDialog
+      title={t('Rename model')}
+      closeLabel={t('Close rename model')}
+      nameLabel={t('Model name')}
+      hint={t(
+        'The model keeps its identity, rune and weights. Saved games and tournaments retain their recorded names.',
+      )}
+      initialName={model.name}
+      onClose={onClose}
+      onSave={async (name) => {
+        await api(`/models/${model.id}`, { name }, 'PATCH');
+        onRenamed();
       }}
-    >
-      <form onSubmit={submit}>
-        <div className="modal-top">
-          <h2>{t('Rename model')}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t('Close rename model')}
-            disabled={busy}
-            onClick={onClose}
-          >
-            ×
-          </button>
-        </div>
-        <label>
-          {t('Model name')}
-          <input
-            autoFocus
-            required
-            maxLength={100}
-            value={name}
-            disabled={busy}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </label>
-        <p className="subtle">
-          {t(
-            'The model keeps its identity, rune and weights. Saved games and tournaments retain their recorded names.',
-          )}
-        </p>
-        <div className="modal-actions">
-          <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button type="submit" className="button primary" disabled={busy || !name.trim()}>
-            {busy ? t('Saving…') : t('Save name')}
-          </button>
-        </div>
-      </form>
-    </dialog>
+    />
   );
 }

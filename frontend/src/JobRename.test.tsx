@@ -1,5 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import JobRenameDialog from './JobRenameDialog';
+import ModelRenameDialog from './ModelRenameDialog';
 import Training from './Training';
 import type { Job, Ruleset } from './types';
 import { notify } from './notifications';
@@ -104,5 +106,83 @@ describe('training job rename', () => {
     await waitFor(() => expect(error).toHaveBeenCalled());
     expect(input.value).toBe('Will fail');
     expect(screen.getByRole('dialog', { name: 'Rename training job' })).toBeInTheDocument();
+  });
+});
+
+describe.each(['job', 'model'])('%s rename dialog', (kind) => {
+  function mount() {
+    const onClose = vi.fn();
+    const onRenamed = vi.fn();
+    const model = { id: 'stable', name: 'Original', ruleset: 'brandubh' };
+    render(
+      kind === 'job' ? (
+        <JobRenameDialog job={job} onClose={onClose} onRenamed={onRenamed} />
+      ) : (
+        <ModelRenameDialog model={model} onClose={onClose} onRenamed={onRenamed} />
+      ),
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox');
+    return { onClose, onRenamed, input, form: input.form! };
+  }
+
+  it('accepts one trimmed PATCH and blocks dismissal until it completes', async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const fetcher = vi.fn(() => pending);
+    vi.stubGlobal('fetch', fetcher);
+    const { input, form, onClose, onRenamed } = mount();
+    expect(input.maxLength).toBe(100);
+    for (const value of ['', '   ', 'a'.repeat(101)]) {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.submit(form);
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    const name = 'a'.repeat(100);
+    fireEvent.change(input, { target: { value: ' ' + name + ' ' } });
+    const dialog = screen.getByRole('dialog');
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const close = screen.getByRole('button', { name: /Close rename/ });
+    act(() => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      fireEvent(dialog, new Event('cancel', { cancelable: true }));
+      fireEvent.click(cancel);
+      fireEvent.click(close);
+    });
+    expect(input).toBeDisabled();
+    expect(cancel).toBeDisabled();
+    expect(close).toBeDisabled();
+    expect(fireEvent(dialog, new Event('cancel', { cancelable: true }))).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onRenamed).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      kind === 'job' ? `/api/training/jobs/${job.id}` : '/api/models/stable',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ name }) }),
+    );
+    const updated = { ...job, name };
+    finish(await json(updated));
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(onRenamed.mock.calls).toEqual(kind === 'job' ? [[updated]] : [[]]);
+    fireEvent.click(cancel);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the input on failure and permits retry', async () => {
+    const fetcher = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(await json(job));
+    vi.stubGlobal('fetch', fetcher);
+    const { input, form, onRenamed } = mount();
+    fireEvent.change(input, { target: { value: ' Retry ' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(input).toHaveValue(' Retry ');
+    expect(onRenamed).not.toHaveBeenCalled();
+    fireEvent.submit(form);
+    await waitFor(() => expect(onRenamed).toHaveBeenCalledOnce());
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
