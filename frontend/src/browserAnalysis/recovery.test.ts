@@ -3,7 +3,7 @@ import { sign, webcrypto } from 'node:crypto';
 import vectors from './grantVectors.json';
 import { canonicalJson } from './offlineAuthorization';
 import type { AnalysisPersistence, PersistedContext, PersistedGrant } from './persistence';
-import { loadOfflineRecovery } from './recovery';
+import { loadOfflineRecovery, recoveryRoute } from './recovery';
 
 if (!globalThis.crypto?.subtle) {
   Object.defineProperty(globalThis, 'crypto', { value: webcrypto });
@@ -116,6 +116,29 @@ describe('restarted-browser recovery', () => {
     expect(session?.positionKeys).toEqual(vectors.context.position_keys);
     expect(session?.model?.publicationId).toBe(vectors.payload.model.publication_id);
     expect(session?.policy.mode).toBe('browser_preferred');
+  });
+
+  it('restores only the matching signed replay from a Hall of records link', async () => {
+    const gameId = vectors.payload.game_id;
+    const restore = (search: string) =>
+      loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: '/archive',
+        search,
+        accountHint: ACCOUNT,
+        persistence: persistence(),
+      });
+    const selection = '?ruleset=brandubh&selected=' + gameId;
+    const single = selection + '&review=account-single-player';
+    expect(await restore(single)).toMatchObject({ gameId, basePath: '/games' });
+    expect(await restore(single + '&view=list')).toBeNull();
+    expect(await restore(selection + '&review=local')).toBeNull();
+    expect(await restore(selection)).toBeNull();
+    expect(await restore(single.replace(gameId, 'f'.repeat(32)))).toBeNull();
+    const online = selection + '&review=online';
+    expect(recoveryRoute('/archive', online)).toEqual({ gameId, basePath: '/history/online' });
+    expect(await restore(online)).toBeNull();
   });
 
   it('never restores anything while online', async () => {

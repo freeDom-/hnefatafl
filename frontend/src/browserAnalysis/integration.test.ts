@@ -855,6 +855,24 @@ describe('transparent local analysis integration', () => {
     expect(outcome.report.hint).not.toBeNull();
   });
 
+  it('withholds a move and estimate if offline permission expires during search', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    await runLocalAnalysis(input());
+    clock.mockReturnValue(1_899_999);
+    runtime.runSearch.mockImplementationOnce(async (request) => {
+      clock.mockReturnValue(1_900_000);
+      return jarlResult(request);
+    });
+    await expect(runLocalAnalysis(input({ offline: true }))).rejects.toMatchObject({
+      category: 'unauthorized',
+      code: 'offline-authorization-expired',
+      fallbackEligible: false,
+    });
+    expect(runtime.runSearch).toHaveBeenCalledTimes(2);
+  });
+
   it('does not renew offline authorization after successful offline searches', async () => {
     const clock = { value: 1_000_000 };
     vi.spyOn(Date, 'now').mockImplementation(() => clock.value);
@@ -1554,6 +1572,8 @@ describe('transparent local analysis integration', () => {
       input({ game: { ...base, cursor: 1 }, cursor: 1, offline: true }),
     );
     expect(offline.report.cursor).toBe(1);
+    expect(offline.report.hint?.move).toEqual({ source: 24, target: 17 });
+    expect(offline.report.evaluations[0].win_probability).toBe(0.3);
     expect(offline.offline).toBe(true);
     expect((globalThis.fetch as any).mock.calls.length).toBe(calls);
     expect(runtime.runSearch).toHaveBeenCalledTimes(2);

@@ -39,7 +39,7 @@ Moves / Analytics / My games; mobile switches the panel below the board.
 
 **Controls and restrictions:** mouse, touch and keyboard (arrows, Enter/Space,
 Escape). History is read-only; completed games cannot restart; live online games do
-not offer analysis. Local 1v1 alternates two labelled seats and uses the same board:
+not offer analysis. Local 1v1 alternates two labelled seats without a move advisor. See the
 [local 1v1 view](../../assets/game/kings-table-local.jpg). Other themes:
 [Iron Ash](../../assets/game/themes/iron-ash-battlefield.jpg) ·
 [Saga Hall](../../assets/game/themes/saga-hall-battlefield.jpg) ·
@@ -48,10 +48,12 @@ not offer analysis. Local 1v1 alternates two labelled seats and uses the same bo
 
 ## Offline analysis recovery
 
-Opening a previously prepared game while disconnected can restore its read-only
-replay on the same device. Use **Previous position** and **Next position** to
+Open the prepared game or its saved Hall of records review link on the same device
+to restore the read-only replay while disconnected. Use **Previous position** and **Next position** to
 browse the replay, **Analyze this position** to evaluate it, and **Cancel
-analysis** to stop the current evaluation.
+analysis** to stop the current evaluation. The advisor marks the suggested move
+on the board and shows the estimated score for the side to move. Changing
+positions clears the arrow and estimate.
 
 The recovery page shows when authorization expires. When access ends, reconnect
 and reload to open the game again. If a required resource was

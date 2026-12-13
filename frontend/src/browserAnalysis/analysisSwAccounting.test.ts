@@ -182,8 +182,10 @@ function worker(lockAvailable = true, indexedDB?: unknown) {
     queueMicrotask,
     ...(indexedDB ? { indexedDB } : {}),
   };
-  runInNewContext(readFileSync(resolve(process.cwd(), 'public/analysis-sw.js'), 'utf8'), sandbox);
+  const source = readFileSync(resolve(process.cwd(), 'public/analysis-sw.js'), 'utf8');
+  const appNavigation = runInNewContext(source + '\nappNavigation', sandbox);
   return {
+    appNavigation,
     api: (self as unknown as { __analysisSwAccountingTest: any }).__analysisSwAccountingTest,
     cache,
     clients,
@@ -198,6 +200,18 @@ async function store(api: any, cache: Cache, url: string, body: string) {
 }
 
 describe('analysis service-worker accounting', () => {
+  it('allows the offline shell for replay links but not the archive list or local games', () => {
+    const { appNavigation } = worker();
+    const matches = (query: string) => appNavigation(new URL('http://localhost/archive?' + query));
+    const selected = 'selected=' + 'a'.repeat(32);
+    expect(matches(selected + '&review=online')).toBe(true);
+    expect(matches(selected + '&review=account-single-player')).toBe(true);
+    expect(matches(selected + '&review=local')).toBe(false);
+    expect(matches(selected + '&review=online&view=list')).toBe(false);
+    expect(matches('review=online')).toBe(false);
+    expect(matches('')).toBe(false);
+  });
+
   it('rolls back failed first insertion without leaving stale metadata', async () => {
     const { api, cache } = worker();
     cache.failPut = true;

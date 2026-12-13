@@ -1238,16 +1238,27 @@ function cleanupRetiredStorage(force = false) {
   return cleanup;
 }
 
+function appNavigation(url) {
+  if (APP_ROUTE.test(url.pathname)) return true;
+  if (url.pathname !== '/archive') return false;
+  const query = url.searchParams;
+  return (
+    query.get('view') !== 'list' &&
+    ['account-single-player', 'online'].includes(query.get('review')) &&
+    /^[a-f0-9]{32}$/.test(query.get('selected') ?? '')
+  );
+}
+
 async function navigationResponse(request) {
+  const url = new URL(request.url);
   try {
     const response = await fetch(request);
-    const path = new URL(request.url).pathname;
-    if ((APP_ROUTE.test(path) || ACCOUNT_ROUTE.test(path)) && isRetiredResponse(response)) {
+    if ((appNavigation(url) || ACCOUNT_ROUTE.test(url.pathname)) && isRetiredResponse(response)) {
       retireOfflineAnalysis();
     }
     return response;
   } catch (error) {
-    if (APP_ROUTE.test(new URL(request.url).pathname) && (await isCurrentWorker())) {
+    if (appNavigation(url) && (await isCurrentWorker())) {
       try {
         const cached = await shellReader.match(SHELL);
         const meta = await readJson(shellReader, SHELL_META);

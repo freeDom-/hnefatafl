@@ -28,25 +28,6 @@ vi.mock('./browserAnalysis/sessionInvalidation', () => ({
   },
 }));
 
-vi.mock('./Board', () => ({ default: () => <div data-testid="board" /> }));
-vi.mock('./AgentAnalysis', () => ({
-  default: ({
-    report,
-    pending,
-    failed,
-  }: {
-    report: { cursor?: number } | null;
-    pending: boolean;
-    failed: boolean;
-  }) => (
-    <div className="agent-analysis" data-testid="agent">
-      {pending ? <p>analysis pending</p> : null}
-      {report ? <div className="agent-estimate">estimate at {report.cursor}</div> : null}
-      {failed ? <div role="alert">analysis failed</div> : null}
-    </div>
-  ),
-}));
-
 import OfflineRecovery from './OfflineRecovery';
 import type { RecoverySession } from './browserAnalysis/recovery';
 
@@ -113,7 +94,21 @@ function session(overrides: Partial<RecoverySession> = {}): RecoverySession {
   };
 }
 
-const report = (cursor: number) => ({ cursor, status: 'complete', evaluations: [] });
+const report = (cursor: number) => ({
+  cursor,
+  status: 'complete',
+  hint: { agent_id: 'advisor', move: { source: 24, target: 17 } },
+  evaluations: [
+    {
+      agent_id: 'advisor',
+      role: 'advisor',
+      name: 'Jarl',
+      source: 'heuristic',
+      config: {},
+      win_probability: 0.3,
+    },
+  ],
+});
 
 beforeEach(() => {
   recoveryAuthorizationCurrent.mockReset();
@@ -139,17 +134,17 @@ describe('offline recovery authorization presentation', () => {
     recoveryAuthorizationCurrent.mockReturnValueOnce(gate.promise);
     render(<OfflineRecovery session={session()} />);
     expect(screen.getByRole('status')).toHaveTextContent('Checking offline authorization…');
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Analyze this position' })).toBeNull();
     await act(async () => gate.resolve(true));
-    expect(await screen.findByTestId('board')).toBeVisible();
+    expect(await screen.findByRole('grid')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Analyze this position' })).toBeEnabled();
   });
 
   it('hides protected content while hidden and requires a fresh check on restore', async () => {
     recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const revalidation = deferred<boolean>();
     recoveryAuthorizationCurrent.mockReturnValueOnce(revalidation.promise);
     Object.defineProperty(document, 'visibilityState', {
@@ -160,7 +155,7 @@ describe('offline recovery authorization presentation', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     // A restored back-forward snapshot must not paint protected content.
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('Checking offline authorization…');
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
@@ -169,33 +164,33 @@ describe('offline recovery authorization presentation', () => {
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     await act(async () => revalidation.resolve(true));
-    expect(await screen.findByTestId('board')).toBeVisible();
+    expect(await screen.findByRole('grid')).toBeVisible();
   });
 
   it('closes the surface when a restored check reports invalid authorization', async () => {
     recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const revalidation = deferred<boolean>();
     recoveryAuthorizationCurrent.mockReturnValueOnce(revalidation.promise);
     await act(async () => {
       fireEvent(window, new Event('pageshow'));
     });
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     await act(async () => revalidation.resolve(false));
     expect(
       screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
     ).toBeVisible();
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
   });
 
   it('treats a backward clock jump conservatively during revalidation', async () => {
     recoveryAuthorizationCurrent.mockResolvedValue(true);
     const wall = Date.now();
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const firstCall = recoveryAuthorizationCurrent.mock.calls[0][1] as number;
     expect(firstCall).toBeGreaterThanOrEqual(wall);
     vi.spyOn(Date, 'now').mockReturnValue(wall - 600_000);
@@ -213,7 +208,7 @@ describe('offline recovery authorization presentation', () => {
     expect(
       screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
     ).toBeVisible();
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Analyze this position' })).toBeNull();
   });
 });
@@ -222,8 +217,27 @@ describe('offline recovery result publication identity', () => {
   async function readySession() {
     recoveryAuthorizationCurrent.mockResolvedValue(true);
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
   }
+
+  it('pairs a read-only board hint with the current side estimate until navigation', async () => {
+    await readySession();
+    runLocalAnalysis.mockResolvedValueOnce({ report: report(2) });
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze this position' }));
+    expect(
+      await screen.findByRole('meter', { name: 'Jarl estimate for Attackers' }),
+    ).toHaveAttribute('aria-valuenow', '30');
+    expect(screen.getByText('Suggested move: d4 → d5')).toBeVisible();
+    expect(screen.getByRole('gridcell', { name: /d4, .*suggested source/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByRole('gridcell', { name: /d5, .*suggested target/ })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Next position' }));
+    expect(screen.queryByRole('meter')).toBeNull();
+    expect(screen.queryByText(/Suggested move/)).toBeNull();
+    expect(screen.queryByRole('gridcell', { name: /suggested/ })).toBeNull();
+  });
 
   it('never publishes a delayed result after explicit cancellation', async () => {
     await readySession();
@@ -235,11 +249,11 @@ describe('offline recovery result publication identity', () => {
     recoveryAuthorizationCurrent.mockReturnValueOnce(publication.promise);
     await act(async () => analysis.resolve({ report: report(2) }));
     // The post-search authorization check is now held; the run is still pending.
-    expect(screen.getByText('analysis pending')).toBeVisible();
+    expect(screen.getByText('Preparing analysis…')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel analysis' }));
     await act(async () => publication.resolve(true));
-    expect(screen.queryByText('estimate at 2')).toBeNull();
-    await waitFor(() => expect(screen.queryByText('analysis pending')).toBeNull());
+    expect(screen.queryByRole('meter')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Preparing analysis…')).toBeNull());
   });
 
   it('never publishes a delayed result after cursor navigation', async () => {
@@ -252,12 +266,12 @@ describe('offline recovery result publication identity', () => {
     recoveryAuthorizationCurrent.mockReturnValueOnce(publication.promise);
     await act(async () => analysis.resolve({ report: report(2) }));
     // The post-search authorization check is now held; the run is still pending.
-    expect(screen.getByText('analysis pending')).toBeVisible();
+    expect(screen.getByText('Preparing analysis…')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Next position' }));
     expect(screen.getByText('Position 4 of 4')).toBeVisible();
     await act(async () => publication.resolve(true));
-    expect(screen.queryByText('estimate at 2')).toBeNull();
-    await waitFor(() => expect(screen.queryByText('analysis pending')).toBeNull());
+    expect(screen.queryByRole('meter')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Preparing analysis…')).toBeNull());
   });
 
   it('hides protected content when a held publication check reports revocation', async () => {
@@ -270,13 +284,13 @@ describe('offline recovery result publication identity', () => {
     recoveryAuthorizationCurrent.mockReturnValueOnce(publication.promise);
     await act(async () => analysis.resolve({ report: report(2) }));
     // The post-search authorization check is now held; the run is still pending.
-    expect(screen.getByText('analysis pending')).toBeVisible();
+    expect(screen.getByText('Preparing analysis…')).toBeVisible();
     await act(async () => publication.resolve(false));
     expect(
       screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
     ).toBeVisible();
-    expect(screen.queryByText('estimate at 2')).toBeNull();
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('meter')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
   });
 
   it('a successful delayed check cannot resurrect a revoked surface', async () => {
@@ -291,13 +305,13 @@ describe('offline recovery result publication identity', () => {
     expect(
       screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
     ).toBeVisible();
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
   });
 
   it('never publishes a result prepared for a replaced recovery session', async () => {
     recoveryAuthorizationCurrent.mockResolvedValue(true);
     const { rerender } = render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const analysis = deferred<{ report: unknown }>();
     runLocalAnalysis.mockReturnValueOnce(analysis.promise);
     const publication = deferred<boolean>();
@@ -306,17 +320,17 @@ describe('offline recovery result publication identity', () => {
     recoveryAuthorizationCurrent.mockReturnValueOnce(publication.promise);
     await act(async () => analysis.resolve({ report: report(2) }));
     // The post-search authorization check is now held; the run is still pending.
-    expect(screen.getByText('analysis pending')).toBeVisible();
+    expect(screen.getByText('Preparing analysis…')).toBeVisible();
     rerender(<OfflineRecovery session={session({ preparedCursor: 1, version: 4 })} />);
     await act(async () => publication.resolve(true));
-    expect(screen.queryByText('estimate at 2')).toBeNull();
-    await waitFor(() => expect(screen.queryByText('analysis pending')).toBeNull());
+    expect(screen.queryByRole('meter')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Preparing analysis…')).toBeNull());
   });
 
   it('cannot publish after the recovery surface unmounts', async () => {
     recoveryAuthorizationCurrent.mockResolvedValue(true);
     const { unmount } = render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const analysis = deferred<{ report: unknown }>();
     runLocalAnalysis.mockReturnValueOnce(analysis.promise);
     const publication = deferred<boolean>();
@@ -325,10 +339,10 @@ describe('offline recovery result publication identity', () => {
     recoveryAuthorizationCurrent.mockReturnValueOnce(publication.promise);
     await act(async () => analysis.resolve({ report: report(2) }));
     // The post-search authorization check is now held; the run is still pending.
-    expect(screen.getByText('analysis pending')).toBeVisible();
+    expect(screen.getByText('Preparing analysis…')).toBeVisible();
     unmount();
     await act(async () => publication.resolve(true));
-    expect(screen.queryByText('estimate at 2')).toBeNull();
+    expect(screen.queryByRole('meter')).toBeNull();
   });
 });
 
@@ -336,13 +350,13 @@ describe('offline recovery lifecycle and monotonic expiry', () => {
   it('cannot restore protected content from a check that was pending while hidden', async () => {
     recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const revalidation = deferred<boolean>();
     recoveryAuthorizationCurrent.mockReturnValueOnce(revalidation.promise);
     await act(async () => {
       fireEvent(window, new Event('focus'));
     });
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
       get: () => 'hidden',
@@ -351,29 +365,29 @@ describe('offline recovery lifecycle and monotonic expiry', () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     await act(async () => revalidation.resolve(true));
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('Checking offline authorization…');
   });
 
   it('requires a fresh successful foreground validation before presenting content', async () => {
     recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const foreground = deferred<boolean>();
     recoveryAuthorizationCurrent.mockReturnValueOnce(foreground.promise);
     await act(async () => {
       fireEvent(window, new Event('focus'));
     });
     // Existing protected content is hidden immediately while the check is pending.
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     await act(async () => foreground.resolve(true));
-    expect(await screen.findByTestId('board')).toBeVisible();
+    expect(await screen.findByRole('grid')).toBeVisible();
   });
 
   it('ignores an older check that resolves after a newer validation began', async () => {
     recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
     render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const older = deferred<boolean>();
     const newer = deferred<boolean>();
     recoveryAuthorizationCurrent.mockReturnValueOnce(older.promise);
@@ -385,12 +399,12 @@ describe('offline recovery lifecycle and monotonic expiry', () => {
       fireEvent(window, new Event('focus'));
     });
     await act(async () => older.resolve(true));
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
     await act(async () => newer.resolve(false));
     expect(
       screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
     ).toBeVisible();
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
   });
 
   it('enforces elapsed expiry after a backward wall-clock change', async () => {
@@ -402,7 +416,7 @@ describe('offline recovery lifecycle and monotonic expiry', () => {
     render(
       <OfflineRecovery session={session({ expiresAt: Math.floor((wall + 60_000) / 1000) })} />,
     );
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     // The wall clock moves backwards while real elapsed time passes the signed
     // expiry; the monotonic anchor must still end the authorization.
     vi.spyOn(Date, 'now').mockReturnValue(wall - 3_600_000);
@@ -413,13 +427,13 @@ describe('offline recovery lifecycle and monotonic expiry', () => {
     expect(
       screen.getByText('Offline analysis authorization has ended. Reconnect to revalidate.'),
     ).toBeVisible();
-    expect(screen.queryByTestId('board')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
   });
 
   it('ignores a pending authorization check from a replaced session', async () => {
     recoveryAuthorizationCurrent.mockResolvedValueOnce(true);
     const { rerender } = render(<OfflineRecovery session={session()} />);
-    await screen.findByTestId('board');
+    await screen.findByRole('grid');
     const stale = deferred<boolean>();
     recoveryAuthorizationCurrent.mockReturnValueOnce(stale.promise);
     await act(async () => {
@@ -430,7 +444,7 @@ describe('offline recovery lifecycle and monotonic expiry', () => {
     await act(async () => stale.resolve(true));
     // The replaced session's own check succeeds; the stale one cannot present
     // the previous session's content.
-    expect(await screen.findByTestId('board')).toBeVisible();
+    expect(await screen.findByRole('grid')).toBeVisible();
     expect(screen.getByText('Position 2 of 4')).toBeVisible();
   });
 });

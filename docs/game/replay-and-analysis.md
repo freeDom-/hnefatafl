@@ -13,7 +13,7 @@ controls. Page controls are in the
 ## Analysis tab
 
 Single-player games and completed records can show saved agent estimates and a
-background move advisor. Live online games do not offer analysis.
+background move advisor. Live online games and local 1v1 games do not offer analysis.
 
 Select an advisor in **Analytics → Move advisor** (desktop) or **Game options**
 (mobile). **None** is the default. The advisor:
@@ -81,9 +81,9 @@ supported.
 - Offline results are advisory and do not earn replay-analysis achievement credit,
   exactly like other browser-local results.
 - After a complete browser restart without a connection, a narrow recovery view can
-  restore the most recently prepared replay position for the last authorized
-  account and let you step through the positions that were prepared and run
-  analysis again. It is not an offline login: it shows only that replay, cannot
+  restore the prepared position for the last authorized account. Reopen the
+  same game or its Hall of records review link, then step through prepared
+  positions and run analysis again. It is not an offline login: it shows only that replay, cannot
   switch accounts or change the game, and returns to normal authentication when the
   connection is restored. Other pages and ordinary account login still require the
   server.

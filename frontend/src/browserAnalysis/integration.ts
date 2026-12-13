@@ -1093,7 +1093,7 @@ function contextLeaseValid(
       lease.offlineSeconds === input.policy.offlineAuthorizationSeconds &&
       lease.runtimeId === runtimeId &&
       lease.storageGeneration === storageGeneration &&
-      now() <= lease.expiresAt,
+      now() < lease.expiresAt,
   );
 }
 
@@ -1113,7 +1113,7 @@ function modelLeaseValid(
       lease.publicationId === model.publicationId &&
       lease.runtimeId === runtimeId &&
       lease.storageGeneration === storageGeneration &&
-      now() <= lease.expiresAt,
+      now() < lease.expiresAt,
   );
 }
 
@@ -2377,6 +2377,19 @@ async function localAttempt(
       true,
     );
   }
+  const assertOfflineAccess = () => {
+    if (
+      !contextLeaseValid(input, runtimeId, leaseGeneration) ||
+      (model && !modelLeaseValid(input, model, runtimeId, leaseGeneration))
+    ) {
+      throw failure(
+        'unauthorized',
+        'Offline analysis authorization has expired for this position',
+        false,
+        'offline-authorization-expired',
+      );
+    }
+  };
   stage('searching');
   const ran = await exclusiveSearch(async () => {
     if (policyRevision !== expectedPolicy) {
@@ -2391,14 +2404,7 @@ async function localAttempt(
     if (offline) {
       await offlineStorageGeneration(leaseGeneration);
       assertCurrent();
-      if (!contextLeaseValid(input, runtimeId, leaseGeneration)) {
-        throw failure(
-          'unauthorized',
-          'Offline analysis authorization expired before the search started',
-          false,
-          'offline-authorization-expired',
-        );
-      }
+      assertOfflineAccess();
     }
     return runWithProvider(
       api,
@@ -2414,6 +2420,7 @@ async function localAttempt(
   await validateResultIdentity(algorithm, state, result, settings, model, ran.provider);
   if (offline) await offlineStorageGeneration(leaseGeneration);
   assertCurrent();
+  if (offline) assertOfflineAccess();
   if (model) {
     if (!offline) {
       const evidence = api.modelAuthorization(model);

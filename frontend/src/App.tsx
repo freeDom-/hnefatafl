@@ -140,8 +140,9 @@ export default function App() {
   const currentGame = useRef<Game | null>(null);
   const loadedRoute = useRef<string | null>(null);
   currentGame.current = liveGame;
+  const analysisGame = game?.mode === 'local' ? null : game;
   const analysis = useGameAnalysis(
-    game,
+    analysisGame,
     tab === 'play' && !playEntry,
     playHistory.reviewing,
     '/games',
@@ -520,9 +521,9 @@ export default function App() {
       metadata={gameMetadata}
     />
   );
-  const analyticsSettings = game && (
+  const analyticsSettings = analysisGame ? (
     <AnalyticsSettingsPanel
-      game={game}
+      game={analysisGame}
       profiles={profiles}
       models={models}
       settings={analysis.settings}
@@ -530,7 +531,7 @@ export default function App() {
       pending={analysis.settingsPending}
       error={analysis.settingsError}
     />
-  );
+  ) : undefined;
   const switcher = account && (
     <ActiveGameSwitcher
       accountId={account.id}
@@ -617,12 +618,12 @@ export default function App() {
                             {armies}
                           </>
                         ),
-                        analytics: (
+                        analytics: analysisGame ? (
                           <>
                             {agentAnalysis}
                             {analyticsSettings}
                           </>
-                        ),
+                        ) : undefined,
                         moveCount: game.total_moves,
                       }}
                       mobile={{
@@ -644,7 +645,7 @@ export default function App() {
                           </>
                         ),
                         players: armies,
-                        analytics: agentAnalysis,
+                        analytics: analysisGame ? agentAnalysis : undefined,
                         settings: analyticsSettings,
                         moveCount: game.total_moves,
                       }}

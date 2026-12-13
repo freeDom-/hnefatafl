@@ -112,6 +112,21 @@ function setup(
 }
 describe('game flow', () => {
   it.each([false, true])(
+    'keeps local 1v1 free of advisor requests and controls (mobile: %s)',
+    async (mobile) => {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: mobile ? query.includes('max-width: 760px') : query.includes('min-width: 1101px'),
+        addEventListener() {},
+        removeEventListener() {},
+      }));
+      const fetcher = setup(undefined, { ...initial, mode: 'local', analysis_enabled: false });
+      render(<App />);
+      await screen.findByRole('grid');
+      expect(screen.queryByRole('tab', { name: 'Analytics' })).toBeNull();
+      expect(fetcher.mock.calls.some(([path]) => path.includes('/analy'))).toBe(false);
+    },
+  );
+  it.each([false, true])(
     'hides AI playback controls for a completed record (replay: %s)',
     async (replay) => {
       setup(undefined, {

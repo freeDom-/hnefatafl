@@ -18,6 +18,8 @@ computer-opponent comparisons, their execution settings and saved replays.
 | Login, registration, verification, recovery, My Profile | `/login`, `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/profile` | [Account and profile](account.md) |
 | AI Workshop, Training, Models, Workers, AI testing | `/training`, `/tournaments` | [Workshop](../../training/interface.md) |
 
+For a prepared game or replay without a connection, see [offline analysis recovery](arena.md#offline-analysis-recovery).
+
 ## Shared shell
 
 The authenticated Arena has a persistent desktop rail, a compact top bar on smaller

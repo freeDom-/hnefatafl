@@ -429,7 +429,13 @@ export default function OfflineRecovery({ session }: { session: RecoverySession 
             })}
           </p>
           <div className="analysis-recovery-board">
-            <Board game={game} selected={null} onSelect={() => undefined} readOnly />
+            <Board
+              game={game}
+              selected={null}
+              onSelect={() => undefined}
+              readOnly
+              hint={report?.hint?.move}
+            />
           </div>
           <div className="analysis-controls">
             <button className="button" onClick={() => move(-1)} disabled={cursor <= 0}>

@@ -359,13 +359,15 @@ export function useGameAnalysis(
       if (!owned()) return;
       await integration.setAnalysisAccount(requestedAccount);
       if (!owned()) return;
-      await integration.setAnalysisPolicy(policy, requestedAccount);
+      // Empty views and pending preferences have a placeholder server policy.
+      // Applying it would retire the worker and erase valid offline grants.
+      if (settingsConfirmed) await integration.setAnalysisPolicy(policy, requestedAccount);
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localMode, accountId, policyKey]);
+  }, [localMode, accountId, policyKey, settingsConfirmed]);
 
   // Reconcile abandoned retirements in the background without visiting their
   // games. The server binds every lookup to this account and never reveals
@@ -415,7 +417,13 @@ export function useGameAnalysis(
       !session.aborted &&
       !controller.signal.aborted &&
       settingsSequence.current === sequence;
-    const baseReport = (request?.key === key ? request.report : undefined) ?? stored ?? undefined;
+    // A previous local result cannot supply advice during reauthorization.
+    // Preserve server partial reports for retry and independently saved estimates.
+    const previous =
+      request?.key === key && !(request.local && !request.fallback && request.status === 'done')
+        ? request.report
+        : undefined;
+    const baseReport = previous ?? stored ?? undefined;
     const stateFor = (
       status: AnalysisRequestState['status'],
       patch: Partial<AnalysisRequestState> = {},

@@ -651,6 +651,64 @@ describe('useGameAnalysis execution-policy integration', () => {
     expect(hook.result.current.local).toBe(false);
   });
 
+  it('does not replace a confirmed browser policy with placeholder settings between games', async () => {
+    local.runLocalAnalysis.mockResolvedValue({ report: localReport(), offline: false });
+    const first = { ...game(), analytics: settings('browser_only') };
+    const hook = renderHook(
+      (position: Game | null) =>
+        useGameAnalysis(position, true, false, '/games', false, 'account-1'),
+      { initialProps: first as Game | null },
+    );
+    await waitFor(() =>
+      expect(local.setAnalysisPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'browser_only' }),
+        'account-1',
+      ),
+    );
+    local.setAnalysisPolicy.mockClear();
+    await act(async () => hook.rerender(null));
+    expect(local.setAnalysisPolicy).not.toHaveBeenCalled();
+    apiHandler.mockResolvedValue(settings('disabled'));
+    hook.rerender({ ...game(), id: 'g2' });
+    await waitFor(() =>
+      expect(local.setAnalysisPolicy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ mode: 'disabled' }),
+        'account-1',
+      ),
+    );
+  });
+
+  it.each(['/games', '/history/online'])(
+    'retires offline advice when %s reauthorization fails',
+    async (basePath) => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      const analytics = settings('browser_only');
+      apiHandler.mockResolvedValue(analytics);
+      const report = {
+        ...localReport(),
+        hint: { agent_id: 'advisor', move: { source: 0, target: 1 } },
+      };
+      local.runLocalAnalysis
+        .mockResolvedValueOnce({ report, offline: true })
+        .mockRejectedValueOnce({ category: 'unauthorized', fallbackEligible: false });
+      const hook = renderHook(() =>
+        useGameAnalysis({ ...game(), analytics }, true, false, basePath, false, 'account-1'),
+      );
+      await waitFor(() => expect(hook.result.current.offline).toBe(true));
+      expect(hook.result.current.report).toEqual(report);
+      expect(local.runLocalAnalysis).toHaveBeenCalledWith(
+        expect.objectContaining({ basePath, offline: true }),
+      );
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() => expect(hook.result.current.analysisError).toBe('unauthorized'));
+      expect(hook.result.current.report).toBeNull();
+      expect(apiMock.mock.calls.some(([path]) => path.endsWith('/analysis'))).toBe(false);
+    },
+  );
+
   it('executes locally in browser_only without calling the server analysis endpoint', async () => {
     local.runLocalAnalysis.mockImplementation(async ({ onStage }: any) => {
       onStage('searching');

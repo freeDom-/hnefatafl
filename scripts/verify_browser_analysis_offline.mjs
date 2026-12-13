@@ -386,6 +386,21 @@ check(
     : "online Jarl executes through the production UI",
   !neural || (await onlineEstimate.innerText()).includes(publishedModelName),
 );
+async function hasAdvice(view) {
+  await view.locator(".analysis-hint").waitFor();
+  const meter = view.locator(".agent-estimate [role=meter]").first();
+  const score = await meter.getAttribute("aria-valuenow");
+  return (
+    score !== null &&
+    Number.isFinite(Number(score)) &&
+    Number(score) >= 0 &&
+    Number(score) <= 100 &&
+    (await view.locator(".analysis-hint").isVisible()) &&
+    (await view.locator(".board .hint-source").isVisible()) &&
+    (await view.locator(".board .hint-target").isVisible())
+  );
+}
+check("gameplay presents a move and current-side estimate", await hasAdvice(page));
 const metricsBefore = await (
   await context.request.get(`${baseUrl}/api/analysis/metrics`, { headers })
 ).json();
@@ -883,6 +898,16 @@ check(
         resultText.includes(publishedModelName)
     : /Heuristic estimate/.test(resultText),
   resultText.slice(0, 400),
+);
+check("offline replay presents a move and current-side estimate", await hasAdvice(offlinePage));
+await offlinePage.goto(
+  `${baseUrl}/archive?review=account-single-player&selected=${game.id}`,
+  { waitUntil: "load" },
+);
+await offlinePage.locator(".analysis-recovery-board").waitFor();
+check(
+  "the Hall of records link restores the authorized read-only replay",
+  (await offlinePage.getByRole("gridcell").first().getAttribute("aria-disabled")) === "true",
 );
 check(
   "no API response was needed during offline recovery and analysis",

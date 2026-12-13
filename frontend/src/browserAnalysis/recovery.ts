@@ -40,7 +40,18 @@ export interface RecoveryAdvisor {
 /** Only these routes may restore a prepared replay context. */
 export function recoveryRoute(
   pathname: string,
+  search = '',
 ): { gameId: string; basePath: '/games' | '/history/online' } | null {
+  // The Hall of records retains list filters alongside the selected review.
+  if (pathname === '/archive') {
+    const query = new URLSearchParams(search);
+    const gameId = query.get('selected');
+    if (!gameId || !/^[a-f0-9]{32}$/.test(gameId) || query.get('view') === 'list') return null;
+    const review = query.get('review');
+    if (review === 'account-single-player') return { gameId, basePath: '/games' };
+    if (review === 'online') return { gameId, basePath: '/history/online' };
+    return null;
+  }
   const game = /^\/games\/([^/?#]+)\/?$/.exec(pathname);
   if (game) return { gameId: decodeURIComponent(game[1]), basePath: '/games' };
   const history = /^\/history\/online\/([^/?#]+)\/?$/.exec(pathname);
@@ -266,6 +277,7 @@ export async function loadOfflineRecovery(
     online?: boolean;
     persistence?: AnalysisPersistence;
     pathname?: string;
+    search?: string;
     accountHint?: string | null;
   } = {},
 ): Promise<RecoverySession | null> {
@@ -286,7 +298,8 @@ export async function loadOfflineRecovery(
   if (!keys.length) return null;
   const clock = new OfflineClock();
   const pathname = options.pathname ?? (typeof location !== 'undefined' ? location.pathname : '/');
-  const route = recoveryRoute(pathname);
+  const search = options.search ?? (typeof location !== 'undefined' ? location.search : '');
+  const route = recoveryRoute(pathname, search);
   if (!route) return null;
   // The account cache is written only by genuine authentication and removed on
   // logout/account transitions. Without it, no account may be selected merely

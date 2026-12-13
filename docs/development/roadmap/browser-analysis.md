@@ -1005,6 +1005,13 @@ Phase 3 is not complete.
 
 ### Phase 6 acceptance matrix
 
+The gameplay and replay checks cover suggested moves and current-side estimates.
+The Hall of records review link must match the signed game and category. Local
+1v1, live online play and list views cannot restore advice. Switching views must
+preserve grants until a confirmed policy change, and offline permission must
+still be valid when the worker returns. The production probe checks the board
+markers, score meter and offline review link alongside direct game recovery.
+
 The [evidence index](../../evaluation/browser-analysis/README.md) preserves runs by application revision and records the probe source and fixture separately.
 
 | Scenario | Evidence class and result | Record |
