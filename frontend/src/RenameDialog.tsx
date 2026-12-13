@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { errorMessage } from './api';
 import { useI18n } from './i18n';
 import { notify } from './notifications';
@@ -31,7 +31,12 @@ export default function RenameDialog({
   const ref = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState(initialName);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
+  const saving = useRef(false);
+  const dismiss = () => {
+    if (!saving.current) onClose();
+  };
+  // Close before React detaches the dialog so the browser restores opener focus.
+  useLayoutEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
     return () => dialog?.close();
@@ -39,7 +44,8 @@ export default function RenameDialog({
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     const next = name.trim();
-    if (!next || next.length > 100) return;
+    if (saving.current || !next || next.length > 100) return;
+    saving.current = true;
     setBusy(true);
     try {
       await onSave(next);
@@ -47,6 +53,7 @@ export default function RenameDialog({
       // Keep the entered text so the user can retry after a failure.
       notify.error(errorMessage(error));
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
@@ -57,7 +64,7 @@ export default function RenameDialog({
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        dismiss();
       }}
     >
       <form onSubmit={submit}>
@@ -68,7 +75,7 @@ export default function RenameDialog({
             className="icon-button"
             aria-label={closeLabel}
             disabled={busy}
-            onClick={onClose}
+            onClick={dismiss}
           >
             ×
           </button>
@@ -86,7 +93,7 @@ export default function RenameDialog({
         </label>
         <p className="subtle">{hint}</p>
         <div className="modal-actions">
-          <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
+          <button type="button" className="button secondary" disabled={busy} onClick={dismiss}>
             {t('Cancel')}
           </button>
           <button type="submit" className="button primary" disabled={busy || !name.trim()}>

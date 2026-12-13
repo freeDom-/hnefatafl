@@ -206,6 +206,13 @@ test('training dashboard resumes, renames, reuses parameters and deletes trainin
   await expect(page.locator('.notice[role=status]')).toContainText('training job has started');
   await expect(page.locator('.job-detail .job-status')).toHaveText('completed', { timeout: 90000 });
   await expect(page.getByRole('img', { name: 'Loss by iteration', exact: true })).toBeVisible();
+  const renameJob = page.getByRole('button', { name: 'Rename job', exact: true });
+  await renameJob.press('Enter');
+  const jobDialog = page.getByRole('dialog', { name: 'Rename training job' });
+  await expect(jobDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(jobDialog).toHaveCount(0);
+  await expect(renameJob).toBeFocused();
   await page.getByRole('tab', { name: 'Performance', exact: true }).click();
   await expect(page.getByText('MCTS neural requests', { exact: true })).toBeVisible();
   await expect(page.getByText('MCTS node predictions reused', { exact: true })).toBeVisible();
@@ -297,8 +304,14 @@ test('training dashboard resumes, renames, reuses parameters and deletes trainin
   expect(historyResponse.ok()).toBe(true);
   const history = await historyResponse.json();
 
-  await card.getByRole('button', { name: `Rename model ${model.name}`, exact: true }).click();
+  const renameModel = card.getByRole('button', { name: `Rename model ${model.name}`, exact: true });
+  await renameModel.press('Enter');
   const rename = page.getByRole('dialog', { name: 'Rename model', exact: true });
+  await expect(rename).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(rename).toHaveCount(0);
+  await expect(renameModel).toBeFocused();
+  await renameModel.click();
   const renamedName = 'Browser Fjord strategist';
   await rename.getByRole('textbox', { name: 'Model name', exact: true }).fill(renamedName);
   await rename.getByRole('button', { name: 'Save name', exact: true }).click();
