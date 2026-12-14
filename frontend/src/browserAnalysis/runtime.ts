@@ -670,7 +670,7 @@ export class BrowserAnalysisRuntime {
     >,
   ): Promise<void> {
     const manifest = this.manifest;
-    if (!manifest) return Promise.resolve();
+    if (!manifest || manifest.runtimeId !== failure.runtimeId) return Promise.resolve();
     // Bind the repair to the storage generation it started in. A replacement
     // or retirement during verification must not report a repair into the new
     // generation, and must not release another repair's ownership.
@@ -1127,6 +1127,8 @@ export class BrowserAnalysisRuntime {
       this.releaseActiveRuntimeLease();
       this.verifiedGroups.clear();
       this.offlineReadyGroups.clear();
+      this.invalidationEpoch.clear();
+      this.preparingGroups.clear();
       this.manifest = next;
       this.runtimeId = next.runtimeId;
       this.setState('idle', {
@@ -1484,6 +1486,7 @@ export class BrowserAnalysisRuntime {
       const check = () => {
         this.assertOwned(op);
         if (
+          this.manifest?.runtimeId !== manifest.runtimeId ||
           this.preparingGroups.get(groupKey) !== token ||
           analysisControllerStorageGeneration() !== controllerGeneration ||
           analysisControllerBuild() !== controllerBuild
