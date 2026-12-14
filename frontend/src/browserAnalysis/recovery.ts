@@ -164,7 +164,7 @@ async function verifiedSession(
   );
   if (!context) return null;
   const shape = contextShape(context.payload);
-  if (!shape) return null;
+  if (!shape || shape.advisor.revision !== grant.revision) return null;
   const envelope = record(grant.grant);
   const payload = record(envelope?.payload);
   if (!payload || payload.schema !== 2 || typeof payload.ruleset !== 'string') return null;
@@ -269,8 +269,7 @@ async function verifiedSession(
  * Load the single newest authorized offline session, or null.
  *
  * Only a genuine offline start is considered; an online page always uses normal
- * authentication. The newest grant determines the account, so a browser cannot
- * switch between accounts offline.
+ * authentication. The authenticated account hint scopes the candidate grants.
  */
 export async function loadOfflineRecovery(
   options: {
@@ -318,20 +317,19 @@ export async function loadOfflineRecovery(
     typeof persistence.listGrants === 'function'
       ? await persistence.listGrants(accountHint)
       : (await persistence.allGrants()).filter((grant) => grant.account === accountHint);
-  const grants = all.filter(
-    (grant) => grant.gameId === route.gameId && grant.basePath === route.basePath,
-  );
-  const newestAccount = grants[0]?.account;
-  if (!newestAccount) return null;
-  for (const grant of grants) {
-    if (grant.account !== newestAccount) break;
-    if (offlineRecoveryDenied(grant.account, grant.key)) continue;
-    const session = await verifiedSession(grant, keys, persistence, clock, options.now).catch(
-      () => null,
-    );
-    if (session) return session;
-  }
-  return null;
+  // IndexedDB returns keys in lexical order. A previous advisor can still
+  // have a valid signature, even after several settings changes in one game.
+  // Never fall back to a superseded revision if the latest grant fails.
+  const [latest] = all
+    .filter(
+      (grant) =>
+        grant.account === accountHint &&
+        grant.gameId === route.gameId &&
+        grant.basePath === route.basePath,
+    )
+    .sort((a, b) => b.version - a.version || b.revision - a.revision || b.savedAt - a.savedAt);
+  if (!latest || offlineRecoveryDenied(latest.account, latest.key)) return null;
+  return verifiedSession(latest, keys, persistence, clock, options.now).catch(() => null);
 }
 
 /** Recheck persisted ownership after asynchronous restoration/UI subscription. */

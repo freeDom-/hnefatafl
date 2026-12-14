@@ -404,10 +404,6 @@ async function hasAdvice(view) {
   );
 }
 check("gameplay presents a move and current-side estimate", await hasAdvice(page));
-const metricsBefore = await (
-  await context.request.get(`${baseUrl}/api/analysis/metrics`, { headers })
-).json();
-
 // Exercise real settings writes and authorized contexts before restarting with Seer.
 if (advisors) {
   const panel = page.locator(".analytics-settings:visible").first();
@@ -460,6 +456,10 @@ if (advisors) {
     throw error;
   }
 }
+
+const metricsBefore = await (
+  await context.request.get(`${baseUrl}/api/analysis/metrics`, { headers })
+).json();
 
 const prepared = await page.evaluate(
   async ({ recoveryPath }) => {

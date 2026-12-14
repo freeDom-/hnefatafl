@@ -120,6 +120,58 @@ describe('restarted-browser recovery', () => {
     expect(session?.policy.mode).toBe('browser_preferred');
   });
 
+  it('recovers the latest signed advisor revision regardless of IndexedDB key order', async () => {
+    const revision = 11;
+    const advisor = {
+      ...context.advisor,
+      revision,
+      name: 'Seer',
+      profile_id: 'mcts',
+      requested_config: { algorithm: 'mcts' },
+      effective_config: { algorithm: 'mcts', iterations: 5000 },
+    };
+    const contextSha = await contextIdentityHash({
+      gameId: context.game_id,
+      version: context.version,
+      ruleset: context.ruleset,
+      revision,
+      seed: context.seed,
+      advisor,
+      positionKeys: context.position_keys,
+    });
+    const updated = persistedGrant({
+      key: 'new',
+      revision,
+      grant: signedGrant({
+        ...vectors.payload,
+        advisor_revision: revision,
+        model: null,
+        context_sha256: contextSha,
+      }),
+    });
+    const store = persistence();
+    store.listGrants = async () => [persistedGrant(), updated];
+    store.loadContext = async (_key, _account, _path, _game, _version, requested) =>
+      requested === revision
+        ? {
+            ...persistedContext,
+            revision,
+            payload: { ...context, advisor, advisor_revision: revision },
+          }
+        : persistedContext;
+    const restore = () =>
+      loadOfflineRecovery({
+        online: false,
+        now,
+        pathname: ROUTE,
+        accountHint: ACCOUNT,
+        persistence: store,
+      });
+    expect(await restore()).toMatchObject({ revision, advisor: { name: 'Seer' } });
+    updated.grant = { ...(updated.grant as object), sig: 'A'.repeat(86) };
+    expect(await restore()).toBeNull();
+  });
+
   it('restores only the matching signed replay from a Hall of records link', async () => {
     const gameId = vectors.payload.game_id;
     const restore = (search: string) =>
