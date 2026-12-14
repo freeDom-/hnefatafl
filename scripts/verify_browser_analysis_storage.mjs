@@ -217,6 +217,7 @@ async function deploy(mode = "browser_preferred") {
     env: {
       ...process.env,
       PYTHONPATH: release,
+      ...(options.groups === "completed-online" ? { HNEFATAFL_ONLINE_ENABLED: "true" } : {}),
       OMP_NUM_THREADS: "2",
       MKL_NUM_THREADS: "2",
       OPENBLAS_NUM_THREADS: "2",
@@ -2699,6 +2700,232 @@ async function memoryScenario(evidence, profile) {
   );
 }
 
+// Opt-in. Use a disposable fixture prepared with --online-players.
+async function completedOnline(evidence) {
+  const { request } = await import(
+    "../frontend/node_modules/playwright/index.mjs"
+  );
+  const peers = [];
+  async function client(identity, context) {
+    if (!context) {
+      context = await request.newContext();
+      peers.push(context);
+    }
+    const login = await context.post(origin + "/api/auth/login", {
+      headers: { Origin: origin },
+      data: { identity, password },
+    });
+    assert.equal(login.status(), 200, identity + " login");
+    const account = await login.json();
+    return {
+      account,
+      async send(path, method = "GET", data, expected = 200) {
+        const response = await context.fetch(origin + path, {
+          method,
+          headers: { Origin: origin, "X-CSRF-Token": account.csrf_token },
+          data,
+        });
+        assert.equal(
+          response.status(),
+          expected,
+          identity +
+            " " +
+            method +
+            " " +
+            path +
+            " returned " +
+            response.status(),
+        );
+        return response.json();
+      },
+    };
+  }
+  try {
+    await browser.clearCookies();
+    const owner = await client("Archer", browser.request);
+    const keeper = await client("Keeper");
+    const spectator = await client("Witness");
+    const stranger = await client("Stranger");
+    session = owner.account;
+    const created = await owner.send(
+      "/api/online/games",
+      "POST",
+      {
+        request_id: crypto.randomUUID(),
+        ruleset: "brandubh",
+        side_selection: "attackers",
+      },
+      201,
+    );
+    const id = created.game.id;
+    const path = "/api/online/games/" + id;
+    let { game } = await keeper.send(path + "/join", "POST", { version: 0 });
+    assert.notEqual(owner.account.account.id, keeper.account.account.id);
+    const observer = await spectator.send(path);
+    assert.equal(observer.id, id);
+    const grant = (user, expected, revision = 0) =>
+      user.send(
+        "/api/browser-analysis/offline-grant",
+        "POST",
+        {
+          game_id: id,
+          version: game.version,
+          cursor: 0,
+          revision,
+          base_path: "/history/online",
+          runtime_id: runtimeId,
+        },
+        expected,
+      );
+    await grant(owner, 403);
+    await grant(spectator, 404);
+    check(
+      "Live participants and authenticated spectators cannot obtain grants",
+      true,
+    );
+    for (const [source, target] of [
+      [3, 2],
+      [17, 16],
+      [2, 3],
+    ]) {
+      const player = game.position.turn === "attackers" ? owner : keeper;
+      ({ game } = await player.send(path + "/moves", "POST", {
+        source,
+        target,
+        version: game.version,
+      }));
+    }
+    ({ game } = await keeper.send(path + "/concede", "POST", {
+      version: game.version,
+    }));
+    evidence.game = { id, status: game.status, moves: game.moves.length };
+    check(
+      "Two authenticated players complete a genuine online replay",
+      game.status === "completed" && game.moves.length === 3,
+      evidence.game,
+    );
+    const settings = await owner.send(
+      "/api/history/online/" + id + "/analytics",
+      "PUT",
+      {
+        advisor: {
+          name: "Jarl advisor",
+          profile_id: "alpha_beta",
+          config: {
+            algorithm: "alpha_beta",
+            depth: 3,
+            time_limit: 1,
+            heuristic: "shield_maiden",
+          },
+        },
+        time_limit: 5,
+        show_win_chances: true,
+      },
+    );
+    await grant(stranger, 404, settings.revision);
+    await grant(spectator, 404, settings.revision);
+    check(
+      "Unrelated accounts and the former spectator remain denied after completion",
+      true,
+    );
+    const url = origin + "/archive?review=online&selected=" + id;
+    const review = await browser.newPage();
+    await review.goto(url);
+    await review.locator(".agent-analysis").waitFor({ state: "attached" });
+    const tab = review
+      .getByRole("tab", { name: "Analytics" })
+      .filter({ visible: true });
+    if (await tab.count()) await tab.first().click();
+    await estimate(review);
+    const prepared = await poll(
+      () => inspectAnalysisState(review),
+      (stores) =>
+        gameGrant({ stores }, id)?.grant.sig &&
+        readiness({ stores }, "base") &&
+        readiness({ stores }, "recovery"),
+      "completed online replay grant and verified assets",
+    );
+    const signed = gameGrant({ stores: prepared }, id).grant;
+    const payload = signed.payload;
+    check(
+      "Hall of records persists a signed participant grant for this game",
+      payload.account_id === owner.account.account.id &&
+        payload.base_path === "/history/online" &&
+        payload.game_id === id &&
+        payload.game_version === game.version &&
+        Boolean(signed.sig),
+    );
+    await stop();
+    await launch(true);
+    const page = await browser.newPage();
+    const response = await page.goto(url);
+    await page.locator(".analysis-recovery-board").waitFor();
+    check(
+      "A cold browser with the server stopped restores the Hall of records route",
+      response.headers()["x-hnefatafl-offline-recovery"] === "1" &&
+        (await fetch(origin + "/api/health").then(
+          () => false,
+          () => true,
+        )),
+    );
+    const previous = page.getByRole("button", { name: "Previous position" });
+    const next = page.getByRole("button", { name: "Next position" });
+    evidence.positions = [];
+    for (const move of [next, next, previous]) {
+      await move.click();
+      await page.getByRole("button", { name: "Analyze this position" }).click();
+      await estimate(page);
+      const meter = page.locator(".agent-estimate [role=meter]").first();
+      const score = await meter.getAttribute("aria-valuenow");
+      const position = (await page.locator("main").innerText()).match(
+        /Position (\d+) of (\d+)/,
+      );
+      evidence.positions.push(position?.[1]);
+      check(
+        "Offline replay shows a board recommendation and score at position " +
+          position?.[1],
+        score !== null &&
+          Number(score) >= 0 &&
+          Number(score) <= 100 &&
+          (await page.locator(".analysis-hint").isVisible()) &&
+          (await page.locator(".board .hint-source").isVisible()) &&
+          (await page.locator(".board .hint-target").isVisible()),
+      );
+    }
+    check(
+      "Previous and next change the authorized cursor",
+      evidence.positions.join(",") === "2,3,2",
+      evidence.positions,
+    );
+    await page.clock.setFixedTime(new Date((payload.expires_at + 1) * 1000));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page
+      .getByRole("alert")
+      .filter({ hasText: /authorization has ended/i })
+      .waitFor();
+    check(
+      "Expired signed authorization denies the restored board and analysis",
+      !(await page.locator(".analysis-recovery-board").count()) &&
+        !(await page.locator(".agent-estimate").count()) &&
+        !(await page
+          .getByRole("button", { name: "Analyze this position" })
+          .count()),
+    );
+    await page.reload();
+    await page.getByLabel("Username or email").waitFor();
+    check(
+      "An expired grant cannot reopen a protected replay after reload",
+      !(await page.locator(".analysis-recovery-board").count()),
+    );
+    check(
+      "No optional server analysis requests in the online replay probe",
+      !report.requests.some(({ path }) => analysisRequest.test(path)),
+    );
+  } finally {
+    for (const peer of peers) await peer.dispose();
+  }
+}
+
 const knownGroups = new Map([
   [
     "quota",
@@ -2756,6 +2983,10 @@ try {
   await launch();
   await login();
   const groups = options.groups?.split(",") ?? [...knownGroups.keys()];
+  if (groups.includes("completed-online")) {
+    assert.equal(groups.length, 1, "The completed-online probe owns its fixture and server");
+    knownGroups.set("completed-online", ["TT08", "completed online replay", completedOnline]);
+  }
   knownGroups.set("policy-storage", [
     "MM01_MM02_storage_policy",
     "controlled policy-read failure and genuine durable retirement",

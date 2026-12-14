@@ -795,6 +795,14 @@ Phase 3 is not complete.
 
 ## Phase 6 — Offline readiness and resilience
 
+The TT review keeps Phase 6 open. Readiness publication is fenced by each
+applicable corruption and fallback deletion. Preparation ownership extends
+through the final durable lookup. The revised memory comparison follows
+delayed reconstruction, checks the original workload and observes disposal
+separately. The existing growth limits remain authoritative pending owner
+approval. The completed-online production probe uses genuine account sessions,
+a participant grant and the Hall of records after a browser process restart.
+
 - **Status:** The core matrix, receipt, runtime ownership and authorization
   probes establish the production baseline. Package B covers the service-worker
   and residual authorization lifecycle. Package C covers storage pressure,

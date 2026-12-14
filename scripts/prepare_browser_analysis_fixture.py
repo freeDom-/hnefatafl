@@ -50,6 +50,11 @@ def main() -> None:
     parser.add_argument(
         "--asset-cache", type=Path, help="Reuse a previously downloaded pyodide/ort cache"
     )
+    parser.add_argument(
+        "--online-players",
+        action="store_true",
+        help="Add verified disposable players for completed online replay checks",
+    )
     args = parser.parse_args()
     data = args.data_dir.resolve()
     marker = data / MARKER
@@ -97,6 +102,22 @@ def main() -> None:
         connection.execute("DELETE FROM login_attempts")
     if not exists:
         auth.create_account("Odin", "odin@example.test", PASSWORD, "ADMIN", bootstrap=True)
+
+    if args.online_players:
+        for name in ("Archer", "Keeper", "Witness", "Stranger"):
+            email = f"{name.lower()}@example.test"
+            with store.connection() as connection:
+                existing = connection.execute(
+                    "SELECT email FROM accounts WHERE username=?", (name,)
+                ).fetchone()
+            if existing is None:
+                auth.create_account(name, email, PASSWORD)
+            elif existing[0] != email:
+                parser.error("Unexpected account in disposable online fixture")
+            with store.connection() as connection:
+                connection.execute(
+                    "UPDATE accounts SET email_verified_at=1 WHERE username=?", (name,)
+                )
 
     runtime = build_runtime(
         data,

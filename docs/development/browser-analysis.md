@@ -215,6 +215,18 @@ declares a capacity budget and evaluates the measured total; diagnostics add
 allocation sampling, PSS and `smaps` groups that are never enabled in the
 acceptance windows.
 
+### Completed online replay verification
+
+Use the disposable fixture builder with `--online-players` and run
+`scripts/verify_browser_analysis_storage.mjs` with `--groups completed-online`.
+This group owns the loopback server and runs alone. Two verified participants
+play and complete an online game. A spectator and an unrelated account test
+the authorization boundary. After preparing a signed review in the Hall of
+records, the probe stops the server and restarts Chromium with the same profile.
+It checks both directions of navigation, board hints, estimates, expired
+authorization on focus and denial after reload. Only the disposable launcher
+enables online play for this probe.
+
 ## Sustained-memory acceptance model
 
 Two evaluators run over identical sustained-probe samples. The legacy schema-3
