@@ -688,6 +688,10 @@ try {
       .waitFor();
     await page.getByRole("button", { name: "Reload" }).click();
     await authenticated(page);
+    // Finish A's restarted search before B requests the same exclusive local
+    // slot. Keep A open so it still controls the worker update.
+    await analytics(page, true, false);
+    await page.getByText("Analysis completed on this device.", { exact: true }).first().waitFor();
     evidence.reconnected = await inspectServiceWorkers(page);
     old = page;
   });
