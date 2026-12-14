@@ -101,7 +101,25 @@ def payload(
         "work": {
             "jarl": 130 if work_ok else 0,
             "completedByMethod": dict(jarl=50, copenhagen=40, tablut=40, neural=10),
-            "strengthVerified": 140,
+            "strengthByMethod": {
+                kind: dict(
+                    count=count,
+                    strength=(
+                        dict(
+                            seconds=5,
+                            algorithm="neural",
+                            wrapper="mcts",
+                            iterations=32,
+                            temperature=0,
+                        )
+                        if kind == "neural"
+                        else dict(
+                            seconds=5, algorithm="alpha_beta", depth=3, heuristic="shield_maiden"
+                        )
+                    ),
+                )
+                for kind, count in dict(jarl=50, copenhagen=40, tablut=40, neural=10).items()
+            },
             "controlledCancellations": 1,
             "failures": [],
             "neural": 10 if work_ok else 0,
@@ -394,7 +412,9 @@ def test_invariants_are_required_even_with_a_flat_trace():
     for path, replacement in (
         ("profile", "sustained-30m"),
         ("transitions", []),
-        ("work.strengthVerified", 0),
+        ("work.strengthByMethod.neural.count", 0),
+        ("work.strengthByMethod.neural.strength.iterations", 16),
+        ("work.strengthByMethod.jarl.strength.depth", 2),
         ("work.completedByMethod.tablut", 0),
         ("server.analysisCount", 1),
         ("afterDisposal.runtime.transfers", 1),
@@ -432,3 +452,12 @@ def test_recovery_exactly_at_deadline_requires_a_complete_hold():
             series(changes=[(180, high_until, 1200)]), transitions=[transition("restart", 180, 200)]
         )
         assert evaluate(trace)["criteria"]["C_settling"]["status"] == expected
+
+
+def test_recovery_during_transition_still_needs_a_full_post_transition_hold():
+    trace = payload(
+        series(changes=[(180, 190, 1150)]), transitions=[transition("restart", 180, 210)]
+    )
+    criteria = evaluate(trace)["criteria"]
+    assert criteria["B_transient_reconstruction"]["measurement"][0]["elevated_ms"] == 10000
+    assert criteria["C_settling"]["measurement"]["transitions"][0]["settled_ms"] == 20000

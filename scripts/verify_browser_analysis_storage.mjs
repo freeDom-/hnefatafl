@@ -2374,13 +2374,14 @@ function validateProposed(sample) {
       maxBuffer: 32 * 1024 * 1024,
     },
   );
-  if (error || status !== 0 || !stdout) {
+  // A structurally invalid trace returns a decision and exits with status 1.
+  if (error || ![0, 1].includes(status) || !stdout) {
     throw new Error(
       "Proposed sustained-memory evaluation failed to run: " +
         (error ?? stderr),
     );
   }
-  return JSON.parse(stdout);
+  return { ...JSON.parse(stdout), exitStatus: status };
 }
 
 async function memoryScenario(evidence, profile) {

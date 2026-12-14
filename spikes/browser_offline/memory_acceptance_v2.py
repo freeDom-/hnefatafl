@@ -197,20 +197,25 @@ def _stable_envelope(samples, warmup_ms):
 def _recovery(points, end, band, hold):
     """Confirm a full hold after the last excursion, never across a sampling hole."""
     first_high = None
-    low_since = confirmed = previous = None
+    recovered = low_since = confirmed = previous = None
     for timestamp, value in points:
         if value > band:
             if first_high is None:
                 first_high = timestamp
-            low_since = confirmed = None
-        elif timestamp >= end:
+            recovered = low_since = confirmed = None
+        else:
+            if recovered is None:
+                recovered = timestamp
+            if timestamp < end:
+                previous = timestamp
+                continue
             if previous is None or timestamp - previous > 5000 or low_since is None:
                 low_since = timestamp
                 confirmed = None
             if confirmed is None and timestamp - low_since >= hold:
                 confirmed = timestamp
         previous = timestamp
-    elevated = None if confirmed is None else 0 if first_high is None else low_since - first_high
+    elevated = None if confirmed is None else 0 if first_high is None else recovered - first_high
     return confirmed, elevated
 
 
@@ -829,6 +834,16 @@ def evaluate(payload: dict) -> dict:
     active = progress.get("activeSamples")
     required = progress.get("requiredActiveSamples")
     methods = work.get("completedByMethod") or {}
+    strength = work.get("strengthByMethod")
+
+    def original_strength(kind):
+        expected = (
+            dict(seconds=5, algorithm="neural", wrapper="mcts", iterations=32, temperature=0)
+            if kind == "neural"
+            else dict(seconds=5, algorithm="alpha_beta", depth=3, heuristic="shield_maiden")
+        )
+        return strength.get(kind) == {"strength": expected, "count": methods[kind]}
+
     work_ok = (
         all(
             type(methods.get(k)) is int and methods[k] > 0
@@ -838,7 +853,7 @@ def evaluate(payload: dict) -> dict:
         and work.get("failures") == []
         and methods["neural"] == neural
         and sum(methods[k] for k in ("jarl", "tablut", "copenhagen")) == jarl
-        and work.get("strengthVerified", jarl + neural) == jarl + neural
+        and (strength is None or all(original_strength(kind) for kind in methods))
         and jarl >= profile["min_successful_searches"]
         and neural >= profile["min_successful_searches"]
         and failures == 0
@@ -849,8 +864,14 @@ def evaluate(payload: dict) -> dict:
         and bool(progress.get("secondHalf"))
     )
     result["criteria"]["I_productive_work"] = _criterion(
-        "fail" if not work_ok else "unavailable" if "strengthVerified" not in work else "pass",
-        {"jarl": jarl, "neural": neural, "failedRequests": failures, "progress": progress},
+        "fail" if not work_ok else "unavailable" if strength is None else "pass",
+        {
+            "jarl": jarl,
+            "neural": neural,
+            "failedRequests": failures,
+            "progress": progress,
+            "strength_by_method": strength,
+        },
         {"min_successful_searches": profile["min_successful_searches"]},
     )
 

@@ -155,7 +155,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     neural: 0,
     controlledCancellations: 0,
     failedRequests: 0,
-    strengthVerified: 0,
+    strengthByMethod: {},
     timeline: [],
     completedByMethod: {},
     providers: {},
@@ -185,6 +185,7 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   let measuredPage;
   let measuredBrowser;
   let stopped = false;
+  let finishAfter = null;
   let iteration = 0;
   let activeOperation = null;
 
@@ -223,11 +224,19 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     if (result.ok && result.report?.status === "complete" && result.provider) {
       const { advisor, time_limit } = inputs[kind].settings;
       const config = advisor?.config;
-      if (time_limit === 5 && (kind === "neural"
-        ? config?.algorithm === "neural" && config.search_wrapper === "mcts" &&
-          config.iterations === 32 && config.temperature === 0
-        : config?.algorithm === "alpha_beta" && config.depth === 3 &&
-          config.heuristic === "shield_maiden")) evidence.work.strengthVerified++;
+      // Preserve the effective inputs on every completion. The canonical
+      // server config omits the default MCTS wrapper.
+      const strength = {
+        seconds: time_limit,
+        algorithm: config?.algorithm,
+        depth: config?.depth,
+        heuristic: config?.heuristic,
+        wrapper: kind === "neural" ? (config?.search_wrapper ?? "mcts") : undefined,
+        iterations: config?.iterations,
+        temperature: config?.temperature,
+      };
+      const recorded = (evidence.work.strengthByMethod[kind] ??= { strength, count: 0 });
+      if (JSON.stringify(recorded.strength) === JSON.stringify(strength)) recorded.count++;
       evidence.work.timeline.push({
         kind,
         transition: activeOperation,
@@ -378,6 +387,10 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       }
       sample.sampling_ms = Math.round(performance.now() - tick);
       evidence.samples.push(sample);
+      if (finishAfter !== null && tick >= finishAfter) {
+        evidence.duration_ms = sample.timestamp_ms - warmup;
+        break;
+      }
       const next = 1000 - (performance.now() - tick);
       if (next > 0) await delay(next);
     }
@@ -609,9 +622,10 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
       }
       if (iteration % 100 === 0) await api.save();
     }
-    // Let the final scheduled sample cover the end of the acceptance window.
-    await delay(1_000);
-    evidence.duration_ms = Math.round(performance.now() - started - warmup);
+    // Close on the first real tick after productive work, even if the last
+    // request ran past the deadline. Never infer a sample between ticks.
+    finishAfter = performance.now();
+    await samples;
   } finally {
     stopped = true;
     await samples;
