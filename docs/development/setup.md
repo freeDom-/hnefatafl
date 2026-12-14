@@ -248,7 +248,7 @@ maximum) and the shared validator applies coverage and peak checks.
 
 Each sustained memory report now carries two evaluations over the same samples:
 the authoritative legacy acceptance (`acceptance`) and a non-authoritative
-multidimensional proposal (`proposedAcceptance`, profile `phase6-memory-2` v1).
+multidimensional proposal (`proposedAcceptance`, profile `phase6-memory-2` v2).
 The legacy result still decides the check and the exit status. To inspect or
 re-evaluate a saved report directly:
 
@@ -260,7 +260,7 @@ gzip -dc /absolute/evidence/memory-30m.json.gz | \
 The proposed profile is not authoritative until the project owner approves it;
 do not change the legacy thresholds or report the memory gate as passed on the
 proposal alone. Threshold rationale and the final comparison are in the
-[Phase 6 evaluation record](../evaluation/browser-analysis/README.md#s3--multidimensional-memory-acceptance-non-authoritative).
+[Phase 6 evaluation record](../evaluation/browser-analysis/README.md#memory-and-throughput).
 
 Per-sample renderer PSS, DOM counters and worker heap reads are diagnostic-only.
 For controlled overhead comparisons run the diagnostic profile with

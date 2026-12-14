@@ -1500,3 +1500,94 @@ Keep Phase 6 open: the authoritative sustained-memory acceptance gate, the
 genuine native deployment rollback, physical-device/Firefox/WebKit validation,
 the external gates and the owner decisions on the memory policy and K10 remain
 unsatisfied.
+
+## Phase 6 TT acceptance and local advisor coverage
+
+Application `467f57b13b9f62db7660cc8bb2d82207f0be82fc` was built clean with
+distribution SHA-256 `f09e7fbdb4a4f69dee92002636a62ce39ac18a14cdd350ee006ee6491eaaeaa6`
+and runtime `e9ce0328da6b25cd`. The browser probes used Chromium 156.0.8078.4
+on Linux and isolated fixtures. The model was a validated structural Brandubh
+export. Production code did not change between workloads. The linked JSON
+retains measurement samples and build identities with local paths and sensitive
+values redacted. Phase 6 remains open.
+
+### Functional results
+
+| Scenario | Result | Observation |
+| --- | --- | --- |
+| [Core and repair](evidence/browser-analysis-phase6-tt-core-467f57b-2026-12-14.json.gz) | Passed 267/267 | Brandubh, Tablut and Copenhagen each passed 48 checks, neural 49, origin unreachable 48, denial and pending retirement 13 each. Includes repeated corrupted Cache Storage deliveries with two controlled documents and conditional publication in IndexedDB. |
+| [Advisor picker](evidence/browser-analysis-phase6-tt-core-467f57b-2026-12-14.json.gz) | Passed 69/69 | Browser-only mode with WebGPU enabled. Ten changes across all presets, custom algorithms and the published model produced suggestions and score meters. After a cold restart, Seer ran on a different position. |
+| [Completed online](evidence/browser-analysis-phase6-tt-completed-467f57b-2026-12-14.json.gz) | Passed 12/12 | Two authenticated players completed a real match. With the server stopped, the Hall of records restored the signed replay and updated the board and score on navigation. Live play, spectators, unrelated accounts and expired grants were denied. |
+| [Browser-first integration](evidence/browser-analysis-phase6-tt-integration-467f57b-2026-12-14.json.gz) | Passed 29/29 | Warm offline Jarl and neural search, plus policy-permitted fallback for a six-second classical budget and historical receipt recovery. |
+| [Receipt lifecycle](evidence/browser-analysis-phase6-tt-receipt-467f57b-2026-12-14.json.gz) | Passed 53/53 | Local execution and optional server computation mutually excluded each other. |
+| [Ownership](evidence/browser-analysis-phase6-tt-ownership-467f57b-2026-12-14.json.gz) | Passed 53/53 | Multiple runtime identities, concurrent pins, cache operations, eviction and settlement. |
+| [Authorization](evidence/browser-analysis-phase6-tt-authorization-467f57b-2026-12-14.json.gz) | Passed 110/110 | All groups, including genuine back-forward cache restoration in full Chromium, expiry and cross-document revocation. |
+| [Storage policy](evidence/browser-analysis-phase6-tt-policy-467f57b-2026-12-14.json.gz) | Passed 8/8 | Failed policy reads, retirement and reactivation. |
+| [Worker lifecycle](evidence/browser-analysis-phase6-tt-lifecycle-467f57b-2026-12-14.json.gz) | Passed 42/42 | Builds A and B (`0933b28`), release `0.43` (`4b3a6b9`) and re-upgrade in one profile with separate compatible storage. |
+| [Recovery UI](evidence/browser-analysis-phase6-tt-ui-467f57b-2026-12-14.json.gz) | Passed 73/73 | 48 theme, language, viewport and scale combinations. The desktop and mobile gameplay, replay and local 1v1 Playwright selection also passed 4/4. |
+| WASM observation | Passed | 5/5 Chromium observation tests, 47 accounting checks and 26 probe safety checks. |
+
+The initial picker run at `a490d47` restored Jarl after switching to Seer.
+The account-scoped grant list was in key order. Recovery now verifies the latest
+game version and advisor revision and fails closed if that grant is invalid.
+The probe compares offline metrics after all online settings changes. A worker
+with no WebGPU adapter completed neural analysis through local WASM with the
+same verified model and 1,024 simulations. No GPU placement was established.
+
+The initial lifecycle probe missed B's pending status while A was still
+searching after reconnection. The integration probe also supplied a placeholder
+account to signed-grant verification. Probe revision `27fe2ad` waits for A to
+complete while keeping its document open and passes the actual session account
+in the integration probe. Both reruns used the unchanged clean distribution.
+The receipt launcher required explicit release and barrier-log paths before
+it could start.
+
+### Memory and throughput
+
+Both models evaluated the same samples. Each run completed all eight lifecycle
+transitions with no unexpected failures or optional server analysis. All
+classical runs used depth 3 with Shield maiden and a five-second budget. The
+neural runs used 32 simulations with the original budget. All memory values
+below are MiB. Growth is peak minus the first measured value.
+
+| Observation | [10 minutes](evidence/browser-analysis-phase6-tt-memory-10m-467f57b-2026-12-14.json.gz) | [30 minutes](evidence/browser-analysis-phase6-tt-memory-30m-467f57b-2026-12-14.json.gz) |
+| --- | ---: | ---: |
+| Measured seconds / samples | 600.808 / 591 | 1,802.422 / 1,794 |
+| Brandubh, Tablut, Copenhagen, neural completions | 113, 108, 107, 108 | 357, 352, 352, 352 |
+| Process-tree RSS peak / absolute budget | 1,277.48 / 2,048 | 1,291.48 / 2,048 |
+| RSS growth / authoritative limit | **421.74 / 213.93 failed** | **431.89 / 214.90 failed** |
+| Heap growth / authoritative limit | **4.06 / 1.66 failed** | **4.66 / 1.70 failed** |
+| Early / late average RSS | 858.05 / 868.48 | 862.26 / 834.89 |
+| Usable WASM samples / peak | 575 / 56.125 | 1,589 / 60.125 |
+| Maximum transient increase | 224.35 | 229.57 |
+| Post-disposal RSS change / surviving heap | −288.85 / 8.80 | −284.89 / 8.53 |
+
+**Authoritative result** — both workloads failed. The longer run also had a
+193.959-second gap between usable WASM observations after session revocation.
+The probe reported a realm instrumented after its first script. The capacity
+peak and overall coverage passed, but that gap failed the continuity requirement.
+
+**Proposed v2 result** — no pass. A, E, F, G, H, I and K passed in both runs.
+B and C were incomplete in the shorter run and failed in the longer run for
+quota repair, expiry and revocation. D lacked comparable short windows and
+passed in the longer run. J passed in the short run and retained the long
+run's WASM gap failure. Seven timed observations over 30 seconds after each
+disposal showed zero analysis workers and settled resource ownership. These
+observations cannot identify an avoidable allocator source. The proposal
+remains non-authoritative pending owner approval.
+
+The short workload completed **436** searches against RR's 433 and S1's 341.
+First observed progress was 15.25, 15.19 and 15.21 seconds respectively.
+Transitions occupied 53.1, 54.6 and 113.0 seconds. S1 spent 31.9 seconds on
+runtime replacement and 33.0 seconds on quota repair, compared with 8.6 and
+6.1 seconds here. Counting only adjacent sample pairs entirely within a
+productive stretch of the measured window gives 388 completions in 537.86
+seconds here, 383 in 535.84 for RR and 296 in 480.01 for S1. Both transition
+time and productive throughput differed in S1. The 30-minute totals were
+1,413, 1,401 and 1,397. The short regression did not reproduce. These
+observations do not establish a cause for optimization.
+
+**Unavailable** — verified GPU execution, competitive neural strength,
+redistribution clearance and Copenhagen depth-5 acceptance. **Not executed** —
+native deployment snapshot rollback, physical devices, Firefox/WebKit and OS
+suspension. **Owner approval required** — memory policy changes and K10.
