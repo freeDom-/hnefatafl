@@ -218,7 +218,7 @@ def _coverage(
     return info
 
 
-def _validate_peak_and_growth(metric, values, budget, fail):
+def _validate_peak_and_growth(metric, values, budget, fail, *, check_growth=True):
     if not values:
         return
     if not _number(budget, allow_none=False) or budget <= 0:
@@ -226,7 +226,7 @@ def _validate_peak_and_growth(metric, values, budget, fail):
         return
     if max(values) > budget:
         fail(f"{metric} exceeded declared budget")
-    if metric != "cache_bytes" and max(values) - values[0] > max(1024 * 1024, values[0] * 0.25):
+    if check_growth and metric != "cache_bytes" and max(values) - values[0] > max(1024 * 1024, values[0] * 0.25):
         fail(f"{metric} grew by more than the sustained-memory growth threshold")
 
 
@@ -246,7 +246,7 @@ def _validate_sustained_progress(progress, fail):
             fail("sustained workload progress is not distributed across the window")
 
 
-def validate_phase6_sustained(report: dict) -> dict:
+def validate_phase6_sustained(report: dict, *, check_growth=True) -> dict:
     """Apply the established measurement gates to the production lifecycle sampler."""
     failures: list[str] = []
     blocked: list[str] = []
@@ -307,7 +307,8 @@ def validate_phase6_sustained(report: dict) -> dict:
                 fail("workers exceeded the declared budget or the budget was invalid")
         else:
             _validate_peak_and_growth(
-                metric, values, budgets.get(dict(BUDGET_METRICS)[metric]), fail
+                metric, values, budgets.get(dict(BUDGET_METRICS)[metric]), fail,
+                check_growth=check_growth,
             )
     wasm = [
         s["wasm_heap_capacity_bytes"]

@@ -1391,7 +1391,7 @@ the legacy *growth* thresholds while passing the absolute budget:
 | WASM coverage / maximum | 566/586, 60.1 MiB | 1,778/1,793, 60.1 MiB |
 | Jarl + neural completions | 257 + 84 | 1,049 + 348 |
 
-The new evaluator (`spikes/browser_offline/memory_acceptance_v2.py`, profile
+The original evaluator (`spikes/browser_offline/memory_acceptance_v2.py`, profile
 `phase6-memory-2` v1) separates absolute peak, per-transition reconstruction
 overhead, settling time, comparable-window steady growth, excess memory-time,
 post-disposal retention, heap, WASM capacity and productive work. It is computed
@@ -1432,6 +1432,25 @@ irregular sampling, boundaries, overlapping transitions, incomplete traces,
 invalid timestamps and absent identity. **Owner approval is required before
 these criteria replace the legacy gate; until then the memory gate remains
 open.**
+
+#### Corrected historical evaluation (TT04–TT07)
+
+The v1 table above records the original decision only. Its transient peaks,
+settling times and post-disposal passes are superseded. Replaying the 14
+non-trial 10- and 30-minute traces from MM through S1 with v2 found no
+timestamped post-disposal RSS and page-heap window in any of them. Neither the
+last three productive samples nor a single idle reading establishes retention.
+The traces also lack the per-completion strength checks and complete probe
+provenance now required. They cannot establish proposed acceptance.
+
+For S1, the largest observed increases through the next transition were
+189 and 241 decimal MB (rounded down), including delayed reconstruction.
+The short window lacks conclusive recovery and a comparable late minute.
+The long window fails transient duration and settling while passing the matched
+steady windows. Both still pass the absolute RSS, excess memory-time and live
+WASM criteria. Original samples and authoritative decisions are unchanged.
+The [measurement contract](../../development/browser-analysis.md#sustained-memory-acceptance-model)
+describes the revised non-authoritative evaluation.
 
 ### S4 — platform validation
 

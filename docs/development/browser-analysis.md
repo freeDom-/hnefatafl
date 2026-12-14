@@ -222,28 +222,36 @@ validator in `spikes/browser_offline/memory_validation.py` remains authoritative
 it declares absolute RSS/heap/cache budgets and rejects growth from the first
 post-warmup sample to the peak. The Phase 6 probes also emit a non-authoritative
 multidimensional evaluation (`spikes/browser_offline/memory_acceptance_v2.py`,
-profile `phase6-memory-2` v1) that separates:
+profile `phase6-memory-2` v2) that separates:
 
 - **absolute peak** process-tree RSS against the shipped 2,048 MiB budget;
 - **transient reconstruction** per lifecycle transition, measured from a stable
-  pre-transition baseline to the transition peak (absolute, relative and
-  elevated duration), still bounded;
+  30-second pre-transition median through the next transition or workload end.
+  Duration runs from the first observation above the band until the start of
+  the final confirmed recovery. An unresolved duration cannot pass.
 - **settling time** back to a declared stable envelope (warmup median +10%),
-  requiring a continuous hold, with different deadlines for preserved documents
-  and genuine restarts; a transition observed for less than its deadline is
-  reported incomplete, not passed;
-- **steady growth** between an early window (before the first transition) and a
-  late window (after the final transition plus hold), including medians, P95 and
+  requiring a continuous 20-second hold after transition completion and the
+  last excursion. A gap over five seconds restarts the hold. Deadlines run
+  from completion for 90 seconds in preserved documents and 240 seconds after
+  restart. Interrupted observation without a confirmed hold is incomplete.
+- **steady growth** between matched one-minute windows, one early (before the first transition) and a
+  second after final recovery, including medians, P95 and
   a least-squares slope;
 - **excess memory-time**: the integral of RSS above the envelope in MB-seconds,
   with missing sampling intervals reported explicitly and excluded from the
   integral rather than treated as zero;
-- **post-disposal retention**, worker/lease/operation settlement and page/worker
-  heap;
+- **post-disposal retention** measured separately from ownership. Seven readings
+  over 30 seconds measure process-tree RSS and the surviving page heap after
+  disposal and before diagnostic GC. The median of the final three is compared
+  with the baseline. Missing observations remain unavailable. Runtime workers,
+  leases, sessions, transfers, reservations, admissions and cache work must settle.
 - **WASM capacity** with the existing independent/conservative shared accounting
   and coverage requirement;
-- **productive work** with the existing Jarl/neural, progress and zero-failure
-  gates.
+- **productive work** with all eight successful lifecycle transitions, all four
+  workload inputs at the original strength, progress across both halves, zero
+  unexpected failures and zero optional server computation. The evaluator
+  checks application and distribution identity, browser, runtime, model and
+  probe provenance and reuses the established coverage and budget checks.
 
 The proposed profile is declared before evaluation and is not derived from the
 lowest passing run. It is non-authoritative until the project owner approves it;

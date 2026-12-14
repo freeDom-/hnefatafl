@@ -614,6 +614,8 @@ async function runPrepared(page, input, progressOnly = false) {
       const policy = application.normalizeExecutionPolicy(settings.execution);
       await application.setAnalysisPolicy(policy, accountId);
       const stages = [];
+      const stageTimes = [];
+      const started = performance.now();
       const source = new AbortController();
       globalThis.__storageProbeCancel = () => source.abort();
       try {
@@ -626,11 +628,15 @@ async function runPrepared(page, input, progressOnly = false) {
           policy,
           signal: source.signal,
           offline: navigator.onLine === false,
-          onStage: (stage) => stages.push(stage),
+          onStage: (stage) => {
+            stages.push(stage);
+            stageTimes.push(Math.round(performance.now() - started));
+          },
         });
         return {
           ok: true,
           stages,
+          stageTimes,
           provider: result.provider,
           report: progressOnly ? { status: result.report.status } : result.report,
         };
@@ -2323,6 +2329,59 @@ async function retirementAndRepair(evidence) {
   }
 }
 
+function validateProposed(sample) {
+  const path = join(root, "spikes/browser_offline/memory_validation.py");
+  const evaluation = {
+    ...sample,
+    identity: {
+      application: {
+        revision: build.revision,
+        dirty: build.dirty,
+        fingerprint: build.fingerprint,
+      },
+      probe: {
+        name: PROBE,
+        revision: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+        digests: report.sourceDigests,
+        profile: "sustained-memory",
+      },
+      runtime: { runtime_id: runtimeId ?? null },
+      model: {
+        publication_id: report.fixture?.model?.publication ?? null,
+        sha256: report.fixture?.model?.sha256 ?? null,
+      },
+      environment: {
+        ...report.environment,
+        browser: report.environment.browser,
+      },
+      host: {
+        platform: process.platform,
+        arch: process.arch,
+        cpus: cpus().length,
+        available_parallelism: availableParallelism(),
+        cpu_model: cpus()[0]?.model ?? null,
+        total_memory_bytes: totalmem(),
+      },
+    },
+  };
+  const { status, stdout, stderr, error } = spawnSync(
+    python,
+    [path, "-", "--proposed"],
+    {
+      encoding: "utf8",
+      input: JSON.stringify(evaluation),
+      maxBuffer: 32 * 1024 * 1024,
+    },
+  );
+  if (error || status !== 0 || !stdout) {
+    throw new Error(
+      "Proposed sustained-memory evaluation failed to run: " +
+        (error ?? stderr),
+    );
+  }
+  return JSON.parse(stdout);
+}
+
 async function memoryScenario(evidence, profile) {
   const { sustainedStorageWorkload } = await import(
     "./browser_analysis_storage_memory.mjs"
@@ -2601,55 +2660,6 @@ async function memoryScenario(evidence, profile) {
           "genuine server-only storage retirement",
         ),
       waitForReactivation,
-      validateProposed: (sample) => {
-        const path = join(root, "spikes/browser_offline/memory_validation.py");
-        const evaluation = {
-          ...sample,
-          identity: {
-            application: {
-              revision: build.revision,
-              fingerprint: build.fingerprint,
-            },
-            probe: {
-              name: PROBE,
-              profile: "sustained-memory",
-            },
-            runtime: { runtime_id: runtimeId ?? null },
-            model: {
-              publication_id: report.fixture?.model?.publication ?? null,
-              sha256: report.fixture?.model?.sha256 ?? null,
-            },
-            environment: {
-              ...report.environment,
-              browser: report.environment.browser,
-            },
-            host: {
-              platform: process.platform,
-              arch: process.arch,
-              cpus: cpus().length,
-              available_parallelism: availableParallelism(),
-              cpu_model: cpus()[0]?.model ?? null,
-              total_memory_bytes: totalmem(),
-            },
-          },
-        };
-        const { status, stdout, stderr, error } = spawnSync(
-          python,
-          [path, "-", "--proposed"],
-          {
-            encoding: "utf8",
-            input: JSON.stringify(evaluation),
-            maxBuffer: 32 * 1024 * 1024,
-          },
-        );
-        if (error || status !== 0 || !stdout) {
-          throw new Error(
-            "Proposed sustained-memory evaluation failed to run: " +
-              (error ?? stderr),
-          );
-        }
-        return JSON.parse(stdout);
-      },
       validate: (sample) => {
         const path = join(root, "spikes/browser_offline/memory_validation.py");
         const { status, stdout, stderr, error } = spawnSync(
@@ -2672,6 +2682,16 @@ async function memoryScenario(evidence, profile) {
       },
     });
   });
+  // observeServers populates its counters only after the workload returns.
+  if (profile !== "diagnostic") {
+    const { warmup_ms, duration_ms, budgets, samples, transitions, sampling,
+      work, progress, wasmCapacity, unavailableMetrics, afterDisposal, server } = evidence;
+    evidence.proposedAcceptance = validateProposed({
+      profile, warmup_ms, duration_ms, budgets, samples, transitions, sampling,
+      work, progress, wasmCapacity, unavailable_metrics: unavailableMetrics,
+      afterDisposal, server,
+    });
+  }
   check(
     profile +
       " completes continued local and transition work without optional server computation",
@@ -2838,6 +2858,7 @@ try {
       "scripts/browser_analysis_memory_diagnostics.mjs",
       "scripts/browser_analysis_wasm_capacity.mjs",
       "spikes/browser_offline/memory_validation.py",
+      "spikes/browser_offline/memory_acceptance_v2.py",
     ]) {
       report.sourceDigests[path] = digest(await readFile(join(root, path)));
     }

@@ -24,9 +24,15 @@ intervals, never silently as zero. The proposed profile is non-authoritative.
 from __future__ import annotations
 
 import math
+import re
+
+if __package__:
+    from .memory_validation import validate_phase6_sustained
+else:
+    from memory_validation import validate_phase6_sustained
 
 PROFILE_NAME = "phase6-memory-2"
-PROFILE_VERSION = 1
+PROFILE_VERSION = 2
 SCHEMA = 1
 
 MIB = 1024 * 1024
@@ -85,11 +91,7 @@ def proposed_profile() -> dict:
 
 
 def _is_number(value) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(value)
-    )
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
 
 
 def _median(values):
@@ -167,33 +169,13 @@ def _transition_windows(transitions):
     return sorted(windows, key=lambda item: item["start"])
 
 
-def _inside(timestamp, window, margin=0.0):
-    return window["start"] - margin <= timestamp <= window["end"] + margin
-
-
-def _gap_count(samples, start, end, limit=SAMPLE_GAP_LIMIT_MS):
-    timestamps = [s["timestamp_ms"] for s in samples if start <= s["timestamp_ms"] <= end]
-    if len(timestamps) < 2:
-        return 1 if end > start else 0
-    return sum(
-        1
-        for left, right in zip(timestamps, timestamps[1:])
-        if right - left > limit
+def _continuous(times, start, end, gap=SAMPLE_GAP_LIMIT_MS):
+    return bool(
+        times
+        and times[0] - start <= gap
+        and end - times[-1] <= gap
+        and all(0 < right - left <= gap for left, right in zip(times, times[1:]))
     )
-
-
-def _coverage(samples, start, end):
-    if end <= start:
-        return 0.0
-    timestamps = [s["timestamp_ms"] for s in samples if start <= s["timestamp_ms"] <= end]
-    if not timestamps:
-        return 0.0
-    covered = 0.0
-    for left, right in zip(timestamps, timestamps[1:]):
-        covered += min(right - left, 2_000)
-    if len(timestamps) == 1:
-        covered = min(2_000, end - start)
-    return covered / (end - start)
 
 
 def _stable_envelope(samples, warmup_ms):
@@ -203,39 +185,130 @@ def _stable_envelope(samples, warmup_ms):
         if warmup_ms - MEDIAN_WINDOW_MS <= s["timestamp_ms"] <= warmup_ms
         and _is_number(s.get("process_rss_bytes"))
     ]
-    if not tail:
-        tail = [
-            s["process_rss_bytes"]
-            for s in samples
-            if s["timestamp_ms"] >= warmup_ms and _is_number(s.get("process_rss_bytes"))
-        ][:5]
-    return _median(tail)
-
-
-def _settled_at(samples, start, envelope, deadline, hold):
-    """First timestamp whose trailing ``hold`` is continuously within envelope."""
-    candidates = [
-        s
+    times = [
+        s["timestamp_ms"]
         for s in samples
-        if s["timestamp_ms"] >= start
-        and s["timestamp_ms"] <= start + deadline
+        if warmup_ms - MEDIAN_WINDOW_MS <= s["timestamp_ms"] <= warmup_ms
         and _is_number(s.get("process_rss_bytes"))
     ]
-    for sample in candidates:
-        start_time = sample["timestamp_ms"] - hold
-        window = [
-            s
-            for s in samples
-            if start_time <= s["timestamp_ms"] <= sample["timestamp_ms"]
-            and _is_number(s.get("process_rss_bytes"))
-        ]
-        if len(window) < 2:
-            continue
-        if window[0]["timestamp_ms"] > start_time + 2_000:
-            continue
-        if all(s["process_rss_bytes"] <= envelope for s in window):
-            return sample["timestamp_ms"]
-    return None
+    return _median(tail) if _continuous(times, warmup_ms - MEDIAN_WINDOW_MS, warmup_ms) else None
+
+
+def _recovery(points, end, band, hold):
+    """Confirm a full hold after the last excursion, never across a sampling hole."""
+    first_high = None
+    low_since = confirmed = previous = None
+    for timestamp, value in points:
+        if value > band:
+            if first_high is None:
+                first_high = timestamp
+            low_since = confirmed = None
+        elif timestamp >= end:
+            if previous is None or timestamp - previous > 5000 or low_since is None:
+                low_since = timestamp
+                confirmed = None
+            if confirmed is None and timestamp - low_since >= hold:
+                confirmed = timestamp
+        previous = timestamp
+    elevated = None if confirmed is None else 0 if first_high is None else low_since - first_high
+    return confirmed, elevated
+
+
+def _aggregate(rows):
+    if any(row["status"] == "fail" for row in rows):
+        return "fail"
+    return "pass" if rows and all(row["status"] == "pass" for row in rows) else "unavailable"
+
+
+REQUIRED_PHASES = (
+    "warm offline recovery",
+    "cancellation and disposal",
+    "cold neural model restoration",
+    "runtime replacement",
+    "native quota pressure and exact-grant repair",
+    "signed expiry",
+    "genuine session revocation and reacquisition",
+    "policy retirement and reactivation",
+)
+
+
+def _provenance(identity):
+    app = identity.get("application") or {}
+    probe = identity.get("probe") or {}
+    model = identity.get("model") or {}
+    env = identity.get("environment") or {}
+    browser = env.get("browser") or {}
+
+    def digest(value, length=64):
+        return isinstance(value, str) and re.fullmatch(r"[a-f0-9]+", value) and len(value) == length
+
+    return bool(
+        app.get("dirty") is False
+        and digest(app.get("revision"), 40)
+        and digest(app.get("fingerprint"))
+        and probe.get("name")
+        and digest(probe.get("revision"), 40)
+        and all(
+            digest((probe.get("digests") or {}).get(name))
+            for name in (
+                "verify_browser_analysis_storage.mjs",
+                "scripts/browser_analysis_storage_memory.mjs",
+                "scripts/browser_analysis_wasm_capacity.mjs",
+                "spikes/browser_offline/memory_validation.py",
+                "spikes/browser_offline/memory_acceptance_v2.py",
+            )
+        )
+        and digest((identity.get("runtime") or {}).get("runtime_id"), 16)
+        and model.get("publication_id")
+        and digest(model.get("sha256"))
+        and browser.get("version")
+        and browser.get("userAgent")
+        and all(env.get(key) for key in ("node", "python", "playwright", "platform"))
+    )
+
+
+def _invariants(payload, profile):
+    # Reuse the authoritative validator for sampling, resource caps and progress.
+    # Only the two growth comparisons are replaced by the proposed criteria.
+    legacy = validate_phase6_sustained(payload, check_growth=False)
+    problems = legacy["failures"] + legacy["blocked_reasons"]
+    limits = dict(
+        max_process_rss_bytes=profile["max_absolute_peak_rss_bytes"],
+        max_js_heap_used_bytes=profile["max_heap_peak_bytes"],
+        max_cache_bytes=96 * MIB,
+        max_workers=4,
+        max_wasm_heap_capacity_bytes=profile["max_wasm_capacity_bytes"],
+    )
+    if payload.get("budgets") != limits:
+        problems.append("missing or changed resource budgets")
+    phases = payload.get("transitions") or []
+    boundary = payload["warmup_ms"]
+    for phase in phases:
+        start, end = phase.get("started_ms"), phase.get("finished_ms")
+        if (
+            phase.get("ok") is not True
+            or not _is_number(start)
+            or not _is_number(end)
+            or not boundary <= start <= end <= payload["warmup_ms"] + payload["duration_ms"]
+            or phase.get("document")
+            != ("replaced" if phase.get("name") == "cold neural model restoration" else "preserved")
+        ):
+            problems.append("failed, overlapping or incomplete lifecycle transition")
+            break
+        boundary = end
+    if tuple(t.get("name") for t in phases) != REQUIRED_PHASES:
+        problems.append("required lifecycle sequence missing")
+    server = payload.get("server") or {}
+    before, after = server.get("before"), server.get("after")
+    if not (
+        before
+        and after
+        and server.get("analysisCount") == 0
+        and server.get("analysisRequests") == []
+        and all(before.get(key) == after.get(key) for key in ("admitted", "fallback_request"))
+    ):
+        problems.append("optional server computation or missing server observations")
+    return problems
 
 
 def evaluate(payload: dict) -> dict:
@@ -243,7 +316,7 @@ def evaluate(payload: dict) -> dict:
     result = {
         "schema": SCHEMA,
         "profile": {"name": PROFILE_NAME, "version": PROFILE_VERSION, "authoritative": False},
-        "identity": payload.get("identity") or {},
+        "identity": (payload.get("identity") or {}) if isinstance(payload, dict) else {},
         "profile_declared": {key: value for key, value in profile.items()},
         "criteria": {},
         "failures": [],
@@ -267,10 +340,6 @@ def evaluate(payload: dict) -> dict:
     ):
         result["criteria"][name] = _criterion("unavailable", None, None)
 
-    def fail(criterion, message):
-        result["criteria"][criterion]["status"] = "fail"
-        result["failures"].append(f"{criterion}: {message}")
-
     def unavailable(criterion, message):
         result["criteria"][criterion]["status"] = "unavailable"
         result["unavailable"].append(f"{criterion}: {message}")
@@ -283,7 +352,14 @@ def evaluate(payload: dict) -> dict:
     warmup = payload.get("warmup_ms")
     duration = payload.get("duration_ms")
     raw_samples = payload.get("samples")
-    transitions = _transition_windows(payload.get("transitions") or [])
+    raw_transitions = payload.get("transitions") or []
+    if not isinstance(raw_transitions, list) or not all(
+        isinstance(t, dict) for t in raw_transitions
+    ):
+        result["structural_ok"] = False
+        result["failures"].append("transitions must be an array of records")
+        raw_transitions = []
+    transitions = _transition_windows(raw_transitions)
     if not _is_number(warmup) or warmup <= 0:
         result["structural_ok"] = False
         result["failures"].append("warmup_ms must be positive")
@@ -304,7 +380,6 @@ def evaluate(payload: dict) -> dict:
             result["failures"].append("every sample needs a numeric timestamp_ms")
             continue
         samples.append(sample)
-    samples.sort(key=lambda item: item["timestamp_ms"])
     timestamps = [s["timestamp_ms"] for s in samples]
     if any(left >= right for left, right in zip(timestamps, timestamps[1:])):
         result["structural_ok"] = False
@@ -352,9 +427,7 @@ def evaluate(payload: dict) -> dict:
     result["early_measured_median_rss_bytes"] = early_median
     if envelope and early_median and abs(envelope - early_median) > 0.5 * envelope:
         result["structural_ok"] = False
-        result["failures"].append(
-            "stable envelope is not representative of the measured workload"
-        )
+        result["failures"].append("stable envelope is not representative of the measured workload")
     result["coverage"] = {
         "rss": rss_coverage,
         "heap": heap_coverage,
@@ -363,7 +436,9 @@ def evaluate(payload: dict) -> dict:
     }
 
     # A. Absolute peak.
-    result["criteria"]["A_absolute_peak"] = _criterion("unavailable", None, profile["max_absolute_peak_rss_bytes"])
+    result["criteria"]["A_absolute_peak"] = _criterion(
+        "unavailable", None, profile["max_absolute_peak_rss_bytes"]
+    )
     if rss_points:
         peak = max(value for _, value in rss_points)
         result["criteria"]["A_absolute_peak"] = _criterion(
@@ -374,173 +449,124 @@ def evaluate(payload: dict) -> dict:
     else:
         unavailable("A_absolute_peak", "no usable RSS observations")
 
-    # B. Transient reconstruction overhead per transition.
-    transient = []
-    transient_status = "pass"
-    for window in transitions:
-        inside = [
-            s for s in measured if _inside(s["timestamp_ms"], window, margin=1_000)
+    # B and C use the same observations. Reconstruction can lag the UI
+    # transition. Stop at the next transition, excluding its first sample.
+    transient, settling = [], []
+    band = envelope * (1 + profile["settle_envelope_ratio"]) if envelope else None
+    for index, window in enumerate(transitions):
+        start, end = window["start"], window["end"]
+        next_start = transitions[index + 1]["start"] if index + 1 < len(transitions) else None
+        stop = min(window_end, next_start) if next_start is not None else window_end
+        points = [(t, v) for t, v in rss_points if start <= t <= stop and t != next_start]
+        prior = [(t, v) for t, v in rss_points if start - MEDIAN_WINDOW_MS <= t < start]
+        baseline = _median([v for _, v in prior])
+        peak = max((v for _, v in points), default=None)
+        deadline = profile[
+            "settle_preserved_deadline_ms"
+            if window["document"] == "preserved"
+            else "settle_restarted_deadline_ms"
         ]
-        gaps = _gap_count(measured, window["start"], window["end"] + 30_000)
-        pre_start = max(warmup, window["start"] - MEDIAN_WINDOW_MS)
-        pre_values = [
-            s["process_rss_bytes"]
-            for s in measured
-            if pre_start <= s["timestamp_ms"] < window["start"]
-            and _is_number(s.get("process_rss_bytes"))
-        ]
-        peak = max(
-            (s["process_rss_bytes"] for s in inside if _is_number(s.get("process_rss_bytes"))),
-            default=None,
+        overlaps = index > 0 and start < transitions[index - 1]["end"]
+        observed = (
+            band
+            and not overlaps
+            and stop > end
+            and _continuous([t for t, _ in points], start, stop)
         )
-        baseline = _median(pre_values)
-        record = {
-            "name": window["name"],
-            "document": window["document"],
-            "started_ms": window["start"],
-            "finished_ms": window["end"],
-            "baseline_rss_bytes": baseline,
-            "peak_rss_bytes": peak,
-            "missing_gaps": gaps,
-        }
-        if gaps:
-            result["missing_intervals"].append(
-                {"transition": window["name"], "from": window["start"], "to": window["end"], "gaps": gaps}
-            )
-            record["status"] = "incomplete"
-            transient_status = "unavailable" if transient_status == "pass" else transient_status
-        elif peak is None or baseline is None:
-            record["status"] = "unavailable"
-            transient_status = "unavailable" if transient_status == "pass" else transient_status
+        confirmed, elevated = (
+            _recovery(points, end, band, profile["settle_hold_ms"]) if observed else (None, None)
+        )
+        settled = None if confirmed is None else confirmed - end
+        available = stop - end
+        if settled is not None:
+            status = "pass" if settled <= deadline else "fail"
+        elif observed and available >= deadline and points[-1][0] >= end + deadline:
+            status = "fail"
         else:
-            increase = peak - baseline
-            ratio = increase / baseline if baseline > 0 else 0.0
-            settled = _settled_at(
-                measured,
-                window["start"],
-                envelope + profile["settle_envelope_ratio"] * envelope if envelope else peak,
-                profile["settle_preserved_deadline_ms"]
-                if window["document"] == "preserved"
-                else profile["settle_restarted_deadline_ms"],
-                profile["settle_hold_ms"],
+            status = "incomplete"
+        settling.append(
+            dict(
+                name=window["name"],
+                document=window["document"],
+                deadline_ms=deadline,
+                available_ms=available,
+                settled_ms=settled,
+                status=status,
             )
-            elevated = None if settled is None else max(0, settled - window["start"])
-            record.update(
-                {
-                    "increase_rss_bytes": increase,
-                    "increase_ratio": ratio,
-                    "elevated_ms": elevated,
-                    "settled": settled is not None,
-                }
-            )
-            limits_ok = (
-                increase <= profile["max_transient_increase_rss_bytes"]
-                and ratio <= profile["max_transient_increase_ratio"]
-                and (
-                    elevated is None
-                    or elevated <= profile["max_transient_duration_ms"]
-                )
-            )
-            record["status"] = "pass" if limits_ok else "fail"
-            if not limits_ok:
-                transient_status = "fail"
-        transient.append(record)
-    result["criteria"]["B_transient_reconstruction"] = _criterion(
-        transient_status,
-        transient,
-        {
-            "max_increase_bytes": profile["max_transient_increase_rss_bytes"],
-            "max_increase_ratio": profile["max_transient_increase_ratio"],
-            "max_duration_ms": profile["max_transient_duration_ms"],
-        },
-    )
-
-    # C. Settling time after each transition.
-    settling = []
-    settling_status = "pass" if envelope else "unavailable"
-    if envelope:
-        band = envelope * (1 + profile["settle_envelope_ratio"])
-        for index, window in enumerate(transitions):
-            deadline = (
-                profile["settle_preserved_deadline_ms"]
-                if window["document"] == "preserved"
-                else profile["settle_restarted_deadline_ms"]
-            )
-            next_start = (
-                transitions[index + 1]["start"]
-                if index + 1 < len(transitions)
-                else window_end
-            )
-            available = next_start - window["start"]
-            settled = _settled_at(
-                measured,
-                window["start"],
-                band,
-                min(deadline, max(0.0, available)),
-                profile["settle_hold_ms"],
-            )
-            if settled is not None:
-                status = "pass"
-            elif available >= deadline + profile["settle_hold_ms"]:
-                # The permitted deadline elapsed and the document was still
-                # outside the stable envelope: a genuine settling failure.
-                status = "fail"
-                settling_status = "fail"
-            else:
-                # The next transition or the end of the window arrived before
-                # the deadline, so settling cannot be judged.
-                status = "incomplete"
-                if settling_status == "pass":
-                    settling_status = "unavailable"
-            settling.append(
-                {
-                    "name": window["name"],
-                    "document": window["document"],
-                    "deadline_ms": deadline,
-                    "available_ms": available,
-                    "settled_ms": None if settled is None else settled - window["start"],
-                    "status": status,
-                }
-            )
-        result["criteria"]["C_settling"] = _criterion(
-            settling_status,
-            {"envelope_rss_bytes": envelope, "band_rss_bytes": band, "transitions": settling},
-            {
-                "preserved_deadline_ms": profile["settle_preserved_deadline_ms"],
-                "restarted_deadline_ms": profile["settle_restarted_deadline_ms"],
-                "hold_ms": profile["settle_hold_ms"],
-            },
         )
-    else:
-        unavailable("C_settling", "no warmup RSS observations for a stable envelope")
-
-    # D. Steady-state growth between comparable stable windows.
-    early_start = warmup
-    early_end = transitions[0]["start"] if transitions else window_end
-    late_start = (
-        transitions[-1]["end"] + profile["settle_hold_ms"] if transitions else warmup
+        increase = peak - baseline if baseline and peak is not None else None
+        ratio = increase / baseline if increase is not None else None
+        if increase is not None and (
+            increase > profile["max_transient_increase_rss_bytes"]
+            or ratio > profile["max_transient_increase_ratio"]
+        ):
+            transient_status = "fail"
+        elif (
+            not observed
+            or not baseline
+            or not _continuous([t for t, _ in prior], start - MEDIAN_WINDOW_MS, start)
+        ):
+            transient_status = "unavailable"
+        elif elevated is None:
+            transient_status = "fail" if status == "fail" else "incomplete"
+        else:
+            transient_status = (
+                "pass" if elevated <= profile["max_transient_duration_ms"] else "fail"
+            )
+        transient.append(
+            dict(
+                name=window["name"],
+                document=window["document"],
+                baseline_rss_bytes=baseline,
+                peak_rss_bytes=peak,
+                increase_rss_bytes=increase,
+                increase_ratio=ratio,
+                elevated_ms=elevated,
+                settled=confirmed is not None,
+                status=transient_status,
+            )
+        )
+    result["criteria"]["B_transient_reconstruction"] = _criterion(
+        _aggregate(transient),
+        transient,
+        dict(
+            max_increase_bytes=profile["max_transient_increase_rss_bytes"],
+            max_increase_ratio=profile["max_transient_increase_ratio"],
+            max_duration_ms=profile["max_transient_duration_ms"],
+        ),
     )
-    stable = [
-        (s["timestamp_ms"], s["process_rss_bytes"])
-        for s in measured
-        if _is_number(s.get("process_rss_bytes"))
-        and not any(_inside(s["timestamp_ms"], window, margin=MEDIAN_WINDOW_MS) for window in transitions)
-    ]
-    early = [
-        (timestamp, value)
-        for timestamp, value in stable
-        if early_start <= timestamp < early_end
-    ]
-    late = [
-        (timestamp, value)
-        for timestamp, value in stable
-        if late_start <= timestamp <= window_end
-    ]
-    result["criteria"]["D_steady_state"] = _criterion("unavailable", None, profile["max_steady_growth_bytes"])
+    result["criteria"]["C_settling"] = _criterion(
+        _aggregate(settling),
+        dict(envelope_rss_bytes=envelope, band_rss_bytes=band, transitions=settling),
+        dict(
+            preserved_deadline_ms=profile["settle_preserved_deadline_ms"],
+            restarted_deadline_ms=profile["settle_restarted_deadline_ms"],
+            hold_ms=profile["settle_hold_ms"],
+        ),
+    )
+
+    # D. Matched, disjoint productive minutes before and after the lifecycle.
+    early_start, early_end = warmup, warmup + 60_000
+    late_start = window_end - 60_000
+    early = [(t, v) for t, v in rss_points if early_start <= t <= early_end]
+    late = [(t, v) for t, v in rss_points if late_start <= t <= window_end]
+    comparable = early_end < late_start and (
+        not transitions
+        or (
+            early_end < transitions[0]["start"]
+            and settling[-1]["settled_ms"] is not None
+            and transitions[-1]["end"] + settling[-1]["settled_ms"] <= late_start
+        )
+    )
+    result["criteria"]["D_steady_state"] = _criterion(
+        "unavailable", None, profile["max_steady_growth_bytes"]
+    )
     if (
         len(early) >= 6
         and len(late) >= 6
-        and late[-1][0] - late[0][0] >= 60_000
+        and comparable
+        and _continuous([t for t, _ in early], early_start, early_end)
+        and _continuous([t for t, _ in late], late_start, window_end)
     ):
         early_median = _median([value for _, value in early])
         late_median = _median([value for _, value in late])
@@ -614,59 +640,110 @@ def evaluate(payload: dict) -> dict:
     else:
         unavailable("E_excess_memory_time", "no usable RSS interval observations")
 
-    # F. Post-disposal retention.
+    # F. Ownership and native allocator retention are independent findings.
     after = payload.get("afterDisposal") or {}
-    observed = after.get("observed") if isinstance(after, dict) else None
-    disposal = {
-        "analysis_workers": after.get("analysisWorkers") if isinstance(after, dict) else None,
-        "runtime_instances": (after.get("runtime") or {}).get("managedRuntimeInstances")
-        if isinstance(after, dict)
-        else None,
-        "reservations": (observed or {}).get("runtime_reservations") if isinstance(observed, dict) else None,
-        "cache_operations": (observed or {}).get("outstanding_cache_operations", {}).get("document")
-        if isinstance(observed, dict)
-        else None,
+    runtime = after.get("runtime") or {}
+    observed = after.get("observed") or {}
+    operations = observed.get("outstanding_cache_operations") or {}
+    ownership = {
+        name: runtime.get(name)
+        for name in (
+            "managedRuntimeInstances",
+            "loadedNeuralSessions",
+            "activeTransfers",
+            "transfers",
+            "queued",
+            "cacheVerifications",
+            "activeVerifications",
+            "reservedBytes",
+            "cacheOperations",
+        )
     }
-    last_rss = None
-    post_samples = [
-        s["process_rss_bytes"]
-        for s in measured
-        if s["timestamp_ms"] >= max((w["end"] for w in transitions), default=warmup)
-        and _is_number(s.get("process_rss_bytes"))
-    ]
-    if post_samples:
-        last_rss = _median(post_samples[-3:])
-    disposal_ok = (
-        disposal["analysis_workers"] == 0
-        and disposal["runtime_instances"] == 0
-        and disposal["reservations"] == 0
-        and disposal["cache_operations"] == 0
+    ownership.update(
+        analysis_workers=after.get("analysisWorkers"),
+        reservations=observed.get("runtime_reservations"),
+        network=observed.get("runtime_network_requests"),
+        document_cache=operations.get("document"),
+        worker_cache=operations.get("worker"),
     )
-    retention = None if last_rss is None or envelope is None else last_rss - envelope
-    retention_ok = retention is None or retention <= profile["max_post_disposal_retention_bytes"]
-    result["criteria"]["F_post_disposal"] = _criterion(
-        "unavailable"
-        if any(value is None for value in disposal.values())
+    for name in ("runtime_admission", "pending_runtime_admission"):
+        entries = observed.get(name)
+        ownership[name] = len(entries) if isinstance(entries, list) else None
+    lease = runtime.get("hasActiveRuntimeLease")
+    ownership["lease"] = int(lease) if isinstance(lease, bool) else None
+    cleanup = (
+        "fail"
+        if any(v is not None and v != 0 for v in ownership.values())
+        else "unavailable"
+        if None in ownership.values()
         else "pass"
-        if disposal_ok and retention_ok
-        else "fail",
-        {"retention_rss_bytes": retention, **disposal},
+    )
+    disposed = after.get("disposed_ms")
+    post = after.get("samples") or []
+    if any(s.get("analysis_workers") for s in post if isinstance(s, dict)):
+        cleanup = "fail"
+
+    def post_median(metric):
+        if (
+            not _is_number(disposed)
+            or disposed < window_end
+            or not timestamps
+            or disposed < timestamps[-1]
+        ):
+            return None
+        values = [(s.get("timestamp_ms"), s.get(metric)) for s in post if isinstance(s, dict)]
+        if not values or not all(
+            _is_number(t) and t >= disposed and _is_number(v) and v >= 0 for t, v in values
+        ):
+            return None
+        times = [t for t, _ in values]
+        if times[-1] - times[0] < 20_000 or not _continuous(times, disposed, times[-1], 7500):
+            return None
+        return _median([v for _, v in values[-3:]])
+
+    rss = post_median("process_rss_bytes")
+    retention = None if rss is None or envelope is None else rss - envelope
+    retention_status = (
+        "unavailable"
+        if retention is None
+        else "pass"
+        if retention <= profile["max_post_disposal_retention_bytes"]
+        else "fail"
+    )
+    result["criteria"]["F_post_disposal"] = _criterion(
+        _aggregate([{"status": cleanup}, {"status": retention_status}]),
+        dict(
+            ownership=ownership,
+            cleanup=cleanup,
+            retention=retention_status,
+            retention_rss_bytes=retention,
+            disposed_ms=disposed,
+        ),
         profile["max_post_disposal_retention_bytes"],
     )
 
     # G. JavaScript heap.
-    result["criteria"]["G_js_heap"] = _criterion("unavailable", None, profile["max_heap_peak_bytes"])
+    result["criteria"]["G_js_heap"] = _criterion(
+        "unavailable", None, profile["max_heap_peak_bytes"]
+    )
     if heap_points:
         peak = max(value for _, value in heap_points)
         early = [value for _, value in heap_points[: max(1, len(heap_points) // 3)]]
         late = [value for _, value in heap_points[-max(1, len(heap_points) // 3) :]]
         growth = _median(late) - _median(early)
-        post_heap = _median([value for _, value in heap_points][-3:])
+        post_heap = post_median("js_heap_used_bytes")
         steady = growth <= profile["max_heap_growth_bytes"]
         within_peak = peak <= profile["max_heap_peak_bytes"]
-        post_ok = post_heap <= _median(early) + profile["max_heap_post_disposal_retention_bytes"]
+        post_ok = (
+            post_heap is None
+            or post_heap <= _median(early) + profile["max_heap_post_disposal_retention_bytes"]
+        )
         result["criteria"]["G_js_heap"] = _criterion(
-            "pass" if within_peak and steady and post_ok else "fail",
+            "fail"
+            if not (within_peak and steady and post_ok)
+            else "unavailable"
+            if post_heap is None
+            else "pass",
             {
                 "peak_heap_bytes": peak,
                 "steady_growth_bytes": growth,
@@ -691,14 +768,41 @@ def evaluate(payload: dict) -> dict:
     ambiguous = wasm.get("maximum_ambiguous_bytes")
     coverage = len(capacity) / len(measured) if measured else 0.0
     if not capacity:
-        unavailable("H_wasm_capacity", str(wasm.get("reason") or "no live WASM capacity observation"))
-    elif ambiguous:
+        unavailable(
+            "H_wasm_capacity", str(wasm.get("reason") or "no live WASM capacity observation")
+        )
+    elif ambiguous or any((s.get("wasm_capacity") or {}).get("ambiguous_bytes") for s in measured):
         unavailable("H_wasm_capacity", "ambiguous shared WASM attribution")
     else:
         peak = max(capacity)
+        accounting = [s for s in measured if _is_number(s.get("wasm_heap_capacity_bytes"))]
+
+        def accounted(sample):
+            detail = sample.get("wasm_capacity") or {}
+            independent, shared = detail.get("independent_bytes"), detail.get("shared_bytes")
+            return (
+                detail.get("available") is True
+                and detail.get("ambiguous_bytes") == 0
+                and _is_number(independent)
+                and independent >= 0
+                and _is_number(shared)
+                and shared >= 0
+                and independent + shared
+                == detail.get("total_bytes")
+                == sample["wasm_heap_capacity_bytes"]
+            )
+
         ok = (
             peak <= profile["max_wasm_capacity_bytes"]
             and coverage >= profile["min_wasm_coverage"]
+            and wasm.get("available") is True
+            and ambiguous == 0
+            and peak == wasm.get("maximum_bytes")
+            and all(accounted(s) for s in accounting)
+            and all(
+                wasm.get("maximum_" + key) == max(s["wasm_capacity"][key] for s in accounting)
+                for key in ("independent_bytes", "shared_bytes")
+            )
         )
         result["criteria"]["H_wasm_capacity"] = _criterion(
             "pass" if ok else "fail",
@@ -724,8 +828,18 @@ def evaluate(payload: dict) -> dict:
     failures = work.get("failedRequests")
     active = progress.get("activeSamples")
     required = progress.get("requiredActiveSamples")
+    methods = work.get("completedByMethod") or {}
     work_ok = (
-        jarl >= profile["min_successful_searches"]
+        all(
+            type(methods.get(k)) is int and methods[k] > 0
+            for k in ("jarl", "tablut", "copenhagen", "neural")
+        )
+        and work.get("controlledCancellations") == 1
+        and work.get("failures") == []
+        and methods["neural"] == neural
+        and sum(methods[k] for k in ("jarl", "tablut", "copenhagen")) == jarl
+        and work.get("strengthVerified", jarl + neural) == jarl + neural
+        and jarl >= profile["min_successful_searches"]
         and neural >= profile["min_successful_searches"]
         and failures == 0
         and _is_number(active)
@@ -735,26 +849,32 @@ def evaluate(payload: dict) -> dict:
         and bool(progress.get("secondHalf"))
     )
     result["criteria"]["I_productive_work"] = _criterion(
-        "pass" if work_ok else "fail",
+        "fail" if not work_ok else "unavailable" if "strengthVerified" not in work else "pass",
         {"jarl": jarl, "neural": neural, "failedRequests": failures, "progress": progress},
         {"min_successful_searches": profile["min_successful_searches"]},
     )
 
+    problems = _invariants(payload, profile) if result["structural_ok"] else ["invalid input"]
+    result["criteria"]["J_invariants"] = _criterion("fail" if problems else "pass", problems, None)
+    result["criteria"]["K_provenance"] = _criterion(
+        "pass" if _provenance(result["identity"]) else "unavailable", None, None
+    )
+    for name, criterion in result["criteria"].items():
+        if criterion["status"] == "fail":
+            result["failures"].append(name)
+        if criterion["status"] == "unavailable":
+            result["measurement_ok"] = False
+            result["unavailable"].append(name)
     if rss_coverage < 0.8:
         result["measurement_ok"] = False
         result["unavailable"].append("RSS coverage below 80%")
     if heap_coverage < 0.8:
         result["measurement_ok"] = False
         result["unavailable"].append("JS heap coverage below 80%")
-    if result["criteria"]["H_wasm_capacity"]["status"] == "unavailable":
-        result["measurement_ok"] = False
     result["proposed_acceptance_ok"] = bool(
         result["structural_ok"]
         and result["measurement_ok"]
         and not result["failures"]
-        and all(
-            criterion["status"] in ("pass",)
-            for criterion in result["criteria"].values()
-        )
+        and all(criterion["status"] in ("pass",) for criterion in result["criteria"].values())
     )
     return result

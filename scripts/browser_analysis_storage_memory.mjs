@@ -155,6 +155,8 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     neural: 0,
     controlledCancellations: 0,
     failedRequests: 0,
+    strengthVerified: 0,
+    timeline: [],
     completedByMethod: {},
     providers: {},
     failures: [],
@@ -212,12 +214,28 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
   }
 
   async function run(kind, progressOnly = false) {
+    const began = Math.round(performance.now() - started);
     let result = await api.runPrepared(page, inputs[kind], progressOnly);
     if (result.code === "analysis_context_stale") {
       inputs[kind] = await api.localInput(games[kind], 0);
       result = await api.runPrepared(page, inputs[kind], progressOnly);
     }
     if (result.ok && result.report?.status === "complete" && result.provider) {
+      const { advisor, time_limit } = inputs[kind].settings;
+      const config = advisor?.config;
+      if (time_limit === 5 && (kind === "neural"
+        ? config?.algorithm === "neural" && config.search_wrapper === "mcts" &&
+          config.iterations === 32 && config.temperature === 0
+        : config?.algorithm === "alpha_beta" && config.depth === 3 &&
+          config.heuristic === "shield_maiden")) evidence.work.strengthVerified++;
+      evidence.work.timeline.push({
+        kind,
+        transition: activeOperation,
+        started_ms: began,
+        finished_ms: Math.round(performance.now() - started),
+        stages: result.stages,
+        stage_offsets_ms: result.stageTimes,
+      });
       evidence.work[kind === "neural" ? "neural" : "jarl"]++;
       evidence.work.completedByMethod[kind] =
         (evidence.work.completedByMethod[kind] ?? 0) + 1;
@@ -598,9 +616,12 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     stopped = true;
     await samples;
     const runtime = await api.dispose(page).catch(() => null);
+    const disposed = runtime ? Math.round(performance.now() - started) : null;
     const observed = await api.measure(page).catch(() => null);
     if (diagnostic) await checkpoint("after final resource settlement");
     evidence.afterDisposal = {
+      disposed_ms: disposed,
+      samples: [],
       runtime,
       observed,
       analysisWorkers: page
@@ -608,6 +629,35 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
         .filter((worker) => worker.url().includes("/browser-analysis/runtime/"))
         .length,
     };
+    // A separate idle window on the workload clock, before diagnostic GC.
+    // The analysis workers should be gone. The surviving page heap remains
+    // directly comparable with the productive Performance.getMetrics series.
+    if (!diagnostic && disposed !== null) {
+      for (let index = 0; index <= 6; index++) {
+        if (index) await delay(5000);
+        const point = {
+          timestamp_ms: Math.round(performance.now() - started),
+          process_rss_bytes: null,
+          js_heap_used_bytes: null,
+        };
+        try {
+          await connect();
+          const [info, heap] = await Promise.all([
+            browserCdp.send("SystemInfo.getProcessInfo").catch(() => null),
+            pageCdp.send("Runtime.getHeapUsage").catch(() => null),
+          ]);
+          const rss = await processRss(info?.processInfo ?? []);
+          point.processes = rss.processes;
+          point.process_rss_bytes = rss.bytes;
+          point.js_heap_used_bytes = heap?.usedSize ?? null;
+          point.analysis_workers = api.context().pages().flatMap((tab) => tab.workers())
+            .filter((worker) => worker.url().includes("/browser-analysis/runtime/")).length;
+        } catch (error) {
+          point.unavailable = String(error).split("\n")[0];
+        }
+        evidence.afterDisposal.samples.push(point);
+      }
+    }
     if (pageCdp) {
       evidence.idleHeapAfterDisposal = await pageCdp
         .send("Runtime.getHeapUsage")
@@ -804,25 +854,6 @@ export async function sustainedStorageWorkload(evidence, profile, api) {
     samples: evidence.samples,
     unavailable_metrics: evidence.unavailableMetrics,
   });
-  // Non-authoritative multidimensional evaluation over identical samples. The
-  // legacy acceptance above remains the only authoritative memory gate until
-  // the owner explicitly approves the proposed profile.
-  if (typeof api.validateProposed === "function") {
-    evidence.proposedAcceptance = api.validateProposed({
-      profile,
-      warmup_ms: warmup,
-      duration_ms: evidence.duration_ms,
-      budgets,
-      samples: evidence.samples,
-      transitions: evidence.transitions,
-      sampling: evidence.sampling,
-      work: evidence.work,
-      progress: evidence.progress,
-      wasmCapacity: evidence.wasmCapacity,
-      unavailable_metrics: evidence.unavailableMetrics,
-      afterDisposal: evidence.afterDisposal,
-    });
-  }
   api.check(
     profile + " meets the established measurable sustained-memory gates",
     evidence.acceptance.structural_ok,
