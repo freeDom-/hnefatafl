@@ -612,6 +612,23 @@ def _telemetry_sample(record: dict | None) -> dict:
     return sample
 
 
+def _live_sample(telemetry: TelemetryStream, wall_ms: float, progress_file: Path | None):
+    """Read both counters at the same sample boundary.
+
+    The producer appends telemetry before publishing progress. Either file
+    can advance between reads. Re-read the pair once on disagreement, using
+    the original sample time and all normal freshness and identity checks.
+    A stable mismatch still fails the exact comparison in collect().
+    """
+    record, reason = telemetry.latest(wall_ms)
+    progress = _read_progress(progress_file)
+    completed = (record or {}).get("completed_requests")
+    if progress_file is not None and _non_negative_int(completed) and completed != progress:
+        record, reason = telemetry.latest(wall_ms)
+        progress = _read_progress(progress_file)
+    return record, reason, progress
+
+
 def collect(args) -> dict:
     expected = {
         "session_id": args.telemetry_session_id,
@@ -675,8 +692,7 @@ def collect(args) -> dict:
             identity_problem = "the root process identity changed (PID reuse or replacement)"
         if identity_problem:
             blocked_reasons.append(identity_problem)
-        record, telemetry_reason = telemetry.latest(wall_ms)
-        file_progress = _read_progress(args.progress_file)
+        record, telemetry_reason, file_progress = _live_sample(telemetry, wall_ms, args.progress_file)
         telemetry_progress = (record or {}).get("completed_requests")
         if _non_negative_int(telemetry_progress):
             progress = telemetry_progress

@@ -190,7 +190,10 @@ def main() -> int:
                 record["workload"] = args.workload
             telemetry.write(json.dumps(record) + "\n")
             telemetry.flush()
-            args.progress.write_text(str(completed))
+            # Match the live workload's append-only progress stream. A truncate
+            # followed by a write exposes an artificial zero between updates.
+            with args.progress.open("a", encoding="utf-8") as progress:
+                progress.write(f"\n{completed}\n")
             if (
                 args.transition_complete_file is not None
                 and not transition_completion_written
