@@ -527,44 +527,50 @@ describe('transparent local analysis integration', () => {
     expect(runtime.downloadModel).not.toHaveBeenCalled();
   });
 
-  it('executes neural MCTS with the published model bound through the registry', async () => {
-    vi.stubGlobal(
-      'fetch',
-      contextFetch([], {
-        algorithm: 'neural',
-        model_id: 'model-registered',
-        search_wrapper: 'mcts',
-        iterations: 32,
-        time_limit: 1,
-        temperature: 0,
-      }),
-    );
-    const runtime = api({ runSearch: vi.fn(async (request: any) => neuralResult(request)) });
-    createBrowserAnalysis.mockResolvedValue(runtime);
-    const outcome = await runLocalAnalysis(
-      input({
-        settings: settings({
-          algorithm: 'neural',
+  it.each(['neural', 'mcts'])(
+    'executes model-backed %s with the published model bound through the registry',
+    async (algorithm) => {
+      vi.stubGlobal(
+        'fetch',
+        contextFetch([], {
+          algorithm,
           model_id: 'model-registered',
+          ...(algorithm === 'mcts' ? { heuristic: 'shield_maiden' } : { search_wrapper: 'mcts' }),
           iterations: 32,
           time_limit: 1,
+          temperature: 0,
+          exploration: 1.4,
+          rollout_depth: 8,
+          evaluation: 'neural',
         }),
-      }),
-    );
-    expect(runtime.listModels).toHaveBeenCalled();
-    expect(runtime.downloadModel).toHaveBeenCalledWith(model, expect.any(Object));
-    const request = (runtime.runSearch.mock.calls[0] as any[])[0];
-    expect(request.algorithm).toBe('neural_mcts');
-    expect(request.model.onnxSha256).toBe(model.onnxSha256);
-    expect(request.provider).toBe('wasm');
-    expect(outcome.report.evaluations[0]).toMatchObject({
-      source: 'neural_search',
-      simulations: 32,
-      value: -0.2,
-      win_probability: 0.6,
-    });
-    expect(outcome.model?.sha256).toBe(model.onnxSha256);
-  });
+      );
+      const runtime = api({ runSearch: vi.fn(async (request: any) => neuralResult(request)) });
+      createBrowserAnalysis.mockResolvedValue(runtime);
+      const outcome = await runLocalAnalysis(
+        input({
+          settings: settings({
+            algorithm,
+            model_id: 'model-registered',
+            iterations: 32,
+            time_limit: 1,
+          }),
+        }),
+      );
+      expect(runtime.listModels).toHaveBeenCalled();
+      expect(runtime.downloadModel).toHaveBeenCalledWith(model, expect.any(Object));
+      const request = (runtime.runSearch.mock.calls[0] as any[])[0];
+      expect(request.algorithm).toBe('neural_mcts');
+      expect(request.model.onnxSha256).toBe(model.onnxSha256);
+      expect(request.provider).toBe('wasm');
+      expect(outcome.report.evaluations[0]).toMatchObject({
+        source: 'neural_search',
+        simulations: 32,
+        value: -0.2,
+        win_probability: 0.6,
+      });
+      expect(outcome.model?.sha256).toBe(model.onnxSha256);
+    },
+  );
 
   it('reuses a healthy neural session without another model transfer', async () => {
     vi.stubGlobal(
@@ -591,16 +597,79 @@ describe('transparent local analysis integration', () => {
     expect(runtime.downloadModel).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { algorithm: 'baseline' },
+    { algorithm: 'shield_maiden', heuristic_version: 1 },
+    {
+      algorithm: 'mcts',
+      iterations: 5000,
+      rollout_depth: 8,
+      heuristic: 'shield_maiden',
+      temperature: 0,
+      exploration: 1.4,
+    },
+    {
+      algorithm: 'mcts',
+      iterations: 24,
+      rollout_depth: 0,
+      heuristic: 'shield_bearer',
+      temperature: 0.6,
+      exploration: 0,
+    },
+  ])(
+    'runs the requested $algorithm advisor with canonical settings and validates the move and estimate',
+    async (config) => {
+      vi.stubGlobal('fetch', contextFetch([], config));
+      const runtime = api({
+        runSearch: vi.fn(async (request) => {
+          const result = jarlResult(request);
+          const effective = { algorithm: request.algorithm, ...request.settings };
+          return {
+            ...result,
+            algorithm: request.algorithm,
+            settings: effective,
+            positionIdentity: digest({ state: request.state, settings: effective, protocol: 1 }),
+            analysis: {
+              ...result.analysis,
+              source: request.algorithm === 'mcts' ? 'mcts_rollout' : 'heuristic',
+            },
+          };
+        }),
+      });
+      createBrowserAnalysis.mockResolvedValue(runtime);
+      const outcome = await runLocalAnalysis(input({ settings: settings(config) }));
+      const { algorithm, ...parameters } = config;
+      expect(runtime.runSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          algorithm,
+          settings: {
+            ...parameters,
+            ...(algorithm === 'mcts' ? { temperature: 0 } : {}),
+            time_limit: 1,
+            seed: 51,
+          },
+        }),
+        expect.anything(),
+      );
+      expect(runtime.downloadModel).not.toHaveBeenCalled();
+      expect(outcome.report.evaluations[0]).toMatchObject({
+        source: algorithm === 'mcts' ? 'mcts_rollout' : 'heuristic',
+        best_move: { source: 24, target: 17 },
+        win_probability: 0.3,
+      });
+    },
+  );
+
   it('classifies unsupported agents and budgets without substituting a weaker agent', async () => {
-    vi.stubGlobal('fetch', contextFetch([], { algorithm: 'baseline' }));
+    vi.stubGlobal('fetch', contextFetch([], { algorithm: 'unknown' }));
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
-    const baseline = await runLocalAnalysis(
-      input({ settings: settings({ algorithm: 'baseline' }) }),
+    const unknown = await runLocalAnalysis(
+      input({ settings: settings({ algorithm: 'unknown' }) }),
     ).catch((error) => error);
-    expect(baseline).toBeInstanceOf(LocalAnalysisError);
-    expect(baseline.category).toBe('unsupported-agent');
-    expect(baseline.fallbackEligible).toBe(true);
+    expect(unknown).toBeInstanceOf(LocalAnalysisError);
+    expect(unknown.category).toBe('unsupported-agent');
+    expect(unknown.fallbackEligible).toBe(true);
     __testing.resetCaches();
     vi.stubGlobal('fetch', contextFetch([], { algorithm: 'alpha_beta', depth: 6, time_limit: 1 }));
     const budget = await runLocalAnalysis(

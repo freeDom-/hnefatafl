@@ -11,7 +11,7 @@
  * Usage:
  *   node scripts/verify_browser_analysis_offline.mjs --base-url <url>
  *     --dist <dir> --password <admin password> --output <report.json>
- *     [--profile <user-data-dir>] [--neural]
+ *     [--profile <user-data-dir>] [--neural | --advisors]
  */
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -31,6 +31,9 @@ const password = argument("password", process.env.BROWSER_ANALYSIS_PASSWORD);
 const output = argument("output");
 const profile = resolve(argument("profile", "/tmp/hnefatafl-p6-profile"));
 const neural = process.argv.includes("--neural");
+const advisors = process.argv.includes("--advisors");
+if (advisors && (neural || argument("ruleset", "brandubh") !== "brandubh"))
+  throw new Error("The advisor picker probe requires a dedicated Brandubh fixture");
 const crossTabLogout = process.argv.includes("--cross-tab-logout");
 const retirementPending = process.argv.includes("--retirement-pending");
 const originUnreachable = process.argv.includes("--origin-unreachable");
@@ -404,6 +407,59 @@ check("gameplay presents a move and current-side estimate", await hasAdvice(page
 const metricsBefore = await (
   await context.request.get(`${baseUrl}/api/analysis/metrics`, { headers })
 ).json();
+
+// Exercise real settings writes and authorized contexts before restarting with Seer.
+if (advisors) {
+  const panel = page.locator(".analytics-settings:visible").first();
+  const picker = panel.locator("select[data-advisor-selection]").first();
+  const algorithm = panel.locator(".advisor-custom-fields select[data-advisor-selection]").first();
+  const analysis = page.locator(".agent-analysis:visible").first();
+  const model = await picker.locator("option[value^='model:']").first().getAttribute("value");
+  const path = "/games/" + game.id;
+  try {
+    for (const [select, value, expected] of [
+      [picker, "profile:shield_maiden", "shield_maiden"],
+      [picker, "profile:baseline", "baseline"],
+      [picker, "custom", "alpha_beta"],
+      [algorithm, "neural", "neural"],
+      [algorithm, "baseline", "baseline"],
+      [algorithm, "shield_maiden", "shield_maiden"],
+      [algorithm, "mcts", "mcts"],
+      [picker, model, "neural"],
+      [picker, "profile:alpha_beta", "alpha_beta"],
+      [picker, "profile:mcts", "mcts"],
+    ]) {
+      const [saved, authorized] = await Promise.all([
+        page.waitForResponse(r => r.url().endsWith(path + "/analytics") && r.request().method() === "PUT"),
+        page.waitForResponse(r => r.url().includes(path + "/analysis-context?")),
+        select.selectOption(value),
+      ]);
+      const settings = (await authorized.json()).advisor.effective_config;
+      check(
+        value + " requests the selected engine",
+        saved.ok() && authorized.ok() && settings.algorithm === expected &&
+          (expected !== "neural" || ("model:" + settings.model_id === model && settings.iterations === 1024)) &&
+          (value !== "profile:mcts" || settings.iterations === 5000),
+        settings,
+      );
+      const completed = analysis.getByText("Analysis completed on this device.", { exact: true });
+      const retry = analysis.getByRole("button", { name: "Retry evaluation" });
+      await completed.or(retry).first().waitFor({ timeout: 50_000 });
+      const text = await analysis.innerText();
+      if (await retry.isVisible()) throw new Error(value + " failed: " + text);
+      const source = expected === "neural" ? "Neural search estimate" :
+        expected === "mcts" ? "MCTS rollouts" : "Heuristic estimate";
+      check(value + " shows local advice and estimated score", text.includes(source) && await hasAdvice(page), text);
+    }
+    check("advisor changes submit no server computation",
+      !report.requests.online.some(r => r.url.endsWith(path + "/analysis") && r.method === "POST"));
+  } catch (error) {
+    report.pickerFailure = String(error);
+    if (output) await writeFile(output, JSON.stringify(report, null, 2));
+    await context.close();
+    throw error;
+  }
+}
 
 const prepared = await page.evaluate(
   async ({ recoveryPath }) => {
@@ -891,11 +947,13 @@ const resultText = await offlinePage.locator(".agent-analysis").innerText();
 check(
   neural
     ? "cold offline neural MCTS completes at a different cursor with the authorized model"
+    : advisors ? "cold offline Seer completes at a different cursor"
     : "cold offline Jarl completes at a different cursor",
   neural
     ? /Neural search estimate/.test(resultText) &&
         publishedModelName !== null &&
         resultText.includes(publishedModelName)
+    : advisors ? resultText.includes("Seer") && resultText.includes("MCTS rollouts")
     : /Heuristic estimate/.test(resultText),
   resultText.slice(0, 400),
 );

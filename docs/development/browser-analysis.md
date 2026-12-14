@@ -97,7 +97,13 @@ readiness write itself succeeds; missing resources are downloaded through the sa
 verified delivery path. Failed writes do not advance in-memory readiness and can
 be retried.
 
-Jarl needs the classical Pyodide/search subset only; neural search additionally
+Shield bearer, Shield maiden, Jarl and Seer share the model-free Python worker.
+The worker checks the explicit algorithm, settings and position identity. Seer
+uses up to 5,000 iterations within the classical five-second budget. Suggestions
+always use temperature zero as in `analyze_position`. Neural MCTS keeps its own
+4,096-simulation and ten-second limits. A WebGPU adapter or session allocation
+failure before search allows a local WASM retry with the same model and budget.
+Model and grant checks still apply to that attempt. Neural search additionally
 needs the verified ONNX artifact and ORT inference assets. Model bytes may remain
 cached after authorization expires but never authorize use by themselves.
 

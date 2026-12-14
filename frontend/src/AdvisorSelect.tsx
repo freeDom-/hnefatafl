@@ -231,8 +231,6 @@ export function AnalyticsSettingsPanel({
   const neuralAdvisor =
     advisorAlgorithm === 'neural' ||
     (advisorAlgorithm === 'mcts' && Boolean(advisor?.config.model_id));
-  const unsupportedLocalAgent =
-    browserOnly && (advisorAlgorithm === 'mcts' || advisorAlgorithm === 'baseline');
   const localLimit = neuralAdvisor ? 10 : 5;
   const unsupportedLocalTime = browserOnly && settings.time_limit > localLimit;
   const update = (next: Partial<AnalyticsSettings>) => void onChange({ ...settings, ...next });
@@ -271,14 +269,7 @@ export function AnalyticsSettingsPanel({
   return (
     <section className="panel analytics-settings" aria-label={t('Analytics')}>
       <h2>{t('Analytics')}</h2>
-      {browserOnly && unsupportedLocalAgent && (
-        <p className="subtle">
-          {t(
-            'This advisor is not available for local analysis. Choose Jarl or a neural MCTS model.',
-          )}
-        </p>
-      )}
-      {browserOnly && !unsupportedLocalAgent && unsupportedLocalTime && (
+      {unsupportedLocalTime && (
         <p className="subtle">
           {t('Local analysis supports at most {seconds} seconds for this advisor.', {
             seconds: localLimit,

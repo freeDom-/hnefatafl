@@ -299,7 +299,7 @@ try {
         time_limit: 0.5,
       },
     },
-    time_limit: 5,
+    time_limit: 6,
     show_win_chances: true,
   };
   const mctsSettings = await context.request.put(
@@ -309,7 +309,7 @@ try {
       headers,
     },
   );
-  check('server-supported unsupported-local advisor is saved', mctsSettings.status() === 200);
+  check('server-supported budget above the local classical limit is saved', mctsSettings.status() === 200);
   await page.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
   await openAnalytics();
   await page

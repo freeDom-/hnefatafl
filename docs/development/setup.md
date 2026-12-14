@@ -34,8 +34,51 @@ automatically. See [Deployment](../installation/installation.md) for persistent/
 
 ## Browser-analysis runtime integration
 
-Phase 4 browser-analysis work is opt-in and disabled by default. Focused backend
-checks (bounded, no sustained measurements):
+The browser runtime is a separate, verified download. Building the frontend
+and starting the API do not install it. For a local checkout, start in the
+repository root and use the same data directory for staging and serving.
+
+```sh
+export HNEFATAFL_DATA_DIR="${HNEFATAFL_DATA_DIR:-$PWD/data}"
+npm --prefix frontend run build
+make browser-runtime
+make browser-runtime-status
+HNEFATAFL_ANALYSIS_MODE=browser_only \
+HNEFATAFL_ANALYSIS_WEBGPU=1 \
+HNEFATAFL_ANALYSIS_OFFLINE_SECONDS=3600 \
+bash scripts/start.sh
+```
+
+Open the built app at `http://127.0.0.1:8000`. Stage once per data directory
+and rebuild the runtime when the pinned engine or runtime changes. The WebGPU
+switch is optional. All classical advisors use WebAssembly. In `browser_only` mode the
+server never takes over a failed search.
+
+If Chrome reports “Local analysis is not available in this browser”, check
+`/api/browser-analysis/availability` while signed in. When `runtime_available`
+is false and `reason` is `runtime-missing`, run `make browser-runtime` with
+the server’s data directory and retry the evaluation. If the runtime is
+available, check support for WebAssembly and Web Workers. Offline preparation
+also needs a secure context such as loopback or HTTPS.
+
+Neural advisors require a separate validated ONNX export of the exact registered
+model for the selected ruleset. Verify redistribution rights before publication.
+With the optional ONNX dependencies below, an administrator can use the registered
+checkpoint and a fresh export directory. Set `CHECKPOINT`, `EXPORT_DIR`, `ADMIN` and
+`MODEL_ID` for that installation. Keep checkpoints outside the served directories.
+
+```sh
+.venv/bin/python spikes/browser_offline/onnx_export.py "$CHECKPOINT" "$EXPORT_DIR"
+.venv/bin/python -m hnefatafl.browser_models --data-dir "$HNEFATAFL_DATA_DIR" \
+  publish "$EXPORT_DIR" --account "$ADMIN" --model-id "$MODEL_ID"
+.venv/bin/python -m hnefatafl.browser_models --data-dir "$HNEFATAFL_DATA_DIR" list
+```
+
+The production Chromium probe `scripts/verify_browser_analysis_offline.mjs --advisors`
+uses a disposable Brandubh fixture with one published model. It switches all
+advisor presets and custom algorithms, then restarts offline with Seer.
+
+Focused backend checks (bounded, no sustained measurements):
 
 ```sh
 .venv/bin/python -m pytest tests/test_browser_runtime_distribution.py   tests/test_browser_model_publication.py tests/test_browser_analysis_api.py   tests/test_browser_analysis_lifecycle_sweep.py tests/test_security.py -q
@@ -50,7 +93,7 @@ spikes/browser_offline/requirements-onnx.txt`). Actual-browser verification need
 a production build, Chromium and a staged runtime:
 
 ```sh
-HNEFATAFL_BROWSER_ANALYSIS_ENABLED=1 HNEFATAFL_DATA_DIR=/absolute/disposable   .venv/bin/python -m hnefatafl.browser_runtime --data-dir "$HNEFATAFL_DATA_DIR"   build --fetch --activate
+HNEFATAFL_DATA_DIR=/absolute/disposable make browser-runtime
 HNEFATAFL_BROWSER_ANALYSIS_BROWSER=1 HNEFATAFL_BROWSER_ANALYSIS_DATA=/absolute/disposable   .venv/bin/python -m pytest tests/test_browser_analysis_browser.py -q
 ```
 

@@ -715,10 +715,62 @@ describe('browser analysis runtime — classical Jarl contract', () => {
     expect(env.runtime.getStatus().lastSettings).toMatchObject({ depth: 3 });
   });
 
+  it.each([
+    ['baseline', {}],
+    ['shield_maiden', { heuristic_version: 1 }],
+    [
+      'mcts',
+      {
+        iterations: 5000,
+        exploration: 1.4,
+        rollout_depth: 8,
+        heuristic: 'shield_maiden',
+        temperature: 0,
+      },
+    ],
+  ] as const)(
+    'executes %s through the classical worker without Jarl defaults',
+    async (algorithm, parameters) => {
+      const env = await ready();
+      const settings = { ...parameters, seed: 0, time_limit: 5 };
+      const result = await env.runtime.runSearch({ state: STATE, algorithm, settings });
+      expect(result.algorithm).toBe(algorithm);
+      expect(result.settings).toEqual({ algorithm, ...settings });
+      expect(env.activeJarl?.calls.at(-1)).toMatchObject({
+        action: 'analysis',
+        config: { algorithm, ...settings },
+      });
+      expect(env.workers.neuralCreated).toBe(0);
+    },
+  );
+
+  it('rejects a worker substituting one Shield advisor for the other', async () => {
+    const env = await ready();
+    vi.spyOn(env.activeJarl!, 'request').mockResolvedValueOnce({
+      ok: true,
+      event: {
+        settings: { algorithm: 'baseline', time_limit: 1, seed: 0 },
+        schema: 1,
+        analysis: { best_move: { source: 3, target: 2 }, completed_depth: 1 },
+        position_key: 'wrong',
+      },
+    });
+    await expect(
+      env.runtime.runSearch({
+        state: STATE,
+        algorithm: 'shield_maiden',
+        settings: { time_limit: 1, seed: 0, heuristic_version: 1 },
+      }),
+    ).rejects.toMatchObject({ code: 'search-failed' });
+  });
+
   it('rejects unsupported, missing or out-of-contract algorithm settings', async () => {
     const env = await ready();
     await expect(
-      env.runtime.runSearch({ state: STATE, algorithm: 'baseline' as never }),
+      env.runtime.runSearch({ state: STATE, algorithm: 'unknown' as never }),
+    ).rejects.toMatchObject({ code: 'unsupported' });
+    await expect(
+      env.runtime.runSearch({ state: STATE, algorithm: 'baseline' }),
     ).rejects.toMatchObject({ code: 'unsupported' });
     await expect(
       env.runtime.runSearch({
@@ -1506,6 +1558,31 @@ describe('browser analysis runtime — healthy session reuse (G5)', () => {
       }),
     ).rejects.toMatchObject({ code: 'model-not-published' });
   });
+
+  it.each(['WEBGPU_NO_ADAPTER', 'SESSION_CREATE_FAILED'])(
+    'classifies %s on GPU model load for a local WASM retry',
+    async (code) => {
+      stubWebGPU(true);
+      const env = await ready();
+      const search = {
+        state: STATE,
+        algorithm: 'neural_mcts',
+        model,
+        provider: 'wasm',
+        settings: { iterations: 16 },
+      } as const;
+      await env.runtime.runSearch(search);
+      vi.spyOn(env.activeNeural!, 'loadModelBytes').mockRejectedValueOnce(
+        Object.assign(new Error('WebGPU unavailable'), { code }),
+      );
+      await expect(env.runtime.runSearch({ ...search, provider: 'webgpu' })).rejects.toMatchObject({
+        code: 'capability-missing',
+      });
+      const result = await env.runtime.runSearch(search);
+      expect(result.evidence.requestedProvider).toBe('wasm');
+      expect(env.modelRequests).toBe(1);
+    },
+  );
 
   it('loads a new session from cached bytes when the provider changes', async () => {
     stubWebGPU(true);

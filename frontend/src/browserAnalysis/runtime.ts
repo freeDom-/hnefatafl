@@ -6,7 +6,7 @@
  *
  * - capability detection and availability;
  * - explicit, verified runtime asset loading (no eager Pyodide/ORT import);
- * - the Jarl alpha-beta path without any neural model or ORT initialization;
+ * - the classical advisor path without any neural model or ORT initialization;
  * - neural MCTS over explicitly published models only;
  * - one active search, cancellation, watchdogs (owned by the validated clients)
  *   and structured errors;
@@ -215,6 +215,49 @@ function boundedNumber(value: unknown, low: number, high: number): number | null
   return typeof value === 'number' && Number.isFinite(value) && value >= low && value <= high
     ? value
     : null;
+}
+
+function normalizeClassicalSettings(request: SearchRequest): AnyRecord {
+  const { algorithm, settings = {} } = request;
+  if (algorithm === 'jarl') return normalizeJarlSettings(settings);
+  const {
+    seed,
+    time_limit,
+    heuristic_version,
+    iterations,
+    rollout_depth,
+    exploration,
+    temperature,
+    heuristic,
+  } = settings;
+  if (
+    positiveInteger(seed, 0xffffffff) === null ||
+    boundedNumber(time_limit, 0.01, LIMITS.maxClassicalBudgetSeconds) === null
+  ) {
+    throw new BrowserAnalysisError('unsupported', 'Invalid classical seed or time limit');
+  }
+  const effective: AnyRecord = { algorithm, seed, time_limit };
+  if (algorithm === 'shield_maiden') {
+    if (heuristic_version !== 1)
+      throw new BrowserAnalysisError('unsupported', 'Unsupported Shield maiden version');
+    effective.heuristic_version = heuristic_version;
+  }
+  if (algorithm === 'mcts') {
+    if (
+      !positiveInteger(iterations, LIMITS.maxClassicalIterations) ||
+      positiveInteger(rollout_depth, 50) === null ||
+      boundedNumber(exploration, 0, 10) === null ||
+      temperature !== 0 ||
+      (heuristic !== 'shield_maiden' && heuristic !== 'shield_bearer')
+    ) {
+      throw new BrowserAnalysisError('unsupported', 'Invalid classical MCTS settings');
+    }
+    Object.assign(effective, { iterations, rollout_depth, exploration, temperature, heuristic });
+  }
+  if (Object.keys(settings).some((key) => key === 'algorithm' || !Object.hasOwn(effective, key))) {
+    throw new BrowserAnalysisError('unsupported', 'Unexpected classical search setting');
+  }
+  return effective;
 }
 
 /** Reject unknown or invalid model-free settings; never fall back to baseline. */
@@ -2002,14 +2045,19 @@ export class BrowserAnalysisRuntime {
       throw new BrowserAnalysisError('not-initialized', 'Initialize the runtime first');
     }
     const algorithm = request.algorithm;
-    if (algorithm !== JARL_ALGORITHM && algorithm !== NEURAL_ALGORITHM) {
+    if (
+      ![JARL_ALGORITHM, 'baseline', 'shield_maiden', 'mcts', NEURAL_ALGORITHM].includes(algorithm)
+    ) {
       throw new BrowserAnalysisError('unsupported', 'Unsupported analysis algorithm');
     }
-    if (algorithm === JARL_ALGORITHM && request.model) {
-      throw new BrowserAnalysisError('unsupported', 'Jarl does not accept a neural model');
+    if (algorithm !== NEURAL_ALGORITHM && request.model) {
+      throw new BrowserAnalysisError(
+        'unsupported',
+        'Classical search does not accept a neural model',
+      );
     }
-    if (algorithm === JARL_ALGORITHM && request.provider) {
-      throw new BrowserAnalysisError('unsupported', 'Jarl has no inference provider');
+    if (algorithm !== NEURAL_ALGORITHM && request.provider) {
+      throw new BrowserAnalysisError('unsupported', 'Classical search has no inference provider');
     }
     if (algorithm === NEURAL_ALGORITHM && !request.model) {
       throw new BrowserAnalysisError('model-not-published', 'Neural MCTS requires a model');
@@ -2054,8 +2102,8 @@ export class BrowserAnalysisRuntime {
         error: null,
       });
       let result: SearchResult;
-      if (algorithm === JARL_ALGORITHM) {
-        result = await this.runJarl(op, request, started);
+      if (algorithm !== NEURAL_ALGORITHM) {
+        result = await this.runClassical(op, request, started);
       } else {
         result = await this.runNeural(op, request, model as ModelManifest, started, offline);
       }
@@ -2091,28 +2139,28 @@ export class BrowserAnalysisRuntime {
     }
   }
 
-  private async runJarl(
+  private async runClassical(
     op: Operation,
     request: SearchRequest,
     started: number,
   ): Promise<SearchResult> {
     const client = this.jarl;
     if (!client) throw new BrowserAnalysisError('not-initialized', 'Runtime is not initialized');
-    const effective = normalizeJarlSettings(request.settings);
+    const effective = normalizeClassicalSettings(request);
     const watchdog = Math.min(
       LIMITS.maxClassicalJobTimeoutMs,
       Math.max(1000, Math.round(Number(effective.time_limit) * 1000) + 2000),
     );
-    const cancelJarl = () => {
+    const cancelClassical = () => {
       try {
         // Propagate cancellation to the actual active worker request, not only
         // to the surrounding promise. The validated client owns bounded recovery.
-        client.cancel('Jarl search cancelled');
+        client.cancel('Classical search cancelled');
       } catch {
         // Idle cancellation is a no-op in the validated client.
       }
     };
-    op.controller.signal.addEventListener('abort', cancelJarl, { once: true });
+    op.controller.signal.addEventListener('abort', cancelClassical, { once: true });
     let response: AnyRecord;
     try {
       // Exclude cold worker/Pyodide initialization from the search watchdog. A
@@ -2122,7 +2170,7 @@ export class BrowserAnalysisRuntime {
         await this.withTimeout(
           client.load(),
           LIMITS.initTimeoutMs,
-          'Jarl runtime initialization timed out',
+          'Classical runtime initialization timed out',
           op.controller.signal,
         );
       }
@@ -2132,18 +2180,18 @@ export class BrowserAnalysisRuntime {
           { timeoutMs: watchdog, ceilingMs: LIMITS.maxClassicalJobTimeoutMs },
         ),
         watchdog,
-        'Jarl search exceeded its watchdog',
+        'Classical search exceeded its watchdog',
         op.controller.signal,
       )) as AnyRecord;
     } catch (error) {
       // A watchdog expiry also cancels the underlying request; otherwise the
       // worker would keep searching after the manager reported failure.
-      cancelJarl();
+      cancelClassical();
       throw error;
     } finally {
-      op.controller.signal.removeEventListener('abort', cancelJarl);
+      op.controller.signal.removeEventListener('abort', cancelClassical);
     }
-    this.assertOwned(op, 'Jarl result was superseded');
+    this.assertOwned(op, 'Classical result was superseded');
     if (!isRecord(response) || response.ok !== true) {
       throw new BrowserAnalysisError(
         'search-failed',
@@ -2152,12 +2200,25 @@ export class BrowserAnalysisRuntime {
     }
     const event = response.event;
     if (!isRecord(event) || !isRecord(event.analysis) || !isRecord(event.settings)) {
-      throw new BrowserAnalysisError('search-failed', 'Jarl result contract is malformed');
+      throw new BrowserAnalysisError('search-failed', 'Classical result contract is malformed');
     }
-    const effectiveSettings = this.validateJarlEffective(effective, event.settings);
+    const effectiveSettings =
+      request.algorithm === 'jarl'
+        ? this.validateJarlEffective(effective, event.settings)
+        : event.settings;
+    if (
+      request.algorithm !== 'jarl' &&
+      (Object.keys(effectiveSettings).length !== Object.keys(effective).length ||
+        Object.entries(effective).some(([key, value]) => effectiveSettings[key] !== value))
+    ) {
+      throw new BrowserAnalysisError(
+        'search-failed',
+        'Classical result differs from the requested advisor settings',
+      );
+    }
     return {
       analysis: event.analysis as Record<string, unknown>,
-      algorithm: JARL_ALGORITHM,
+      algorithm: request.algorithm,
       settings: effectiveSettings,
       evidence: {
         executionRuntime: 'pyodide',
@@ -2979,6 +3040,18 @@ export class BrowserAnalysisRuntime {
           'Model session provider does not match the request',
         );
       }
+    } catch (error) {
+      // Chrome may expose navigator.gpu without an adapter usable by this worker.
+      // Only a provider failure before search permits replaying on local WASM.
+      if (
+        provider === 'webgpu' &&
+        isRecord(error) &&
+        (error.code === 'WEBGPU_NO_ADAPTER' || error.code === 'SESSION_CREATE_FAILED')
+      ) {
+        this.assertOwned(op);
+        throw new BrowserAnalysisError('capability-missing', 'WebGPU session is unavailable');
+      }
+      throw error;
     } finally {
       op.controller.signal.removeEventListener('abort', loadAbort);
     }

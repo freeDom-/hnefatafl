@@ -48,6 +48,11 @@ not offer analysis. Local 1v1 alternates two labelled seats without a move advis
 
 ## Offline analysis recovery
 
+Choose **Shield bearer**, **Shield maiden**, **Jarl**, **Seer** or a **Custom
+move advisor** in **Analytics** while connected. **Neural network** requires a
+compatible model published for browser use. Run an evaluation before disconnecting
+so the browser can prepare the selected advisor.
+
 Open the prepared game or its saved Hall of records review link on the same device
 to restore the read-only replay while disconnected. Use **Previous position** and **Next position** to
 browse the replay, **Analyze this position** to evaluate it, and **Cancel

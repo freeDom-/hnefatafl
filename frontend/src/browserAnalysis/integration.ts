@@ -51,6 +51,8 @@ import {
 import {
   BrowserAnalysisError,
   createBrowserAnalysis,
+  type AnalysisAlgorithm,
+  LIMITS,
   type BrowserAnalysisApi,
   type ModelManifest,
   type SearchExecutionEvidence,
@@ -1179,10 +1181,13 @@ function numeric(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function effectiveAlgorithm(config: Record<string, unknown>): 'jarl' | 'neural_mcts' | null {
+function effectiveAlgorithm(config: Record<string, unknown>): AnalysisAlgorithm | null {
+  if (config.algorithm === 'baseline' || config.algorithm === 'shield_maiden')
+    return config.algorithm;
+  if (config.algorithm === 'mcts' && !config.model_id) return 'mcts';
   if (config.algorithm === 'alpha_beta' || config.algorithm === 'alphabeta') return 'jarl';
   if (
-    config.algorithm === 'neural' &&
+    (config.algorithm === 'neural' || config.algorithm === 'mcts') &&
     (config.search_wrapper ?? 'mcts') === 'mcts' &&
     Boolean(config.model_id)
   ) {
@@ -1191,28 +1196,24 @@ function effectiveAlgorithm(config: Record<string, unknown>): 'jarl' | 'neural_m
   return null;
 }
 
+const BASE_CONFIG_FIELDS = new Set(['algorithm', 'seed', 'time_limit', 'evaluation']);
+const MAIDEN_CONFIG_FIELDS = new Set([...BASE_CONFIG_FIELDS, 'heuristic_version']);
 const JARL_CONFIG_FIELDS = new Set([
-  'algorithm',
-  'seed',
-  'time_limit',
-  'evaluation',
+  ...BASE_CONFIG_FIELDS,
   'heuristic',
   'depth',
   'search',
   'heuristic_version',
 ]);
-const NEURAL_CONFIG_FIELDS = new Set([
-  'algorithm',
-  'seed',
-  'time_limit',
-  'evaluation',
+const MCTS_CONFIG_FIELDS = new Set([
+  ...BASE_CONFIG_FIELDS,
   'iterations',
   'rollout_depth',
   'exploration',
   'temperature',
-  'search_wrapper',
-  'model_id',
+  'heuristic',
 ]);
+const NEURAL_CONFIG_FIELDS = new Set([...MCTS_CONFIG_FIELDS, 'search_wrapper', 'model_id']);
 
 function rejectUnsupportedConfig(config: Record<string, unknown>, allowed: Set<string>): void {
   for (const key of Object.keys(config)) {
@@ -1277,29 +1278,71 @@ function seedForState(
   return (canonicalSeed(config) + (seedWithPly ? Number(state.ply ?? 0) : 0)) >>> 0;
 }
 
-function jarlSettings(
+// analyze_position always selects the strongest suggestion, independently of
+// the sampling temperature used when the same agent plays a move.
+function validatePlayTemperature(config: Record<string, unknown>) {
+  if (config.temperature !== undefined)
+    canonicalNumber(config, 'temperature', { min: 0, max: 5, unsupported: false });
+}
+
+function classicalSettings(
+  algorithm: Exclude<AnalysisAlgorithm, 'neural_mcts'>,
   config: Record<string, unknown>,
   state: Record<string, unknown>,
   seedWithPly: boolean,
 ) {
-  rejectUnsupportedConfig(config, JARL_CONFIG_FIELDS);
+  const fields = {
+    jarl: JARL_CONFIG_FIELDS,
+    baseline: BASE_CONFIG_FIELDS,
+    shield_maiden: MAIDEN_CONFIG_FIELDS,
+    mcts: MCTS_CONFIG_FIELDS,
+  };
+  rejectUnsupportedConfig(config, fields[algorithm]);
   if (config.evaluation !== 'heuristic') {
     throw failure(
       'integrity',
-      'Canonical Jarl evaluation mode is invalid',
+      'Canonical classical evaluation mode is invalid',
       false,
       'canonical-config',
     );
   }
-  const depth = canonicalNumber(config, 'depth', { min: 1, max: 5, integer: true });
-  const seconds = canonicalNumber(config, 'time_limit', { min: 0.01, max: 5 });
-  canonicalSeed(config);
+  const settings: Record<string, unknown> = {
+    time_limit: canonicalNumber(config, 'time_limit', {
+      min: 0.01,
+      max: LIMITS.maxClassicalBudgetSeconds,
+    }),
+    seed: seedForState(config, state, seedWithPly),
+  };
+  if (algorithm === 'baseline') return settings;
+  if (algorithm === 'shield_maiden') {
+    settings.heuristic_version = canonicalNumber(config, 'heuristic_version', {
+      min: 1,
+      max: 1,
+      integer: true,
+    });
+    return settings;
+  }
   if (
     config.heuristic !== undefined &&
     (typeof config.heuristic !== 'string' ||
       !['shield_maiden', 'shield_bearer'].includes(config.heuristic))
   ) {
-    throw failure('integrity', 'Canonical Jarl heuristic is invalid', false, 'canonical-config');
+    throw failure('integrity', 'Canonical search heuristic is invalid', false, 'canonical-config');
+  }
+  if (algorithm === 'mcts') {
+    validatePlayTemperature(config);
+    return {
+      ...settings,
+      heuristic: config.heuristic,
+      iterations: canonicalNumber(config, 'iterations', {
+        min: 1,
+        max: LIMITS.maxClassicalIterations,
+        integer: true,
+      }),
+      rollout_depth: canonicalNumber(config, 'rollout_depth', { min: 0, max: 50, integer: true }),
+      exploration: canonicalNumber(config, 'exploration', { min: 0, max: 10, unsupported: false }),
+      temperature: 0,
+    };
   }
   if (
     config.search !== undefined &&
@@ -1313,11 +1356,7 @@ function jarlSettings(
       'canonical-config',
     );
   }
-  const settings: Record<string, unknown> = {
-    depth,
-    time_limit: seconds,
-    seed: seedForState(config, state, seedWithPly),
-  };
+  settings.depth = canonicalNumber(config, 'depth', { min: 1, max: 5, integer: true });
   if (typeof config.heuristic === 'string') settings.heuristic = config.heuristic;
   if (config.search && typeof config.search === 'object') settings.search = config.search;
   return settings;
@@ -1329,6 +1368,14 @@ function neuralSettings(
   seedWithPly: boolean,
 ) {
   rejectUnsupportedConfig(config, NEURAL_CONFIG_FIELDS);
+  // Historical model-backed MCTS records include the classical default heuristic.
+  if (
+    config.heuristic !== undefined &&
+    (config.algorithm !== 'mcts' ||
+      (config.heuristic !== 'shield_bearer' && config.heuristic !== 'shield_maiden'))
+  ) {
+    throw failure('integrity', 'Invalid neural advisor heuristic', false, 'canonical-config');
+  }
   if ((config.search_wrapper ?? 'mcts') !== 'mcts') {
     throw failure(
       'unsupported-agent',
@@ -1345,7 +1392,11 @@ function neuralSettings(
       'canonical-config',
     );
   }
-  const iterations = canonicalNumber(config, 'iterations', { min: 1, max: 4096, integer: true });
+  const iterations = canonicalNumber(config, 'iterations', {
+    min: 1,
+    max: LIMITS.maxSimulations,
+    integer: true,
+  });
   const seconds = canonicalNumber(config, 'time_limit', { min: 0.05, max: 10 });
   const exploration = canonicalNumber(config, 'exploration', {
     min: 0,
@@ -1356,14 +1407,7 @@ function neuralSettings(
   if (config.rollout_depth !== undefined) {
     canonicalNumber(config, 'rollout_depth', { min: 0, max: 50, integer: true });
   }
-  if (config.temperature !== undefined && config.temperature !== 0) {
-    throw failure(
-      'unsupported-budget',
-      'Local analysis requires deterministic temperature zero',
-      true,
-      'local-budget',
-    );
-  }
+  validatePlayTemperature(config);
   return {
     iterations,
     time_limit: seconds,
@@ -1424,11 +1468,11 @@ async function runWithProvider(
   } catch (error) {
     const classified = classify(error);
     if (
-      !offline &&
       provider === 'webgpu' &&
-      (classified.category === 'browser-unsupported' ||
-        classified.category === 'initialization' ||
-        classified.code === 'capability-missing')
+      (classified.code === 'capability-missing' ||
+        (!offline &&
+          (classified.category === 'browser-unsupported' ||
+            classified.category === 'initialization')))
     ) {
       return { result: await attempt('wasm'), provider: 'wasm' };
     }
@@ -1587,22 +1631,29 @@ async function validateCachedPosition(
 }
 
 async function validateResultIdentity(
-  algorithm: 'jarl' | 'neural_mcts',
+  algorithm: AnalysisAlgorithm,
   state: Record<string, unknown>,
   result: SearchResult,
   settings: Record<string, unknown>,
   model: ModelManifest | null,
   provider: 'wasm' | 'webgpu',
 ): Promise<void> {
+  if (result.algorithm !== algorithm) {
+    throw failure('integrity', 'The local result belongs to a different advisor', false);
+  }
   const identity = result.positionIdentity;
   if (typeof identity !== 'string' || !/^[a-f0-9]{64}$/.test(identity)) {
     throw failure('integrity', 'The local result has no canonical position identity', false);
   }
   const expected =
-    algorithm === 'jarl'
+    algorithm !== 'neural_mcts'
       ? await canonicalDigest({
           state,
-          settings: { algorithm: 'alpha_beta', ...settings, ...result.settings },
+          settings: {
+            algorithm: algorithm === 'jarl' ? 'alpha_beta' : algorithm,
+            ...settings,
+            ...result.settings,
+          },
           protocol: 1,
         })
       : await searchIdentity(state, result.settings, model, provider);
@@ -2107,17 +2158,15 @@ async function localAttempt(
   if (!algorithm) {
     throw failure(
       'unsupported-agent',
-      effectiveConfig.algorithm === 'mcts'
-        ? 'Classical MCTS is not available in local execution; no weaker agent was substituted'
-        : 'The selected agent is not available in local execution',
+      'The selected agent is not available in local execution',
       true,
       'unsupported-agent',
     );
   }
-  if (algorithm === 'jarl' && (effectiveConfig.model_id || effectiveConfig.search_wrapper)) {
+  if (algorithm !== 'neural_mcts' && (effectiveConfig.model_id || effectiveConfig.search_wrapper)) {
     throw failure(
       'unsupported-agent',
-      'Neural alpha-beta evaluation is not available in local execution',
+      'This classical advisor cannot use neural settings',
       true,
       'unsupported-agent',
     );
@@ -2128,8 +2177,8 @@ async function localAttempt(
   let provider: 'wasm' | 'webgpu' = 'wasm';
   let fromCache = true;
 
-  if (algorithm === 'jarl') {
-    settings = jarlSettings(effectiveConfig, state, seedWithPly);
+  if (algorithm !== 'neural_mcts') {
+    settings = classicalSettings(algorithm, effectiveConfig, state, seedWithPly);
   } else {
     settings = neuralSettings(effectiveConfig, state, seedWithPly);
     const models = await ensureModels(api, input, offline, expectedGeneration);
