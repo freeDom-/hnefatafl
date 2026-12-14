@@ -295,7 +295,7 @@ async function recordRuntimeCorruption({
           tx.abort();
           return;
         }
-        if (marker && marker.version > version) {
+        if (marker?.storageGeneration === storageGeneration && marker.version > version) {
           // A marker was written for a later readiness basis than this
           // observation; the observation is obsolete.
           aborted = 'stale';
@@ -376,9 +376,11 @@ async function deleteReadinessRecord(runtimeId, group, { version, generation }) 
       let aborted = 'unavailable';
       let policy = null;
       let record = null;
+      let marker = null;
+      const markerKey = corruptionKey(runtimeId, group);
       let reads = 0;
       const decide = () => {
-        if (++reads < 2) return;
+        if (++reads < 3) return;
         if (!policy || policy.retired || policy.generation !== generation) {
           aborted = 'stale';
           tx.abort();
@@ -396,18 +398,44 @@ async function deleteReadinessRecord(runtimeId, group, { version, generation }) 
           tx.abort();
           return;
         }
-        if (Number.isSafeInteger(version) && record.version > version) {
+        if (
+          !Number.isSafeInteger(version) ||
+          record.version > version ||
+          (marker?.storageGeneration === generation && marker.version > version)
+        ) {
           // A completed repair published newer verified readiness.
           aborted = 'stale';
           tx.abort();
           return;
         }
         store.delete(readinessKey(runtimeId, group));
+        // Replace the record and any old marker with one compact tombstone.
+        // The deletion must never commit without advancing the publication fence.
+        store.delete(markerKey);
+        store.add({
+          key: markerKey,
+          runtimeId,
+          buildId: BUILD,
+          group,
+          version,
+          storageGeneration: generation,
+          revision: (marker?.revision ?? 0) + 1,
+          path: '',
+          sha256: null,
+          bytes: null,
+          reason: 'fallback-deletion',
+          observedAt: Date.now(),
+        });
         scheduled = true;
       };
       const policyRequest = store.get(STORAGE_POLICY_KEY);
       policyRequest.onsuccess = () => {
         policy = policyRequest.result ?? { generation: 0, retired: false };
+        decide();
+      };
+      const markerRequest = store.get(markerKey);
+      markerRequest.onsuccess = () => {
+        marker = markerRequest.result ?? null;
         decide();
       };
       const recordRequest = store.get(readinessKey(runtimeId, group));
@@ -906,7 +934,14 @@ async function runtimeResponse(request) {
   const group = groupForPath(path);
   const snapshot = storedPin ? await readinessSnapshot(runtimeId, group) : null;
   const confirmed = readinessConfirmed(snapshot);
-  const version = confirmed ? snapshot.record.version : 0;
+  // Invalid readiness still has a basis. A later delivery can observe new
+  // corrupt bytes while another document is verifying that same version.
+  const version = Math.max(
+    snapshot?.record && (snapshot.record.storageGeneration ?? 0) === GENERATION
+      ? snapshot.record.version
+      : 0,
+    snapshot?.marker?.storageGeneration === GENERATION ? snapshot.marker.version : 0,
+  );
   if (storedPin) {
     try {
       const cached = await caches.match(request, { cacheName: RUNTIME_CACHE });

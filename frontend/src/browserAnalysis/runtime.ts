@@ -468,6 +468,7 @@ export class BrowserAnalysisRuntime {
    * attempt's ownership.
    */
   private preparingGroups = new Map<string, symbol>();
+  private invalidationEpoch = new Map<string, number>();
   /** Bounded consecutive stale-publication retries per group. */
   private publicationRetries = new Map<string, number>();
   private deliveryWork = new Set<Promise<void>>();
@@ -621,6 +622,7 @@ export class BrowserAnalysisRuntime {
       this.recordDeliveryEvent('ignored', group, failure);
       return;
     }
+    this.invalidationEpoch.set(groupKey, (this.invalidationEpoch.get(groupKey) ?? 0) + 1);
     this.verifiedGroups.delete(groupKey);
     this.offlineReadyGroups.delete(groupKey);
     this.readinessVersions.delete(groupKey);
@@ -1469,79 +1471,190 @@ export class BrowserAnalysisRuntime {
   ): Promise<void> {
     const manifest = this.manifest;
     if (!manifest) throw new BrowserAnalysisError('runtime-missing', 'Runtime manifest is missing');
-    const storageGeneration =
-      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-        ? await activeAnalysisStorageGeneration()
-        : undefined;
-    this.assertOwned(op);
     const groupKey = `${manifest.runtimeId}:${group}`;
-    const requiredFiles = manifest.files.filter((file) =>
-      group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
-    );
-    // A durable readiness record is written only after this exact resource set
-    // passed size, digest and MIME verification under the current storage
-    // generation and build. The delivery worker re-verifies every byte against
-    // the durable pins before any runtime executes it, so a new runtime
-    // instance does not need to re-hash unchanged cached bytes. Without a
-    // controlling worker, a stale generation, a different build or a missing
-    // size record, the full verification path below still runs.
+    const controllerGeneration = analysisControllerStorageGeneration();
     const controllerBuild = analysisControllerBuild();
-    let durableReady = false;
-    if (
-      !this.readinessInvalidated.has(groupKey) &&
-      typeof this.persistence.loadRuntimeReadiness === 'function' &&
-      typeof this.runtimeCache.hasExpectedFiles === 'function'
-    ) {
-      const first = await this.persistence.loadRuntimeReadiness(
-        manifest.runtimeId,
-        group,
-        ANALYSIS_BUILD_ID,
-      );
-      const filesPresent = first
-        ? await this.runtimeCache.hasExpectedFiles(manifest.runtimeId, requiredFiles)
-        : false;
-      this.assertOwned(op, 'Runtime readiness was superseded');
-      // A pickup/preparation may have committed an invalidation while the
-      // metadata inspection ran. Re-read so the durable marker is the final
-      // authority for reuse instead of the earlier snapshot.
-      const recorded = filesPresent
-        ? await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID)
-        : null;
-      durableReady = durableRuntimeReadinessSatisfied({
-        controllerBuild,
-        buildId: ANALYSIS_BUILD_ID,
-        storageGeneration,
-        recorded: Boolean(recorded),
-        filesPresent,
-      });
-      if (durableReady && recorded) {
-        this.readinessVersions.set(groupKey, recorded.version);
-      }
-    }
-    if (durableReady) {
-      // Historical reuse is not a new cryptographic verification: no readiness
-      // write, no new version and no verifiedAt advance.
-      this.verifiedGroups.add(groupKey);
-      this.offlineReadyGroups.add(groupKey);
-      this.reusedGroups.add(groupKey);
-      return;
-    }
-    if (this.offlineReadyGroups.has(groupKey)) {
-      this.offlineReadyGroups.delete(groupKey);
-    }
-    if (this.verifiedGroups.has(groupKey)) {
-      // A group first verified while the compatible worker was unavailable can
-      // be promoted once that worker controls the page. Promotion re-confirms
-      // every required resource and the readiness write instead of trusting
-      // the earlier online-only download.
-      if (
-        !this.offlineRuntime &&
-        storageGeneration !== null &&
-        !this.offlineReadyGroups.has(groupKey)
-      ) {
-        const files = manifest.files.filter((file) =>
-          group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+    const epoch = this.invalidationEpoch.get(groupKey);
+    const token = this.beginPreparing(groupKey);
+    try {
+      const storageGeneration =
+        typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+          ? await activeAnalysisStorageGeneration()
+          : undefined;
+      const check = () => {
+        this.assertOwned(op);
+        if (
+          this.preparingGroups.get(groupKey) !== token ||
+          analysisControllerStorageGeneration() !== controllerGeneration ||
+          analysisControllerBuild() !== controllerBuild
+        )
+          throw cancelled('Runtime preparation was superseded');
+      };
+      check();
+      const publish = async (
+        count: number,
+        observed: { version: number; revision: number } | undefined,
+      ) => {
+        check();
+        if (this.invalidationEpoch.get(groupKey) !== epoch) return 'stale';
+        return this.publishReadiness(manifest.runtimeId, group, count, storageGeneration, observed);
+      };
+      const reconcile = async () => {
+        const saved = await this.persistence.loadRuntimeReadiness(
+          manifest.runtimeId,
+          group,
+          ANALYSIS_BUILD_ID,
         );
+        check();
+        if (
+          this.invalidationEpoch.get(groupKey) !== epoch ||
+          !saved ||
+          (storageGeneration != null &&
+            saved.storageGeneration !== undefined &&
+            saved.storageGeneration !== storageGeneration)
+        ) {
+          this.verifiedGroups.delete(groupKey);
+          this.readinessVersions.delete(groupKey);
+          this.offlineReadyGroups.delete(groupKey);
+          this.readinessInvalidated.add(groupKey);
+          return;
+        }
+        this.readinessVersions.set(groupKey, saved.version);
+        this.verifiedGroups.add(groupKey);
+        this.offlineReadyGroups.add(groupKey);
+        this.readinessInvalidated.delete(groupKey);
+        this.reusedGroups.delete(groupKey);
+        this.publicationRetries.delete(groupKey);
+      };
+
+      const requiredFiles = manifest.files.filter((file) =>
+        group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+      );
+      // A durable readiness record is written only after this exact resource set
+      // passed size, digest and MIME verification under the current storage
+      // generation and build. The delivery worker re-verifies every byte against
+      // the durable pins before any runtime executes it, so a new runtime
+      // instance does not need to re-hash unchanged cached bytes. Without a
+      // controlling worker, a stale generation, a different build or a missing
+      // size record, the full verification path below still runs.
+
+      let durableReady = false;
+      if (
+        !this.readinessInvalidated.has(groupKey) &&
+        typeof this.persistence.loadRuntimeReadiness === 'function' &&
+        typeof this.runtimeCache.hasExpectedFiles === 'function'
+      ) {
+        const first = await this.persistence.loadRuntimeReadiness(
+          manifest.runtimeId,
+          group,
+          ANALYSIS_BUILD_ID,
+        );
+        check();
+        const filesPresent = first
+          ? await this.runtimeCache.hasExpectedFiles(manifest.runtimeId, requiredFiles)
+          : false;
+        check();
+        // A pickup/preparation may have committed an invalidation while the
+        // metadata inspection ran. Re-read so the durable marker is the final
+        // authority for reuse instead of the earlier snapshot.
+        const recorded = filesPresent
+          ? await this.persistence.loadRuntimeReadiness(
+              manifest.runtimeId,
+              group,
+              ANALYSIS_BUILD_ID,
+            )
+          : null;
+        check();
+        durableReady =
+          this.invalidationEpoch.get(groupKey) === epoch &&
+          (recorded?.storageGeneration === undefined ||
+            recorded.storageGeneration === storageGeneration) &&
+          durableRuntimeReadinessSatisfied({
+            controllerBuild,
+            buildId: ANALYSIS_BUILD_ID,
+            storageGeneration,
+            recorded: Boolean(recorded),
+            filesPresent,
+          });
+        if (durableReady && recorded) {
+          this.readinessVersions.set(groupKey, recorded.version);
+        }
+      }
+      if (durableReady) {
+        // Historical reuse is not a new cryptographic verification: no readiness
+        // write, no new version and no verifiedAt advance.
+        this.verifiedGroups.add(groupKey);
+        this.offlineReadyGroups.add(groupKey);
+        this.reusedGroups.add(groupKey);
+        return;
+      }
+      if (this.offlineReadyGroups.has(groupKey)) {
+        this.offlineReadyGroups.delete(groupKey);
+      }
+      if (this.verifiedGroups.has(groupKey)) {
+        // A group first verified while the compatible worker was unavailable can
+        // be promoted once that worker controls the page. Promotion re-confirms
+        // every required resource and the readiness write instead of trusting
+        // the earlier online-only download.
+        if (
+          !this.offlineRuntime &&
+          storageGeneration !== null &&
+          !this.offlineReadyGroups.has(groupKey)
+        ) {
+          const files = manifest.files.filter((file) =>
+            group === 'neural'
+              ? this.needsNeuralAsset(file.path)
+              : !this.needsNeuralAsset(file.path),
+          );
+          const publication = await pinRuntimeAssets(
+            manifest.runtimeId,
+            manifest.files.map((file) => ({
+              path: file.path,
+              sha256: file.sha256,
+              bytes: file.bytes,
+            })),
+          );
+          check();
+          if (publication === 'published') {
+            const observed = await this.observeCorruptionState(manifest.runtimeId, group);
+            check();
+
+            const prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
+            const complete =
+              prepared.admitted &&
+              prepared.complete &&
+              files.every((file) => prepared.verified.has(file.path));
+            if (complete) {
+              check();
+              const outcome = await publish(files.length, observed);
+              check();
+              if (outcome === 'published') {
+                await reconcile();
+              } else if (outcome === 'stale') {
+                this.recordPublicationStale(groupKey, group, manifest.runtimeId);
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (
+        this.offlineRuntime &&
+        typeof this.persistence.loadRuntimeReadiness === 'function' &&
+        !(await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID))
+      ) {
+        throw new BrowserAnalysisError(
+          'runtime-missing',
+          'The offline runtime resource set was not confirmed complete',
+          false,
+        );
+      }
+      check();
+      // Publish the trusted manifest identity before any runtime fetch. The
+      // delivery worker requires the pin even for an online network transfer, so
+      // verification cannot race the download it is about to verify.
+      let pinsPublished = true;
+      if (!this.offlineRuntime) {
         const publication = await pinRuntimeAssets(
           manifest.runtimeId,
           manifest.files.map((file) => ({
@@ -1550,165 +1663,97 @@ export class BrowserAnalysisRuntime {
             bytes: file.bytes,
           })),
         );
-        this.assertOwned(op, 'Runtime pin promotion was superseded');
-        if (publication === 'published') {
-          const observed = await this.observeCorruptionState(manifest.runtimeId, group);
-          this.assertOwned(op, 'Runtime readiness promotion was superseded');
-          const token = this.beginPreparing(groupKey);
-          try {
-            const prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
-            const complete =
-              prepared.admitted &&
-              prepared.complete &&
-              files.every((file) => prepared.verified.has(file.path));
-            if (complete) {
-              const outcome = await this.publishReadiness(
-                manifest.runtimeId,
-                group,
-                files.length,
-                storageGeneration,
-                observed,
-              );
-              this.assertOwned(op, 'Runtime readiness promotion was superseded');
-              if (outcome === 'published') {
-                this.offlineReadyGroups.add(groupKey);
-                this.readinessInvalidated.delete(groupKey);
-                this.reusedGroups.delete(groupKey);
-                await this.recordReadinessVersion(groupKey, manifest.runtimeId, group, op);
-              } else if (outcome === 'stale') {
-                this.recordPublicationStale(groupKey, group, manifest.runtimeId);
-              }
-            }
-          } finally {
-            this.endPreparing(groupKey, token);
-          }
+        check();
+        if (publication === 'retired') {
+          throw new BrowserAnalysisError(
+            'disabled',
+            'The deployment retired browser analysis',
+            false,
+          );
+        }
+        if (publication === 'superseded') {
+          throw new BrowserAnalysisError(
+            'runtime-incompatible',
+            'The analysis worker was superseded',
+            false,
+          );
+        }
+        if (publication === 'unavailable') {
+          throw new BrowserAnalysisError(
+            'storage-unavailable',
+            'The delivery worker could not confirm verified online authorization',
+          );
+        }
+        if (publication === 'failed') {
+          throw new BrowserAnalysisError(
+            'runtime-integrity',
+            'Verified runtime manifest pins could not be published to the delivery worker',
+          );
+        }
+        // A previous build's worker can deliver this online request but cannot
+        // establish this build's offline readiness.
+        pinsPublished = publication === 'published';
+      }
+      const files = manifest.files.filter((file) =>
+        group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
+      );
+      // Capture the corruption state before reading any bytes. Publication uses
+      // this observation so a marker committed during verification rejects the
+      // attempt instead of being superseded by it.
+      const observedMarker = await this.observeCorruptionState(manifest.runtimeId, group);
+      check();
+      const prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
+
+      if (!prepared.admitted && !this.offlineRuntime) {
+        // Optional persistence is unavailable. Ordinary verified online execution
+        // still downloads and checks every required resource.
+        for (const file of files) {
+          if (prepared.verified.has(file.path)) continue;
+          const result = await this.downloads.download(
+            {
+              key: `runtime:${manifest.runtimeId}:${file.path}`,
+              url: runtimeAssetUrl(manifest, file.path),
+              expectedBytes: file.bytes,
+              sha256: file.sha256,
+              cacheable: false,
+              immutable: true,
+            },
+            { signal: op.controller.signal },
+          );
+          check();
+          if (result.bytes.byteLength === file.bytes) prepared.verified.add(file.path);
         }
       }
-      return;
-    }
-    if (
-      this.offlineRuntime &&
-      typeof this.persistence.loadRuntimeReadiness === 'function' &&
-      !(await this.persistence.loadRuntimeReadiness(manifest.runtimeId, group, ANALYSIS_BUILD_ID))
-    ) {
-      throw new BrowserAnalysisError(
-        'runtime-missing',
-        'The offline runtime resource set was not confirmed complete',
-        false,
-      );
-    }
-    // Publish the trusted manifest identity before any runtime fetch. The
-    // delivery worker requires the pin even for an online network transfer, so
-    // verification cannot race the download it is about to verify.
-    let pinsPublished = true;
-    if (!this.offlineRuntime) {
-      const publication = await pinRuntimeAssets(
-        manifest.runtimeId,
-        manifest.files.map((file) => ({
-          path: file.path,
-          sha256: file.sha256,
-          bytes: file.bytes,
-        })),
-      );
-      this.assertOwned(op, 'Runtime pin publication was superseded');
-      if (publication === 'retired') {
-        throw new BrowserAnalysisError(
-          'disabled',
-          'The deployment retired browser analysis',
-          false,
+      let complete =
+        prepared.admitted &&
+        prepared.complete &&
+        files.every((file) => prepared.verified.has(file.path));
+      // Online-only execution is valid, but no persistent readiness is claimed
+      // unless this runtime's shared lease was actually acquired.
+      if (!this.activeLeaseHeld && !this.offlineRuntime) complete = false;
+      if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
+      if (typeof this.runtimeCache.retainIdentities === 'function') {
+        await this.runtimeCache.retainIdentities(
+          manifest.runtimeId,
+          2,
+          undefined,
+          storageGeneration,
         );
       }
-      if (publication === 'superseded') {
-        throw new BrowserAnalysisError(
-          'runtime-incompatible',
-          'The analysis worker was superseded',
-          false,
-        );
+      check();
+      if (!complete || !pinsPublished) {
+        if (this.invalidationEpoch.get(groupKey) === epoch) this.verifiedGroups.add(groupKey);
+        return;
       }
-      if (publication === 'unavailable') {
-        throw new BrowserAnalysisError(
-          'storage-unavailable',
-          'The delivery worker could not confirm verified online authorization',
-        );
-      }
-      if (publication === 'failed') {
-        throw new BrowserAnalysisError(
-          'runtime-integrity',
-          'Verified runtime manifest pins could not be published to the delivery worker',
-        );
-      }
-      // A previous build's worker can deliver this online request but cannot
-      // establish this build's offline readiness.
-      pinsPublished = publication === 'published';
-    }
-    const files = manifest.files.filter((file) =>
-      group === 'neural' ? this.needsNeuralAsset(file.path) : !this.needsNeuralAsset(file.path),
-    );
-    // Capture the corruption state before reading any bytes. Publication uses
-    // this observation so a marker committed during verification rejects the
-    // attempt instead of being superseded by it.
-    const observedMarker = await this.observeCorruptionState(manifest.runtimeId, group);
-    this.assertOwned(op, 'Runtime verification was superseded');
-    const preparingToken = this.beginPreparing(groupKey);
-    let prepared: { admitted: boolean; complete: boolean; verified: Set<string> };
-    try {
-      prepared = await this.prepareRuntimeGroup(manifest, op, files, storageGeneration);
+      const outcome = await publish(files.length, observedMarker);
+      check();
+      if (outcome === 'published') {
+        await reconcile();
+      } else if (outcome === 'stale') {
+        this.recordPublicationStale(groupKey, group, manifest.runtimeId);
+      } else if (this.invalidationEpoch.get(groupKey) === epoch) this.verifiedGroups.add(groupKey);
     } finally {
-      this.endPreparing(groupKey, preparingToken);
-    }
-    if (!prepared.admitted && !this.offlineRuntime) {
-      // Optional persistence is unavailable. Ordinary verified online execution
-      // still downloads and checks every required resource.
-      for (const file of files) {
-        if (prepared.verified.has(file.path)) continue;
-        const result = await this.downloads.download(
-          {
-            key: `runtime:${manifest.runtimeId}:${file.path}`,
-            url: runtimeAssetUrl(manifest, file.path),
-            expectedBytes: file.bytes,
-            sha256: file.sha256,
-            cacheable: false,
-            immutable: true,
-          },
-          { signal: op.controller.signal },
-        );
-        this.assertOwned(op, 'Runtime download was superseded');
-        if (result.bytes.byteLength === file.bytes) prepared.verified.add(file.path);
-      }
-    }
-    let complete =
-      prepared.admitted &&
-      prepared.complete &&
-      files.every((file) => prepared.verified.has(file.path));
-    // Online-only execution is valid, but no persistent readiness is claimed
-    // unless this runtime's shared lease was actually acquired.
-    if (!this.activeLeaseHeld && !this.offlineRuntime) complete = false;
-    if (!complete && this.offlineRuntime) throw missingOfflineAsset(files[0]);
-    if (typeof this.runtimeCache.retainIdentities === 'function') {
-      await this.runtimeCache.retainIdentities(manifest.runtimeId, 2, undefined, storageGeneration);
-    }
-    this.assertOwned(op, 'Runtime retention was superseded');
-    if (!complete || !pinsPublished) {
-      this.verifiedGroups.add(groupKey);
-      return;
-    }
-    const outcome = await this.publishReadiness(
-      manifest.runtimeId,
-      group,
-      files.length,
-      storageGeneration,
-      observedMarker,
-    );
-    this.assertOwned(op, 'Runtime readiness publication was superseded');
-    this.verifiedGroups.add(groupKey);
-    if (outcome === 'published') {
-      this.offlineReadyGroups.add(groupKey);
-      this.readinessInvalidated.delete(groupKey);
-      this.reusedGroups.delete(groupKey);
-      this.publicationRetries.delete(groupKey);
-      await this.recordReadinessVersion(groupKey, manifest.runtimeId, group, op);
-    } else if (outcome === 'stale') {
-      this.recordPublicationStale(groupKey, group, manifest.runtimeId);
+      this.endPreparing(groupKey, token);
     }
   }
 
@@ -1802,38 +1847,22 @@ export class BrowserAnalysisRuntime {
     // A verified online attempt may retry a bounded number of times; the next
     // analysis also retries because readiness remains invalid.
     if (attempts <= 2 && !this.disposed && !this.offlineRuntime && navigator.onLine !== false) {
-      void this.repairRuntimeGroup(group, {
-        runtimeId,
-        path: '',
-        reason: 'publication-stale',
-        version: 0,
-        observedAt: Date.now(),
+      // Release preparation ownership before scheduling a coalesced repair.
+      queueMicrotask(() => {
+        if (
+          this.disposed ||
+          this.ownsPreparing(groupKey) ||
+          !this.readinessInvalidated.has(groupKey)
+        )
+          return;
+        void this.repairRuntimeGroup(group, {
+          runtimeId,
+          path: '',
+          reason: 'publication-stale',
+          version: 0,
+          observedAt: Date.now(),
+        });
       });
-    }
-  }
-
-  /**
-   * Reconcile local readiness with the durable record after an asynchronous
-   * publication. A disposed, cancelled or superseded attempt must not restore
-   * readiness, and a missing/invalid durable record clears local readiness so
-   * this document cannot claim offline readiness it no longer owns.
-   */
-  private async recordReadinessVersion(
-    groupKey: string,
-    runtimeId: string,
-    group: 'base' | 'neural' | 'recovery',
-    op?: Operation,
-  ): Promise<void> {
-    const saved = await this.persistence.loadRuntimeReadiness(runtimeId, group, ANALYSIS_BUILD_ID);
-    if (this.disposed || this.runtimeId !== runtimeId || (op && op.controller.signal.aborted)) {
-      return;
-    }
-    if (saved) {
-      this.readinessVersions.set(groupKey, saved.version);
-    } else {
-      this.readinessVersions.delete(groupKey);
-      this.offlineReadyGroups.delete(groupKey);
-      this.readinessInvalidated.add(groupKey);
     }
   }
 

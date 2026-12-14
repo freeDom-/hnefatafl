@@ -1707,6 +1707,43 @@ if (corruptMetadataEntry) {
         ),
       };
     });
+    // A second document observed the first invalidation before verification.
+    // Deliver different bad bytes through the real fetch listener while the
+    // group is still invalid, then exercise the transactional deletion path.
+    const repeated = await observer.evaluate(async ({ url, digest }) => {
+      const cache = await caches.open("hnefatafl-analysis-runtime-v1");
+      await cache.put(url, new Response(new Uint8Array([0])));
+      const response = await fetch(url);
+      const hash = await crypto.subtle.digest("SHA-256", await response.arrayBuffer());
+      const actual = Array.from(new Uint8Array(hash), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+      return response.ok && actual === digest;
+    }, { url: corruptAgain.url, digest: corruptMetadataEntry.originalDigest });
+    const ordering = await swWorkers[0].evaluate(async ({ runtimeId, generation }) => {
+      const api = self.__analysisSwAccountingTest;
+      const before = await api.readinessSnapshot(runtimeId, "base");
+      const deletion = await api.deleteReadinessRecord(runtimeId, "base", {
+        version: before.marker.version,
+        generation,
+      });
+      const after = await api.readinessSnapshot(runtimeId, "base");
+      return { before, deletion, after };
+    }, transactionalState);
+    check(
+      "another corrupted delivery supersedes verification even while invalid",
+      repeated &&
+        ordering.before.marker.version === durableInvalidation.marker?.version &&
+        ordering.before.marker.revision === durableInvalidation.marker.revision + 1,
+      ordering.before,
+    );
+    check(
+      "fallback deletion advances the same publication fence atomically",
+      ordering.deletion === "deleted" && !ordering.after.record &&
+        ordering.after.marker.version === ordering.before.marker.version &&
+        ordering.after.marker.revision === ordering.before.marker.revision + 1,
+      ordering.after,
+    );
     await observer.close();
     check(
       "a delivery rejection without a live analysis document durably invalidates readiness",

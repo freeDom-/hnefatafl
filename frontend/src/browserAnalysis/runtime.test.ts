@@ -2988,6 +2988,90 @@ describe('browser analysis runtime — delivery failure readiness invalidation',
     await env.runtime.dispose();
   });
 
+  it('TT03 owns publication and reconciliation until the final durable lookup', async () => {
+    const runtimeCache = {
+      hasExpectedFiles: async () => true,
+      prepare: async (
+        _id: string,
+        files: Array<{ path: string }>,
+        load: (file: { path: string }) => Promise<ArrayBuffer | null>,
+      ) => {
+        const verified = new Set<string>();
+        for (const file of files) {
+          const bytes = await load(file as never);
+          if (bytes) verified.add(file.path);
+        }
+        return { admitted: true, complete: true, verified };
+      },
+      retainIdentities: async () => undefined,
+      whenSettled: async () => undefined,
+      outstanding: 0,
+    };
+    const { env, internals, persistence } = await runtimeWithReadiness({ runtimeCache });
+    const groupKey = `${manifest.runtimeId}:base`;
+    internals.verifiedGroups.clear();
+    internals.offlineReadyGroups.clear();
+    internals.readinessInvalidated.add(groupKey);
+    (internals as unknown as { activeLeaseHeld: boolean }).activeLeaseHeld = true;
+    const owners = (internals as unknown as { preparingGroups: Map<string, symbol> })
+      .preparingGroups;
+    const phases: boolean[] = [];
+    vi.spyOn(persistence, 'publishRuntimeReadiness').mockImplementation(async () => {
+      phases.push(owners.has(groupKey));
+      return 'published';
+    });
+    vi.spyOn(persistence, 'loadRuntimeReadiness').mockImplementation(async () => {
+      phases.push(owners.has(groupKey));
+      return persistence.durableReadiness as never;
+    });
+    const op = internals.begin(null);
+    try {
+      await internals.verifyRuntimeAssets(op, 'base');
+      expect(phases).toEqual([true, true]);
+      expect(owners.has(groupKey)).toBe(false);
+    } finally {
+      internals.finish(op);
+      await env.runtime.dispose();
+    }
+  });
+
+  it.each(['cancellation', 'generation change'])(
+    'TT03 %s during the fast path cannot restore readiness',
+    async (event) => {
+      const generation = vi
+        .spyOn(await import('./serviceWorker'), 'activeAnalysisStorageGeneration')
+        .mockResolvedValue(3);
+      const { env, internals, persistence } = await runtimeWithReadiness({
+        runtimeCache: {
+          hasExpectedFiles: async () => true,
+          whenSettled: async () => undefined,
+          outstanding: 0,
+        },
+      });
+      internals.offlineReadyGroups.clear();
+      const op = internals.begin(null) as { controller: AbortController };
+      let reads = 0;
+      vi.spyOn(persistence, 'loadRuntimeReadiness').mockImplementation(async () => {
+        if (++reads === 2) {
+          if (event === 'cancellation') op.controller.abort();
+          else controller.scriptURL += '1';
+        }
+        return persistence.durableReadiness as never;
+      });
+      try {
+        await expect(internals.verifyRuntimeAssets(op, 'base')).rejects.toMatchObject({
+          code: 'cancelled',
+        });
+        expect(reads).toBe(2);
+        expect(internals.offlineReadyGroups.size).toBe(0);
+      } finally {
+        if (event === 'generation change') controller.scriptURL = controller.scriptURL.slice(0, -1);
+        generation.mockRestore();
+        await env.runtime.dispose();
+      }
+    },
+  );
+
   it('clears local readiness when the durable record is missing after publication', async () => {
     const runtimeCache = {
       hasExpectedFiles: async () => true,

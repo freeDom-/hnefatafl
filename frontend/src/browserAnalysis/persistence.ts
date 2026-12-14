@@ -694,9 +694,11 @@ export class AnalysisPersistence {
       const tx = db.transaction(METADATA, 'readwrite');
       const store = tx.objectStore(METADATA);
       const key = this.readinessKey(runtimeId, group, buildId);
-      const [policy, record] = await Promise.all([
+      const markerKey = this.corruptionKey(runtimeId, group, buildId);
+      const [policy, record, marker] = await Promise.all([
         readStoragePolicy(store),
         requestResult<ReadinessRecord | undefined>(store.get(key)),
+        requestResult<CorruptionRecord | undefined>(store.get(markerKey)),
       ]);
       if (!policy || policy.retired) {
         tx.abort();
@@ -717,13 +719,33 @@ export class AnalysisPersistence {
         tx.abort();
         return false;
       }
-      if (typeof invalidatedVersion === 'number' && record.version > invalidatedVersion) {
+      const version = invalidatedVersion ?? record.version;
+      if (
+        !Number.isSafeInteger(version) ||
+        record.version > version ||
+        (marker?.storageGeneration === policy.generation && marker.version > version)
+      ) {
         // A completed repair published newer verified readiness; a late
         // observation must not delete it.
         tx.abort();
         return false;
       }
       store.delete(key);
+      store.delete(markerKey);
+      store.add({
+        key: markerKey,
+        runtimeId,
+        buildId,
+        group,
+        version,
+        storageGeneration: policy.generation,
+        revision: (marker?.revision ?? 0) + 1,
+        path: '',
+        sha256: null,
+        bytes: null,
+        reason: 'fallback-deletion',
+        observedAt: Date.now(),
+      });
       await waitForTransaction(tx);
       return true;
     } catch {

@@ -76,6 +76,8 @@ function fakeIndexedDb({ abortPut = false } = {}) {
             request((req) => {
               req.result = store.get(key);
             }),
+          add: (value: Record<string, unknown>) =>
+            request(() => writes.push(() => store.set(String(value.key), value))),
           put: (value: Record<string, unknown>) =>
             request(() => {
               putSeen = true;
@@ -125,6 +127,7 @@ function fakeIndexedDb({ abortPut = false } = {}) {
 function worker(lockAvailable = true, indexedDB?: unknown) {
   const cache = new Cache();
   const caches = {
+    match: cache.match.bind(cache),
     async open() {
       return cache;
     },
@@ -177,15 +180,19 @@ function worker(lockAvailable = true, indexedDB?: unknown) {
     console,
     setTimeout,
     clearTimeout,
-    fetch: async () => new Response(''),
+    fetch: async () => new Response('good'),
     Promise,
     queueMicrotask,
     ...(indexedDB ? { indexedDB } : {}),
   };
   const source = readFileSync(resolve(process.cwd(), 'public/analysis-sw.js'), 'utf8');
-  const appNavigation = runInNewContext(source + '\nappNavigation', sandbox);
+  const { appNavigation, runtimeResponse } = runInNewContext(
+    source + '\n({appNavigation,runtimeResponse})',
+    sandbox,
+  );
   return {
     appNavigation,
+    runtimeResponse,
     api: (self as unknown as { __analysisSwAccountingTest: any }).__analysisSwAccountingTest,
     cache,
     clients,
@@ -428,6 +435,49 @@ describe('analysis service-worker durable corruption markers', () => {
       storageGeneration: 0,
     });
     expect(await worker(true, newer.indexedDB).api.recordRuntimeCorruption(base)).toBe('stale');
+  });
+
+  it('TT01 rejects repeated bad deliveries even while readiness is invalid', async () => {
+    const { store, indexedDB } = fakeIndexedDb();
+    store.set(policy.key, policy);
+    store.set(ready(3).key, ready(3));
+    const { cache, runtimeResponse, api } = worker(true, indexedDB);
+    const req = new Request(
+      'http://localhost/browser-analysis/runtime/' + base.runtimeId + '/' + base.path,
+    );
+    await cache.put(
+      '/__analysis_runtime_pins__',
+      Response.json({
+        schema: 2,
+        runtimes: {
+          [base.runtimeId]: {
+            files: { [base.path]: { bytes: 4, sha256: hex(new TextEncoder().encode('good')) } },
+          },
+        },
+      }),
+    );
+    for (const revision of [1, 2]) {
+      await cache.put(req, new Response('bad!'));
+      expect(await (await runtimeResponse(req)).text()).toBe('good');
+      expect((await api.readinessSnapshot(base.runtimeId, 'base')).marker).toMatchObject({
+        version: 3,
+        revision,
+      });
+    }
+  });
+
+  it('TT02 fallback supersedes verification observing the prior marker', async () => {
+    const { store, indexedDB } = fakeIndexedDb();
+    store.set(ready(3).key, ready(3));
+    const { api } = worker(true, indexedDB);
+    await api.recordRuntimeCorruption(base);
+    expect(
+      await api.deleteReadinessRecord(base.runtimeId, 'base', { version: 3, generation: 0 }),
+    ).toBe('deleted');
+    expect((await api.readinessSnapshot(base.runtimeId, 'base')).marker).toMatchObject({
+      version: 3,
+      revision: 2,
+    });
   });
 
   it('advances the corruption revision on a repeated event at the same readiness version', async () => {

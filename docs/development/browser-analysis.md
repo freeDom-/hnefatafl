@@ -347,7 +347,10 @@ notifies nobody. If the marker still cannot be committed because of a genuine
 persistence failure, the worker deletes the durable readiness record in a
 separate transaction that re-checks the active generation, the exact record
 identity and the observed version, so it can never remove newer verified
-readiness or touch a newer generation. Where every persistence mechanism is
+readiness or touch a newer generation. The same transaction replaces the group
+marker with a compact deletion record and increments its revision. Subsequent
+corrupt deliveries use the active generation’s last record or marker version
+even when the group is already invalid. Where every persistence mechanism is
 unavailable the guarantee is explicitly session-only: the worker refuses to
 serve that resource from cache and each delivery re-verifies and rejects corrupt
 bytes, so no unverified code executes and offline analysis fails at delivery, but
@@ -361,7 +364,9 @@ by version and revision and cannot invalidate a newer repair. Historical
 readiness reuse writes nothing and is reported as reused, so it never creates
 evidence of a new verification; the historical shortcut re-reads durable
 readiness after the metadata inspection so an invalidation committed during the
-lookup is not ignored.
+lookup is not ignored. Each preparation owns its group through publication and
+the final durable lookup. Cancellation, disposal, a newer owner, a controller
+change or a local invalidation during that lookup prevents local reuse.
 
 A document still invalidates its in-memory verification and readiness for the
 affected group, ignores notifications for another runtime identity, build or
