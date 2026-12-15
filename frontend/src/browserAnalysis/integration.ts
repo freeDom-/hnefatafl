@@ -230,6 +230,7 @@ const modelLeases = new Map<
 let lastPolicySignature: string | null = null;
 let lastAuthorizationScope: string | null = null;
 let lastRecoveryRepair = 0;
+let recoveryRepair: AbortSignal | null = null;
 let onlineValidationRequired = true;
 let lastOnlineValidationAt = 0;
 let authorizationRevision = 0;
@@ -2391,11 +2392,20 @@ async function localAttempt(
     onlineShellReady &&
     input.accountId &&
     storageGeneration != null &&
-    (grantIssued || Date.now() - lastRecoveryRepair > 300_000)
+    !input.signal.aborted &&
+    (grantIssued ||
+      ((!recoveryRepair || recoveryRepair.aborted) && Date.now() - lastRecoveryRepair > 300_000))
   ) {
-    lastRecoveryRepair = Date.now();
-    await prepareRecoveryAssets(runtimeId, storageGeneration, input.signal);
-    assertCurrent();
+    // Switching cursors can cancel a repair while its cache reads are pending.
+    // Let the new position take over without consuming the repair interval.
+    recoveryRepair = input.signal;
+    try {
+      await prepareRecoveryAssets(runtimeId, storageGeneration, input.signal);
+      assertCurrent();
+      if (recoveryRepair === input.signal && !input.signal.aborted) lastRecoveryRepair = Date.now();
+    } finally {
+      if (recoveryRepair === input.signal) recoveryRepair = null;
+    }
   }
 
   if (authorizationRevision !== authorizationAtStart) {
@@ -2683,6 +2693,7 @@ export const __testing = {
     policyRevision = 0;
     searchQueue = Promise.resolve();
     lastRecoveryRepair = 0;
+    recoveryRepair = null;
     onlineValidationRequired = true;
     lastOnlineValidationAt = 0;
     authorizationRevision = 0;

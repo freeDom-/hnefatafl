@@ -81,8 +81,10 @@ The page fetches only assets missing from the current build’s shell cache.
 The worker checks the full mandatory inventory under the admission lock and
 acknowledges its publication. The page checks the cache again after loading
 the recovery modules and verifies that the controller and storage generation
-still match before saving readiness. Cold offline starts continue to require
-a compatible shell and a valid signed grant.
+still match before saving readiness. A cancelled position request leaves the
+next position eligible to finish a due repair without renewing the grant.
+Cold offline starts continue to require a compatible shell and a valid signed
+grant.
 
 ### Runtime preparation lifecycle
 

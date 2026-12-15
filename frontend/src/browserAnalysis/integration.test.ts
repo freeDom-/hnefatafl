@@ -480,6 +480,23 @@ describe('transparent local analysis integration', () => {
     expect(save).toHaveBeenCalledExactlyOnceWith('', 'recovery', urls.length, true, urls, build, 0);
   });
 
+  it('lets the next replay position repair a cancelled recovery attempt immediately', async () => {
+    const { protect, save, runtime } = setupRecovery();
+    const controller = new AbortController();
+    protect.mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(runLocalAnalysis(input({ signal: controller.signal }))).rejects.toMatchObject({
+      category: 'cancelled',
+    });
+    expect(save).not.toHaveBeenCalled();
+    await runLocalAnalysis(input());
+    expect(protect).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledOnce();
+    expect(runtime.runSearch).toHaveBeenCalledOnce();
+  });
+
   it.each(['eviction', 'replacement', 'rejection'])(
     'does not publish recovery readiness after %s during acknowledgment',
     async (fault) => {
