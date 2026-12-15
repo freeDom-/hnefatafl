@@ -211,6 +211,11 @@ export function ensureAnalysisServiceWorker(
           updateViaCache: 'none',
         });
       }
+      // A replacement build cannot take control until this page and the other
+      // clients of the previous build close. Keep the update waiting and use
+      // verified online delivery. Retired generations can still reactivate.
+      if (!policy.retired && worker?.active && navigator.serviceWorker.controller && !controlled())
+        return false;
       // Only a genuine first installation (no active worker at all) may activate
       // immediately. An update is left waiting even in a new tab, because other
       // tabs may still be running the previous build/resources.

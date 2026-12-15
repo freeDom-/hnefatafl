@@ -1591,3 +1591,32 @@ observations do not establish a cause for optimization.
 redistribution clearance and Copenhagen depth-5 acceptance. **Not executed** —
 native deployment snapshot rollback, physical devices, Firefox/WebKit and OS
 suspension. **Owner approval required** — memory policy changes and K10.
+
+## Advisor startup and switching during updates
+
+On 2026-12-15 a local Brandubh probe used Chromium 156.0.8078.4, runtime
+`2d3f54843b698aff`, browser-only mode, WebGPU enabled and a 3,600-second grant
+window. It drove the production Analytics picker on loopback. Times include
+rendering and authorization. The initial result was measured from navigation
+with the probe's depth-3 Jarl configuration. Subsequent switches used the
+presets in order (Shield maiden, Shield bearer, Seer, Jarl, Shield bearer,
+Jarl, Seer). Each column represents one run on this host.
+
+| Measurement | Before, `25571be` | After, distribution `e541fc46140d` |
+| --- | ---: | ---: |
+| Initial result in a fresh profile | 5.76 s | 4.79 s |
+| Shield maiden | 1.40 s | 0.26 s |
+| Shield bearer | 1.37 s | 0.26–0.32 s |
+| Seer | 6.39–6.41 s | 5.36–5.38 s |
+| Jarl | 6.38–6.40 s | 5.40–5.43 s |
+| Completed browser requests per switch | 119–120 | 5–6 |
+
+A separate update test started from copies of the same populated profile.
+To reproduce the mismatch before the fix, the fixture served the original
+entry under a new filename and updated its shell and inventory references.
+The previous worker retained control. The original code attempted registration
+17 times and timed out at 180 seconds before dispatching the search. With
+the patched build, the initial result appeared in 4.10 seconds while the
+replacement worker was still waiting. Offline readiness for that build
+requires the new controller. The latency check leaves the sustained-memory
+and external gates above open.

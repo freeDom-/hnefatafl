@@ -70,6 +70,20 @@ transport-encoded `Content-Length`. An unrelated controller leaves execution on
 the verified online-only path: it never establishes persistent offline readiness,
 and the analysis worker is never replaced or unregistered.
 
+An online analysis request checks shell control once. When a previous build
+still controls the tab, the browser registers the update and continues local
+analysis with verified runtime delivery. It leaves the update waiting and
+makes no recovery claim for the new build. Close all tabs for this origin
+and reopen the application online to let the replacement take control.
+
+Grant issuance and periodic repair share one recovery pass per request.
+The page fetches only assets missing from the current build’s shell cache.
+The worker checks the full mandatory inventory under the admission lock and
+acknowledges its publication. The page checks the cache again after loading
+the recovery modules and verifies that the controller and storage generation
+still match before saving readiness. Cold offline starts continue to require
+a compatible shell and a valid signed grant.
+
 ### Runtime preparation lifecycle
 
 `missing` → `preparing` → `downloading` / `verifying` → `complete` (verified

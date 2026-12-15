@@ -27,6 +27,7 @@ import {
 import {
   ANALYSIS_BUILD_ID,
   activeAnalysisStorageGeneration,
+  analysisControllerBuild,
   analysisControllerStorageGeneration,
   analysisShellCacheName,
   onAnalysisWorkerRetirement,
@@ -1683,19 +1684,17 @@ async function grantContextSha(
 }
 
 /**
- * Warm the worker-cached application assets needed by a restarted-browser
- * recovery. Assets loaded before the worker controlled the page are in the
- * browser's module cache but not in Cache Storage, so re-fetch them once through
- * the controlling worker. This runs only after a grant was persisted.
+ * Assets loaded before the worker controlled the page can be in the browser's
+ * module cache while still missing from the shell needed for offline recovery.
  */
 interface RecoveryInventory {
   buildId: string;
   urls: string[];
 }
 
-async function loadRecoveryInventory(): Promise<RecoveryInventory | null> {
+async function loadRecoveryInventory(signal: AbortSignal): Promise<RecoveryInventory | null> {
   try {
-    const response = await fetch('/analysis-recovery.json', { cache: 'reload' });
+    const response = await fetch('/analysis-recovery.json', { cache: 'reload', signal });
     if (!response.ok) return null;
     const raw = (await response.json()) as Partial<RecoveryInventory> | null;
     if (
@@ -1722,21 +1721,18 @@ async function loadRecoveryInventory(): Promise<RecoveryInventory | null> {
   }
 }
 
-async function warmOfflineAssets(urls: string[]): Promise<boolean> {
+async function warmOfflineAssets(urls: string[], signal: AbortSignal): Promise<boolean> {
   if (!urls.length || urls.length > 256) return false;
-  let ready = false;
-  for (let attempt = 0; attempt < 8 && !ready; attempt += 1) {
-    ready = await prepareAnalysisShell();
-    if (!ready) await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  if (!ready) return false;
   try {
     const cacheName = analysisShellCacheName(ANALYSIS_BUILD_ID);
     const fetched = await Promise.all(
       urls.map(async (path) => {
         try {
-          const response = await fetch(path, { cache: 'reload' });
-          return response.ok && Boolean(await caches.match(path, { cacheName }));
+          // Only the exact build's shell cache is eligible. A browser HTTP
+          // cache hit alone cannot support a cold offline restart.
+          if ((await caches.match(path, { cacheName }))?.ok) return true;
+          const response = await fetch(path, { cache: 'reload', signal });
+          return response.ok && (await caches.match(path, { cacheName }))?.ok === true;
         } catch {
           return false;
         }
@@ -1746,6 +1742,48 @@ async function warmOfflineAssets(urls: string[]): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function prepareRecoveryAssets(
+  runtimeId: string,
+  storageGeneration: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const controller = navigator.serviceWorker.controller;
+  const current = () =>
+    !signal.aborted &&
+    controller !== null &&
+    navigator.serviceWorker.controller === controller &&
+    analysisControllerBuild() === ANALYSIS_BUILD_ID &&
+    analysisControllerStorageGeneration() === storageGeneration;
+  if (!current()) return;
+  const inventory = await loadRecoveryInventory(signal);
+  if (!inventory || !current()) return;
+  const { urls } = inventory;
+  if (!(await warmOfflineAssets(urls, signal)) || !current()) return;
+  // The worker checks every body under the admission lock and confirms the
+  // protected inventory before we import the deferred recovery graph.
+  if (!(await setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, urls)) || !current()) return;
+  try {
+    await import('./recovery');
+    await import('../OfflineRecoveryEntry');
+    const cacheName = analysisShellCacheName(ANALYSIS_BUILD_ID);
+    const present = await Promise.all(
+      urls.map(async (path) => (await caches.match(path, { cacheName }))?.ok),
+    );
+    if (!present.every(Boolean) || !current()) return;
+  } catch {
+    return;
+  }
+  await persistence.saveRuntimeReadiness(
+    runtimeId,
+    'recovery',
+    urls.length,
+    true,
+    urls,
+    ANALYSIS_BUILD_ID,
+    storageGeneration,
+  );
 }
 
 async function issueOfflineGrant(
@@ -2009,10 +2047,9 @@ async function localAttempt(
   }
   const api = await getRuntime(input.accountId, expectedGeneration);
   assertCurrent();
-  // The worker only serves verified runtime assets and a cached shell after a
-  // browser restart. Online analysis is unaffected when registration is
-  // unavailable; a genuine offline start must wait for it, otherwise preparation
-  // proceeds in the background without blocking the request.
+  // A cold offline start requires a compatible controller. An online request
+  // can still run locally when this build cannot prepare a recovery shell.
+  let onlineShellReady = false;
   if (offline) {
     // A cold offline start (including browser-restart recovery) relies on the
     // worker for every runtime asset and for the application shell. Warm offline
@@ -2037,7 +2074,7 @@ async function localAttempt(
     // Ensure the worker controls the page (and can receive the manifest pins)
     // before runtime verification, otherwise a later offline restart would have
     // no trusted pins for cached executable delivery.
-    await prepareAnalysisShell();
+    onlineShellReady = await prepareAnalysisShell();
   }
   const storageGeneration = offline
     ? observedOfflineGeneration
@@ -2049,7 +2086,6 @@ async function localAttempt(
     (offline ? contextLeases.get(scopeKey(input))?.storageGeneration : undefined) ??
     analysisControllerStorageGeneration() ??
     0;
-  assertCurrent();
   assertCurrent();
   const stage = (value: LocalAnalysisStage) => input.onStage?.(value);
   stage('preparing');
@@ -2237,43 +2273,8 @@ async function localAttempt(
     // previous optional-preparation failure can be retried without rebuilding.
     await api.promoteOfflineReadiness({ signal: input.signal }).catch(() => false);
     assertCurrent();
-    // Recovery-shell repair is independent of grant issuance. At a bounded
-    // online point, reconcile mandatory chunks and the persisted readiness
-    // record without extending authorization.
-    if (
-      storageGeneration !== null &&
-      Date.now() - lastRecoveryRepair > 300_000 &&
-      input.accountId
-    ) {
-      lastRecoveryRepair = Date.now();
-      const inventory = await loadRecoveryInventory();
-      if (inventory) {
-        const shellReady = await warmOfflineAssets(inventory.urls);
-        const mandatoryPublished =
-          shellReady && (await setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, inventory.urls));
-        let graphReady = mandatoryPublished;
-        if (graphReady) {
-          try {
-            await import('./recovery');
-            await import('../OfflineRecoveryEntry');
-          } catch {
-            graphReady = false;
-          }
-          if (graphReady) graphReady = await warmOfflineAssets(inventory.urls);
-        }
-        await persistence.saveRuntimeReadiness(
-          runtimeId,
-          'recovery',
-          inventory.urls.length,
-          graphReady,
-          inventory.urls,
-          ANALYSIS_BUILD_ID,
-          storageGeneration,
-        );
-        assertCurrent();
-      }
-    }
   }
+  let grantIssued = false;
   if (input.accountId) {
     const revision = Number(context.advisor?.revision ?? input.settings.revision);
     if (offline) {
@@ -2344,42 +2345,8 @@ async function localAttempt(
         storageGeneration,
       );
       if (issued) {
-        // Warm the deferred recovery chunks while online so a complete browser
-        // restart can load them from the service-worker shell/asset cache. This
-        // runs only after a genuine grant was persisted, never on ordinary pages.
-        // Offline readiness is confirmed before the search starts: the deferred
-        // recovery graph and the page assets it needs are fetched once through
-        // the controlling worker. A later browser restart must not depend on
-        // timing or on assets that were loaded before the worker controlled us.
-        const inventory = await loadRecoveryInventory();
-        let graphLoaded = inventory !== null;
-        if (inventory) {
-          // Populate verified shell entries first, then publish and acknowledge
-          // the complete mandatory inventory, then load deferred recovery code.
-          graphLoaded = await warmOfflineAssets(inventory.urls);
-          const mandatoryPublished =
-            graphLoaded && (await setMandatoryRecoveryAssets(ANALYSIS_BUILD_ID, inventory.urls));
-          if (mandatoryPublished) {
-            try {
-              await import('./recovery');
-              await import('../OfflineRecoveryEntry');
-            } catch {
-              graphLoaded = false;
-            }
-            if (graphLoaded) graphLoaded = await warmOfflineAssets(inventory.urls);
-          } else {
-            graphLoaded = false;
-          }
-        }
-        await persistence.saveRuntimeReadiness(
-          runtimeId,
-          'recovery',
-          inventory?.urls.length ?? 0,
-          graphLoaded,
-          inventory?.urls,
-          ANALYSIS_BUILD_ID,
-          storageGeneration,
-        );
+        grantIssued = true;
+        assertCurrent();
         api.noteOnlineAuthorization(
           input.accountId,
           input.policy.offlineAuthorizationSeconds,
@@ -2415,6 +2382,20 @@ async function localAttempt(
         trimLeases();
       }
     }
+  }
+
+  // Issuance and periodic repair used to run separate full downloads on
+  // the same request. Reconcile once, without retrying a failed controller
+  // handshake or extending a grant during a repair.
+  if (
+    onlineShellReady &&
+    input.accountId &&
+    storageGeneration != null &&
+    (grantIssued || Date.now() - lastRecoveryRepair > 300_000)
+  ) {
+    lastRecoveryRepair = Date.now();
+    await prepareRecoveryAssets(runtimeId, storageGeneration, input.signal);
+    assertCurrent();
   }
 
   if (authorizationRevision !== authorizationAtStart) {
@@ -2701,6 +2682,7 @@ export const __testing = {
     currentPolicy = null;
     policyRevision = 0;
     searchQueue = Promise.resolve();
+    lastRecoveryRepair = 0;
     onlineValidationRequired = true;
     lastOnlineValidationAt = 0;
     authorizationRevision = 0;

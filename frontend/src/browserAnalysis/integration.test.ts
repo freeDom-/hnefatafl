@@ -27,6 +27,7 @@ import {
 } from './integration';
 import { clearOfflineDenial, offlineRecoveryDenied } from './sessionInvalidation';
 import { __resetRetirements, addRetirement, retirementKey } from '../analysisRetirements';
+import * as worker from './serviceWorker';
 import { AnalysisPersistence } from './persistence';
 
 const state = {
@@ -422,6 +423,79 @@ afterEach(async () => {
 });
 
 describe('transparent local analysis integration', () => {
+  function setupRecovery() {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    const build = worker.ANALYSIS_BUILD_ID;
+    const controller = { scriptURL: 'http://localhost/analysis-sw.js?build=' + build };
+    const serviceWorker = { controller };
+    vi.stubGlobal('navigator', { onLine: true, serviceWorker, locks: navigator.locks });
+    const prepare = vi.spyOn(worker, 'prepareAnalysisShell').mockResolvedValue(true);
+    vi.spyOn(worker, 'activeAnalysisStorageGeneration').mockResolvedValue(0);
+    vi.spyOn(worker, 'analysisControllerStorageGeneration').mockReturnValue(0);
+    vi.spyOn(worker, 'analysisControllerBuild').mockReturnValue(build);
+    const protect = vi.spyOn(worker, 'setMandatoryRecoveryAssets').mockResolvedValue(true);
+    const save = vi
+      .spyOn(AnalysisPersistence.prototype, 'saveRuntimeReadiness')
+      .mockResolvedValue(true);
+    const urls = ['/assets/first.js', '/assets/second.css', '/assets/third.js'];
+    const entries = new Set(urls.slice(1));
+    const match = vi.fn(async (path: string, options: { cacheName: string }) =>
+      options.cacheName === worker.analysisShellCacheName(build) && entries.has(path)
+        ? new Response('asset')
+        : undefined,
+    );
+    vi.stubGlobal('caches', { match });
+    const downloads: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/analysis-recovery.json') return Response.json({ buildId: build, urls });
+        if (urls.includes(url)) {
+          downloads.push(url);
+          entries.add(url);
+          return new Response('asset');
+        }
+        return contextFetch()(url);
+      }),
+    );
+    return { runtime, prepare, protect, save, downloads, urls, build, serviceWorker, entries };
+  }
+
+  it('continues local analysis without retrying an unavailable shell or claiming readiness', async () => {
+    const { prepare, protect, runtime, save } = setupRecovery();
+    prepare.mockResolvedValue(false);
+    await runLocalAnalysis(input());
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(runtime.runSearch).toHaveBeenCalledOnce();
+    expect(protect).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('downloads only missing recovery assets and confirms the full inventory before publication', async () => {
+    const { protect, save, downloads, urls, build } = setupRecovery();
+    await runLocalAnalysis(input());
+    expect(downloads).toEqual([urls[0]]);
+    expect(protect).toHaveBeenCalledExactlyOnceWith(build, urls);
+    expect(save).toHaveBeenCalledExactlyOnceWith('', 'recovery', urls.length, true, urls, build, 0);
+  });
+
+  it.each(['eviction', 'replacement', 'rejection'])(
+    'does not publish recovery readiness after %s during acknowledgment',
+    async (fault) => {
+      const { protect, save, entries, urls, runtime, serviceWorker } = setupRecovery();
+      protect.mockImplementationOnce(async () => {
+        if (fault === 'eviction') entries.delete(urls[1]);
+        if (fault === 'replacement') serviceWorker.controller = { ...serviceWorker.controller };
+        return fault !== 'rejection';
+      });
+      await runLocalAnalysis(input());
+      expect(protect).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+      expect(runtime.runSearch).toHaveBeenCalledOnce();
+    },
+  );
+
   it('does not swallow an explicit grant denial as optional offline readiness', async () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
