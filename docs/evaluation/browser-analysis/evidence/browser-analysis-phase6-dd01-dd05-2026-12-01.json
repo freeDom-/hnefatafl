@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "date": "2026-12-01",
+  "scope": "Phase 6 DD01-DD05 remaining defects",
+  "build_fingerprint": "fdef8b534041ee13c438871c95db62dd5a312e7c97f59006da51cfa9973d5d69",
+  "build": {
+    "javascript_raw": 599926,
+    "javascript_gzip": 191078,
+    "css_raw": 115563
+  },
+  "runtime": {
+    "runtime_id": "6a47df4522aa6003",
+    "model": "structural smoke 4x0, 32 MCTS iterations"
+  },
+  "probes": [
+    {
+      "name": "Brandubh cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Tablut cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Copenhagen cold Jarl/restart",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Cold neural MCTS",
+      "checks": 28,
+      "passed": 28
+    },
+    {
+      "name": "Origin unreachable with navigator.onLine true",
+      "checks": 27,
+      "passed": 27
+    },
+    {
+      "name": "Startup denial + offline restart",
+      "checks": 12,
+      "passed": 12
+    },
+    {
+      "name": "Outstanding receipt after restart",
+      "checks": 12,
+      "passed": 12
+    }
+  ],
+  "implemented": {
+    "DD01": "Retention deletes only under the same nonblocking exclusive victim-runtime lock; runtime lease is released after download/cleanup settling; online persistence no longer claims readiness without a held lease.",
+    "DD02": "Denial evidence uses one key per account/scope for race-free updates; recovery rejects denied grants before session construction; warm continuation is blocked; scoped clearance is version-guarded.",
+    "DD03": "Shell accounting reconciles against live cache entries, returns exact prior reservations, rolls back failed first/replacement writes, counts all metadata via admitted writes, and fails closed without shared coordination.",
+    "DD04": "Bounded online recovery repair reconciles shell chunks, mandatory publication, deferred chunks and readiness without issuing a grant."
+  },
+  "validation": {
+    "frontend": "214 focused tests pass including executable service-worker accounting tests",
+    "production": "160 core checks passed after the corrections",
+    "not_completed": [
+      "Two-tab production victim-lock probe (runtimeCache is bundled and not directly importable)",
+      "Controlled IndexedDB invalidation failure in production denial probe",
+      "Quota/eviction, interrupted preparation, concurrent pins/receipts",
+      "Two-build worker upgrade/rollback, server-only/disabled retirement",
+      "Live expiry/revocation during preparation and sustained-memory transitions"
+    ],
+    "provenance": {
+      "revision": "f4763bc99d19d74828f87c4a7943eee01f8bb17e",
+      "dirty": false
+    }
+  },
+  "limitations": [
+    "No claim is made for unperformed resilience probes.",
+    "Missing Web Locks disables persistent admission but preserves verified online-only execution.",
+    "Structural smoke model is not competitive-model acceptance."
+  ],
+  "source_revision": "f4763bc99d19d74828f87c4a7943eee01f8bb17e"
+}

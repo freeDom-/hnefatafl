@@ -12,12 +12,12 @@ def _dispatch(payload):
     return json.loads(browser_bridge.dispatch(json.dumps(payload)))
 
 
-def test_explicit_algorithm_is_required_and_baseline_is_rejected():
+def test_explicit_algorithm_is_required_and_unknown_or_neural_is_rejected():
     with pytest.raises(ValueError, match="explicit analysis algorithm"):
         browser_bridge.analysis_config({})
-    with pytest.raises(ValueError, match="alpha_beta or classical mcts"):
-        browser_bridge.analysis_config({"algorithm": "baseline"})
-    with pytest.raises(ValueError, match="alpha_beta or classical mcts"):
+    with pytest.raises(ValueError, match="classical"):
+        browser_bridge.analysis_config({"algorithm": "unknown"})
+    with pytest.raises(ValueError, match="classical"):
         browser_bridge.analysis_config({"algorithm": "neural"})
     assert browser_bridge.analysis_config({"algorithm": "alpha_beta"})["algorithm"] == "alpha_beta"
 
@@ -79,3 +79,42 @@ def test_dispatch_analysis_and_illegal_move_contracts():
     assert illegal["ok"] is False
     missing = _dispatch({"action": "analysis", "state": state, "config": {}})
     assert missing["ok"] is False
+
+
+@pytest.mark.parametrize("ruleset", ["brandubh", "tablut", "copenhagen"])
+@pytest.mark.parametrize("algorithm", ["baseline", "shield_maiden", "mcts"])
+def test_classical_advisors_use_the_selected_engine_without_substitution(ruleset, algorithm):
+    from hnefatafl.ai import analyze_position
+    from hnefatafl.engine import legal_moves
+
+    state = new_game(ruleset)
+    config = dict(algorithm=algorithm, seed=55, time_limit=5)
+    if algorithm == "shield_maiden":
+        config["heuristic_version"] = 1
+    if algorithm == "mcts":
+        config.update(
+            heuristic="shield_bearer", iterations=3, rollout_depth=1, temperature=0, exploration=1.4
+        )
+    result = _dispatch({"action": "analysis", "state": state.to_dict(), "config": config})
+    assert result["ok"], result
+    assert result["event"]["settings"] == config
+    actual = result["event"]["analysis"]
+    assert actual == analyze_position(state, config)
+    assert actual["best_move"] in [move.to_dict() for move in legal_moves(state)]
+    assert -1 <= actual["value"] <= 1
+
+
+def test_seer_preset_and_standalone_heuristic_version_are_bounded():
+    assert (
+        browser_bridge.analysis_config({"algorithm": "mcts", "iterations": 5000})["iterations"]
+        == 5000
+    )
+    for config in (
+        {"algorithm": "mcts", "iterations": 5001},
+        {"algorithm": "baseline", "heuristic_version": 1},
+        {"algorithm": "shield_maiden", "heuristic_version": 2},
+        {"algorithm": "shield_maiden", "heuristic_version": True},
+        {"algorithm": "baseline", "model_id": "x"},
+    ):
+        with pytest.raises(ValueError):
+            browser_bridge.analysis_config(config)

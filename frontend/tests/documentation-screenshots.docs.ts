@@ -5,6 +5,7 @@ import { historicalGame } from './historical-fixture';
 import { openWorkshop, openProfile, openDestination } from './play-helpers';
 import { openCollection, openCreation, selectWorkshopJob } from './workshop-helpers';
 import { workshopComparisonFixture, workshopFixture, workshopFixtures } from './workshop-fixtures';
+import { captureDocumentationScreenshot } from './documentation-screenshot.mjs';
 import type { Job, Model, TrainingWorker } from '../src/types';
 import type { CurrentLeague, LeagueGame, LeagueSeason, LeagueStanding } from '../src/leagueTypes';
 
@@ -12,18 +13,8 @@ const output = 'test-results/documentation';
 const origin = 'http://127.0.0.1:4173';
 const api = 'http://127.0.0.1:8001/api';
 
-async function settled(page: Page) {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-  });
-}
-
 async function capture(page: Page, name: string, fullPage = false) {
-  await settled(page);
-  await page.screenshot({ path: `${output}/${name}.jpg`, type: 'jpeg', quality: 86, fullPage });
+  await captureDocumentationScreenshot(page, `${output}/${name}.jpg`, fullPage);
 }
 
 const serverTime = '2035-02-15T12:01:15Z';

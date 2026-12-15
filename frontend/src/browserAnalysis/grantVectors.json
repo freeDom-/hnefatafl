@@ -1,0 +1,113 @@
+{
+  "algorithm": "ECDSA-P256-SHA256",
+  "context": {
+    "advisor": {
+      "effective_config": {
+        "algorithm": "alpha_beta",
+        "depth": 5,
+        "time_limit": 5.0
+      },
+      "profile_id": "alpha_beta",
+      "requested_config": {
+        "algorithm": "alpha_beta",
+        "depth": 5
+      },
+      "revision": 3,
+      "seed_with_ply": true,
+      "show_win_chances": true,
+      "time_limit": 5.0
+    },
+    "advisor_revision": 3,
+    "game_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "game_version": 7,
+    "position_keys": [
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    ],
+    "ruleset": "tablut",
+    "seed": 2507352727
+  },
+  "context_sha256": "dc1d00a4ef6df0bf8f1758646452451aeb28a1e09d93e5e501f6a6401283b7d0",
+  "jwk": {
+    "crv": "P-256",
+    "ext": true,
+    "key_ops": ["verify"],
+    "kty": "EC",
+    "x": "Su_YzPSYnGy2QUj9o1MmZh2qmAj8zga9fSFSClS1GVw",
+    "y": "z2BdbTahVe03ww9pqBpI5RHcVMCUVgkbdKL7hSTzt6M"
+  },
+  "key_id": "O7ivqqoEzLp0HS2bQey0Gx4vCWYCGgGfp9CT3XDJU3U",
+  "payload": {
+    "account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "advisor_revision": 3,
+    "base_path": "/games",
+    "context_sha256": "dc1d00a4ef6df0bf8f1758646452451aeb28a1e09d93e5e501f6a6401283b7d0",
+    "execution": {
+      "browser_delivery": true,
+      "browser_execution": true,
+      "fallback": true,
+      "limits": {
+        "max_concurrent": 16,
+        "max_per_user": 4,
+        "requests_per_minute": 240
+      },
+      "mode": "browser_preferred",
+      "offline_authorization_seconds": 900,
+      "server_computation": true,
+      "webgpu": false
+    },
+    "expires_at": 1800000900,
+    "game_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "game_version": 7,
+    "issued_at": 1800000000,
+    "key_id": "O7ivqqoEzLp0HS2bQey0Gx4vCWYCGgGfp9CT3XDJU3U",
+    "model": {
+      "artifact_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "board_size": 9,
+      "publication_id": "dddddddddddddddddddddddd",
+      "ruleset": "tablut"
+    },
+    "nonce": "0123456789abcdef0123456789abcdef",
+    "ruleset": "tablut",
+    "runtime_id": "0123456789abcdef",
+    "schema": 2
+  },
+  "schema": 1,
+  "shifted_payload": {
+    "account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "advisor_revision": 3,
+    "base_path": "/games",
+    "context_sha256": "dc1d00a4ef6df0bf8f1758646452451aeb28a1e09d93e5e501f6a6401283b7d0",
+    "execution": {
+      "browser_delivery": true,
+      "browser_execution": true,
+      "fallback": true,
+      "limits": {
+        "max_concurrent": 16,
+        "max_per_user": 4,
+        "requests_per_minute": 240
+      },
+      "mode": "browser_preferred",
+      "offline_authorization_seconds": 900,
+      "server_computation": true,
+      "webgpu": false
+    },
+    "expires_at": 1800004500,
+    "game_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "game_version": 7,
+    "issued_at": 1800003600,
+    "key_id": "O7ivqqoEzLp0HS2bQey0Gx4vCWYCGgGfp9CT3XDJU3U",
+    "model": {
+      "artifact_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "board_size": 9,
+      "publication_id": "dddddddddddddddddddddddd",
+      "ruleset": "tablut"
+    },
+    "nonce": "0123456789abcdef0123456789abcdef",
+    "ruleset": "tablut",
+    "runtime_id": "0123456789abcdef",
+    "schema": 2
+  },
+  "signature": "k8hzKdbSl3qQhoQpZKwtiQwJuMsc2eeupdQsdrbtMzGPDxK74mSYvz1-ouKLnY2YROwvXWcWqDITMK4b8Z5opQ",
+  "test_private_key_pem": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgb3RFQP3MBz3Ra/Kh\nxWObOq2cG0KYMgmqD2QTKvTIswGhRANCAARK79jM9JicbLZBSP2jUyZmHaqYCPzO\nBr19IVIKVLUZXM9gXW02oVXtN8MPaagaSOUR3FTAlFYJG3Si+4Uk87ej\n-----END PRIVATE KEY-----\n"
+}

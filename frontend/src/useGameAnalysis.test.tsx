@@ -382,6 +382,50 @@ describe('useGameAnalysis execution-policy integration', () => {
     }
   });
 
+  it('keeps observing a post-admission wait timeout without a replacement retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: Array<{ retry_revision?: number }> = [];
+      let attempt = 0;
+      apiHandler.mockImplementation(async (path: string, body: { retry_revision?: number }) => {
+        if (path.endsWith('/analytics')) return settings('server_only');
+        if (path.endsWith('/analysis')) {
+          calls.push(body);
+          attempt += 1;
+          if (attempt === 1) return { ...localReport(), status: 'partial' };
+          if (attempt === 2)
+            throw Object.assign(new Error('Analysis is still running.'), {
+              status: 504,
+              code: 'analysis_wait_timeout',
+              retryAfterMs: 1000,
+            });
+          return { ...localReport(), status: 'complete' };
+        }
+        throw new Error(`unexpected ${path}`);
+      });
+      const hook = renderHook(() =>
+        useGameAnalysis(game(), true, false, '/games', false, 'account-1'),
+      );
+      await flushMicrotasks();
+      act(() => hook.result.current.retry());
+      await flushMicrotasks();
+      expect(calls).toHaveLength(2);
+      expect(calls[1].retry_revision).toBe(1);
+      expect(hook.result.current.waiting).toBe(true);
+
+      // The admitted work may still be running. Polling continues, but the
+      // replacement-retry intent is gone; no second computation is requested.
+      await advanceTime(1000);
+      expect(calls).toHaveLength(3);
+      expect(calls[2].retry_revision).toBeUndefined();
+      expect(hook.result.current.report?.status).toBe('complete');
+      await advanceTime(5000);
+      expect(calls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('cancels an explicit retry during backoff without sending another request', async () => {
     vi.useFakeTimers();
     try {
@@ -606,6 +650,64 @@ describe('useGameAnalysis execution-policy integration', () => {
     expect(local.setAnalysisAccount).not.toHaveBeenCalled();
     expect(hook.result.current.local).toBe(false);
   });
+
+  it('does not replace a confirmed browser policy with placeholder settings between games', async () => {
+    local.runLocalAnalysis.mockResolvedValue({ report: localReport(), offline: false });
+    const first = { ...game(), analytics: settings('browser_only') };
+    const hook = renderHook(
+      (position: Game | null) =>
+        useGameAnalysis(position, true, false, '/games', false, 'account-1'),
+      { initialProps: first as Game | null },
+    );
+    await waitFor(() =>
+      expect(local.setAnalysisPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'browser_only' }),
+        'account-1',
+      ),
+    );
+    local.setAnalysisPolicy.mockClear();
+    await act(async () => hook.rerender(null));
+    expect(local.setAnalysisPolicy).not.toHaveBeenCalled();
+    apiHandler.mockResolvedValue(settings('disabled'));
+    hook.rerender({ ...game(), id: 'g2' });
+    await waitFor(() =>
+      expect(local.setAnalysisPolicy).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ mode: 'disabled' }),
+        'account-1',
+      ),
+    );
+  });
+
+  it.each(['/games', '/history/online'])(
+    'retires offline advice when %s reauthorization fails',
+    async (basePath) => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      const analytics = settings('browser_only');
+      apiHandler.mockResolvedValue(analytics);
+      const report = {
+        ...localReport(),
+        hint: { agent_id: 'advisor', move: { source: 0, target: 1 } },
+      };
+      local.runLocalAnalysis
+        .mockResolvedValueOnce({ report, offline: true })
+        .mockRejectedValueOnce({ category: 'unauthorized', fallbackEligible: false });
+      const hook = renderHook(() =>
+        useGameAnalysis({ ...game(), analytics }, true, false, basePath, false, 'account-1'),
+      );
+      await waitFor(() => expect(hook.result.current.offline).toBe(true));
+      expect(hook.result.current.report).toEqual(report);
+      expect(local.runLocalAnalysis).toHaveBeenCalledWith(
+        expect.objectContaining({ basePath, offline: true }),
+      );
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+      });
+      await waitFor(() => expect(hook.result.current.analysisError).toBe('unauthorized'));
+      expect(hook.result.current.report).toBeNull();
+      expect(apiMock.mock.calls.some(([path]) => path.endsWith('/analysis'))).toBe(false);
+    },
+  );
 
   it('executes locally in browser_only without calling the server analysis endpoint', async () => {
     local.runLocalAnalysis.mockImplementation(async ({ onStage }: any) => {

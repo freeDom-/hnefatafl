@@ -26,7 +26,8 @@
     "test:bundle": "node --test scripts/check-bundle-budget.test.mjs",
     "bundle:check": "node scripts/check-bundle-budget.mjs",
     "audit:ci": "node scripts/auditDependencies.mjs",
-    "test:scripts": "node --test \"scripts/*.test.mjs\""
+    "test:scripts": "node --test \"scripts/*.test.mjs\"",
+    "test:observation": "playwright test --config playwright.observation.config.ts"
   },
   "dependencies": {
     "react": "^19.2.0",

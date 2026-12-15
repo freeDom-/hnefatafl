@@ -1,0 +1,366 @@
+{
+  "schema": 1,
+  "scenario": "Phase 6 FF final production acceptance matrix",
+  "generatedAt": "2026-12-03T08:18:06.908866+00:00",
+  "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+  "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+  "note": "Brandubh/Tablut/Copenhagen fixtures were prepared separately with prepare_browser_analysis_fixture.py; every scenario ran serially under /run/lock/hnefatafl-tests.lock. The Copenhagen run was retried once after a transient browser/Node crash; the retry passed every check.",
+  "scenarios": [
+    {
+      "scenario": "brandubh",
+      "label": "Brandubh cold offline Jarl",
+      "report": "brandubh.json",
+      "checks": 27,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 5501,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753404046,
+        "storageUsageBytes": 15985806,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 2808
+      }
+    },
+    {
+      "scenario": "tablut",
+      "label": "Tablut cold offline Jarl",
+      "report": "tablut.json",
+      "checks": 27,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 6000,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2650,
+        "storageQuotaBytes": 10753404429,
+        "storageUsageBytes": 15986189,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 3827
+      }
+    },
+    {
+      "scenario": "copenhagen",
+      "label": "Copenhagen cold offline Jarl",
+      "report": "copenhagen.json",
+      "checks": 27,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 8480,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 3257,
+        "storageQuotaBytes": 10753404920,
+        "storageUsageBytes": 15986680,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 3834
+      }
+    },
+    {
+      "scenario": "neural",
+      "label": "Cold offline neural MCTS (brandubh structural smoke model)",
+      "report": "neural.json",
+      "checks": 28,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 8517,
+        "runtimeCacheBytes": 48106704,
+        "contextBytes": 2315,
+        "storageQuotaBytes": 10787614100,
+        "storageUsageBytes": 50195860,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:neural",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 4833
+      }
+    },
+    {
+      "scenario": "origin",
+      "label": "Origin unreachable with navigator.onLine true",
+      "report": "origin.json",
+      "checks": 27,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 5455,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753404046,
+        "storageUsageBytes": 15985806,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "coldRestartAnalysisMs": 2805
+      }
+    },
+    {
+      "scenario": "denied",
+      "label": "Startup denial followed by offline restart",
+      "report": "denied.json",
+      "checks": 12,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 5946,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10753404046,
+        "storageUsageBytes": 15985806,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "receipt",
+      "label": "Seeded outstanding receipt restart (separate synthetic regression)",
+      "report": "receipt.json",
+      "checks": 12,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": "156.0.8078.4",
+      "environment": null,
+      "command": null,
+      "measurements": {
+        "onlinePreparationMs": 5454,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2178,
+        "storageQuotaBytes": 10753404055,
+        "storageUsageBytes": 15985815,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ]
+      }
+    },
+    {
+      "scenario": "genuine-receipt",
+      "label": "Genuine server receipt lifecycle (re-run on this revision)",
+      "report": "genuine-receipt.json",
+      "checks": 53,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": null,
+      "environment": {
+        "node": "v22.23.4",
+        "platform": "linux-x64",
+        "chromium": "156.0.8078.4"
+      },
+      "command": "node /root/.local/share/pi-worktrees/20261129005530/browser-analysis-p6-worktree-20261129/scripts/verify_browser_analysis_receipt.mjs --base-url http://127.0.0.1:8833 --dist frontend/dist --control-dir /tmp/ff-receipt-control --data-dir /tmp/ff-core-brandubh --output /tmp/ff-core-reports/genuine-receipt.json",
+      "measurements": {
+        "onlinePreparationMs": 5596,
+        "readiness": [
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:base",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 0,
+            "complete": true
+          },
+          {
+            "key": "ready:index-qmCVyfzq.js:6a47df4522aa6003:recovery",
+            "buildId": "index-qmCVyfzq.js",
+            "urls": 55,
+            "complete": true
+          }
+        ],
+        "releasedAt": 1796285762105
+      }
+    },
+    {
+      "scenario": "runtime-ownership",
+      "label": "Runtime ownership, eviction and concurrent pin publication (re-run on this revision)",
+      "report": "runtime-ownership.json",
+      "checks": 53,
+      "failures": [],
+      "build": {
+        "schema": 1,
+        "revision": "37c17f6566e6e7f9c158f88dfb957a52a81d145c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "789854b81f79fb0d35841f8adcb210452fa5efbddb872ff08fad378b102acfee",
+        "builtAt": "2026-12-03T08:08:43.387Z"
+      },
+      "browser": null,
+      "environment": {
+        "node": "v22.23.4",
+        "python": "/root/.local/share/pi-worktrees/20261129005530/browser-analysis-p6-worktree-20261129/.venv/bin/python",
+        "platform": "linux-x64",
+        "chromium": "156.0.8078.4"
+      },
+      "command": "node /root/.local/share/pi-worktrees/20261129005530/browser-analysis-p6-worktree-20261129/scripts/verify_browser_analysis_runtime_ownership.mjs --base-url http://127.0.0.1:8834 --dist frontend/dist --data-dir /tmp/ff-runtime-fixture --asset-cache /tmp/p6-receipt-assets --control-dir /tmp/ff-runtime-control --output /tmp/ff-core-reports/runtime-ownership.json",
+      "measurements": {
+        "runtimeAPrepareMs": 7137,
+        "runtimeANeuralPrepareMs": 9657,
+        "runtimeBDegradedMs": 7659,
+        "runtimeADisposeMs": 15,
+        "pendingDisposalMs": 5,
+        "leaseSettlementAfterWriteMs": 156,
+        "runtimeBRetryMs": 7132
+      }
+    }
+  ]
+}

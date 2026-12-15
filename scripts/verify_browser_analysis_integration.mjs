@@ -50,7 +50,7 @@ const browser = await chromium.launch({
 try {
   const context = await browser.newContext();
   const login = await context.request.post(`${baseUrl}/api/auth/login`, {
-    data: { identity: 'admin', password },
+    data: { identity: process.env.BROWSER_ANALYSIS_IDENTITY ?? 'admin', password },
     headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
   });
   check('login succeeds', login.status() === 200, `status ${login.status()}`);
@@ -126,14 +126,15 @@ try {
 
   const run = async (data, offline) =>
     page.evaluate(
-      async ({ integrationPath, data, offline }) => {
+      async ({ integrationPath, data, offline, accountId }) => {
         const integration = await import(integrationPath);
         const policy = integration.normalizeExecutionPolicy(data.settings.execution);
-        await integration.setAnalysisAccount('account');
+        await integration.setAnalysisAccount(accountId);
+        await integration.setAnalysisPolicy(policy, accountId);
         const controller = new AbortController();
         const started = performance.now();
         const outcome = await integration.runLocalAnalysis({
-          accountId: 'account',
+          accountId,
           game: data.game,
           basePath: '/games',
           cursor: data.game.cursor,
@@ -153,6 +154,7 @@ try {
         };
       },
       {
+        accountId: session.account.id,
         integrationPath: `/${integration.file}`,
         data,
         offline,
@@ -299,7 +301,7 @@ try {
         time_limit: 0.5,
       },
     },
-    time_limit: 5,
+    time_limit: 6,
     show_win_chances: true,
   };
   const mctsSettings = await context.request.put(
@@ -309,7 +311,7 @@ try {
       headers,
     },
   );
-  check('server-supported unsupported-local advisor is saved', mctsSettings.status() === 200);
+  check('server-supported budget above the local classical limit is saved', mctsSettings.status() === 200);
   await page.goto(`${baseUrl}/games/${game.id}`, { waitUntil: 'load' });
   await openAnalytics();
   await page

@@ -121,8 +121,6 @@ const translations: Record<string, string> = {
   'Analysis is already running on this device.': 'Die Analyse läuft bereits auf diesem Gerät.',
   'Analysis completed on this device.': 'Analyse auf diesem Gerät abgeschlossen.',
   'Analysis completed on this device offline.': 'Analyse offline auf diesem Gerät abgeschlossen.',
-  'This advisor is not available for local analysis. Choose Jarl or a neural MCTS model.':
-    'Dieser Berater ist für die lokale Analyse nicht verfügbar. Jarl oder ein neuronales MCTS-Modell wählen.',
   'Local analysis supports at most {seconds} seconds for this advisor.':
     'Die lokale Analyse unterstützt für diesen Berater höchstens {seconds} Sekunden.',
   'Waiting for analysis capacity…': 'Warten auf freie Analysekapazität…',

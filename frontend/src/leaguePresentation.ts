@@ -1,6 +1,7 @@
 import { ApiError } from './api';
 import type { Translate } from './i18n';
 import type { LeagueRuleset, LeagueSeason, LeagueTier } from './leagueTypes';
+import { formatLocalDateTime } from './localDateTime';
 
 export const RULESET_LABELS: Record<LeagueRuleset, string> = {
   brandubh: 'Brandubh',
@@ -59,7 +60,5 @@ export function leagueMonth(value: string, locale: string) {
 }
 
 export function leagueDate(value: string, locale: string) {
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
-    new Date(value),
-  );
+  return formatLocalDateTime(new Date(value), locale);
 }

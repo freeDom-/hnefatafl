@@ -846,3 +846,46 @@ def test_cleanup_failure_blocks_acceptance():
     result = mv.validate_report(report)
     assert result["acceptance_ok"] is False
     assert any("cleanup" in reason.lower() for reason in result["partial_reasons"])
+
+
+def _phase6_profile():
+    report = _report()
+    report["warmup_ms"] = 60_000
+    report["unavailable_metrics"] = {"wasm_heap_capacity_bytes": "not exposed by this fixture"}
+    report["budgets"]["max_wasm_heap_capacity_bytes"] = None
+    for index, sample in enumerate(report["samples"]):
+        sample["successful_searches"] = index
+        sample["wasm_heap_capacity_bytes"] = None
+    return report
+
+
+def test_phase6_distinguishes_unavailable_wasm_from_measurable_failure():
+    report = _phase6_profile()
+    result = mv.validate_phase6_sustained(report)
+    assert result["status"] == "partial"
+    assert result["failures"] == []
+    assert result["blocked_reasons"]
+    assert not result["acceptance_ok"]
+
+    report["samples"][6]["js_heap_used_bytes"] *= 2
+    measured = subprocess.run(
+        [sys.executable, str(SPIKE / "memory_validation.py"), "-", "--phase6"],
+        input=json.dumps(report),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert measured.returncode == 1
+    result = json.loads(measured.stdout)
+    assert any("growth threshold" in failure for failure in result["failures"])
+    assert result["blocked_reasons"]
+
+
+def test_phase6_elapsed_profiler_progress_requires_successful_computation():
+    report = _phase6_profile()
+    for index, sample in enumerate(report["samples"]):
+        sample["completed_requests"] = index
+        sample["successful_searches"] = 0
+    result = mv.validate_phase6_sustained(report)
+    assert result["status"] == "invalid"
+    assert any("workload activity" in failure for failure in result["failures"])

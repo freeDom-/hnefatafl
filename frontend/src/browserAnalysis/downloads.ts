@@ -843,7 +843,10 @@ export class DownloadManager {
       return bytes;
     }
     const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
+    // The declared size is known up front, so one exactly sized buffer is
+    // allocated and filled. Accumulating chunks and copying them afterwards
+    // doubled peak backing-store use for every runtime asset.
+    const bytes = new Uint8Array(expected);
     let received = 0;
     let completed = false;
     try {
@@ -858,7 +861,7 @@ export class DownloadManager {
             'Downloaded artifact exceeds its declared size',
           );
         }
-        chunks.push(value);
+        bytes.set(value, received - value.byteLength);
         this.publishProgress(shared, received);
       }
       completed = true;
@@ -877,12 +880,6 @@ export class DownloadManager {
         'size-mismatch',
         'Downloaded artifact was truncated or has an unexpected size',
       );
-    }
-    const bytes = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
     }
     return bytes.buffer;
   }

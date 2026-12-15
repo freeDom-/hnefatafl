@@ -40,7 +40,42 @@ class SupersededAnalysis(Exception):
 
 
 class AnalysisUnavailable(Exception):
-    """Analysis capacity, shutdown or a finite request wait prevents completion."""
+    """Confirmed pre-admission rejection: no relevant analysis work was submitted.
+
+    Only this class (and its subclasses that explicitly mark ``admitted = True``)
+    is translated into the structured admission response. Callers may treat the
+    legacy ``analysis_admission_unavailable`` code as evidence that they may
+    safely retry; they must never derive that permission from an ambiguous
+    transport failure or from work that was already admitted.
+    """
+
+    code = "analysis_admission_unavailable"
+    status = 503
+    retry_after = 1
+    admitted = False
+
+
+class AnalysisWaitTimeout(AnalysisUnavailable):
+    """Admitted work did not finish inside the bounded synchronous request wait.
+
+    The computation may still be running. A client must not interpret this as a
+    confirmed admission rejection, must not automatically resubmit replacement
+    work, and must observe the existing task through normal bounded polling.
+    """
+
+    code = "analysis_wait_timeout"
+    status = 504
+    retry_after = 1
+    admitted = True
+
+
+class AnalysisInterrupted(AnalysisUnavailable):
+    """Admitted work could not complete because the service stopped or retired it."""
+
+    code = "analysis_interrupted"
+    status = 503
+    retry_after = 1
+    admitted = True
 
 
 def advisor_result_status(report: dict | None) -> AdvisorOutcome:
@@ -137,14 +172,16 @@ class AnalysisService:
                 try:
                     task.result(timeout=SYNCHRONOUS_WAIT_SECONDS)
                 except TimeoutError as exc:
-                    raise AnalysisUnavailable(
+                    # Work was admitted and may still be running. Do not classify
+                    # this as a pre-admission rejection.
+                    raise AnalysisWaitTimeout(
                         "Analysis is still running. Retry this request or use background analysis."
                     ) from exc
                 except CancelledError as exc:
-                    raise AnalysisUnavailable("Analysis service is stopping. Retry later.") from exc
+                    raise AnalysisInterrupted("Analysis service is stopping. Retry later.") from exc
             if not self._completed(key):
                 if self.closed:
-                    raise AnalysisUnavailable("Analysis service is stopping. Retry later.")
+                    raise AnalysisInterrupted("Analysis service is stopping. Retry later.")
                 raise SupersededAnalysis(
                     "The analyzed position or advisor changed. Retry analysis."
                 )

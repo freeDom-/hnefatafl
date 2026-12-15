@@ -124,8 +124,10 @@ def test_timed_out_synchronous_wait_does_not_cancel_shared_work(
         analyze(client, game)
         assert entered.wait(5)
         response = synchronous(client, game)
-        assert response.status_code == 503
+        assert response.status_code == 504
         assert response.headers["Retry-After"] == "1"
+        assert response.json()["code"] == "analysis_wait_timeout"
+        assert response.json()["admitted"] is True
         assert "still running" in response.json()["detail"]
         task = next(iter(client.app.state.analyses.tasks.values()))
         assert not task.cancelled() and not task.done()
@@ -134,6 +136,21 @@ def test_timed_out_synchronous_wait_does_not_cancel_shared_work(
     assert complete(client, game)["evaluations"][0]["simulations"] == 1024
     assert synchronous(client, game).status_code == 200
     assert calls == [1024]
+
+
+def test_pre_admission_capacity_rejection_keeps_admission_classification(
+    client, neural_advisor, monkeypatch
+):
+    game = create(client)
+    settings(client, game, neural_advisor)
+    monkeypatch.setattr(analysis_service, "MAX_ANALYSIS_TASKS", 0)
+    response = synchronous(client, game)
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    body = response.json()
+    assert body["code"] == "analysis_admission_unavailable"
+    assert body["admitted"] is False
+    assert not client.app.state.analyses.tasks
 
 
 def test_worker_finishing_during_cache_read_is_joined_instead_of_restarted(
@@ -712,7 +729,17 @@ def test_concurrent_sync_timeouts_release_waiter_slots_without_cancelling_shared
             analyze(client, game)
             assert entered.wait(5)
             responses = [requests.submit(synchronous, client, game) for _ in range(6)]
-            assert all(response.result(timeout=5).status_code == 503 for response in responses)
+            outcomes = [response.result(timeout=5) for response in responses]
+            assert all(response.status_code in {503, 504} for response in outcomes)
+            # Waiting timeouts are post-admission and must not use the confirmed
+            # pre-admission code; capacity rejections keep it.
+            for response in outcomes:
+                if response.status_code == 504:
+                    assert response.json()["code"] == "analysis_wait_timeout"
+                    assert response.json()["admitted"] is True
+                else:
+                    assert response.json()["code"] == "analysis_admission_unavailable"
+                    assert response.json()["admitted"] is False
             task = next(iter(small_http_pool.tasks.values()))
             assert not task.done() and not task.cancelled()
             assert small_http_pool.synchronous_waiters.acquire(blocking=False)

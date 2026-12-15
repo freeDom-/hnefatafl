@@ -59,6 +59,68 @@ strict policy byte-for-byte. Published models are explicit administrator actions
 invalid or unvalidated artifacts are rejected. See
 [browser analysis](browser-analysis.md).
 
+## Offline authorization
+
+Offline execution requires a server-issued grant in addition to verified cached
+bytes. The grant is signed with ECDSA P-256 / SHA-256. Private signing material
+stays on the server in the data root
+(`secrets/analysis-grant-key.pem`, mode 0600; an optional
+`analysis-grant-key.previous.pem` keeps grants verifiable during rotation). The
+grant binds the account, game/replay, game version, ruleset, advisor revision,
+canonical context identity (ordered position identities, effective advisor
+settings and seed identity), execution policy, runtime identity and, for neural
+search, the exact publication and artifact digest. The issuance endpoint is an
+authenticated read-only context reconstruction; it schedules no analysis
+computation.
+
+Public verification keys are pinned from an authenticated online response
+(`POST /api/browser-analysis/offline-grant` returns the current keys and
+`GET /api/browser-analysis/offline-grant/keys` exposes them for rotation). A
+disconnected browser verifies the persisted signature with a pinned key id. A
+public key supplied next to a modified grant is never trusted by itself, and an
+unknown key id fails closed. Payload canonicalization is shared with the Python
+issuer, and shared fixtures cover both implementations.
+
+Guarantees against ordinary application misuse:
+
+- Cached runtime, model, context or grant data never authorizes use by itself.
+- Browser restart, cache verification, reading a context/model, completing a
+  search or repeated offline use never renews the authorization window.
+- Logout, account changes and known server denials clear that account's persisted
+  grants and contexts even when no runtime exists in the tab. Cross-tab
+  invalidation is ordered by a persisted authorization epoch and is idempotent:
+  consuming another tab's committed event does not advance the epoch or
+  rebroadcast, and a delayed obsolete write cannot resurrect authorization.
+  Known grant denials are security boundaries, not optional readiness failures.
+- Expired, tampered-structure, forged-signature, wrong-account, wrong-context,
+  wrong-runtime, wrong-advisor-settings or wrong-model grants fail closed. A
+  detected backward clock jump requires online revalidation.
+- The service worker never caches `/api/` responses, credentials, CSRF tokens or
+  gameplay mutations. It serves only allowlisted runtime URLs with correct MIME
+  types and requires the trusted manifest pin inventory for cached and network
+  delivery; missing/wrong pins and self-consistent substituted bytes fail closed.
+  Readiness is confirmed only after every mandatory resource was stored/pinned.
+  Registration/caches are bound to the application build, only its own controller
+  is accepted, updates wait for older tabs, and an offline shell is served only
+  with the original CSP/security headers.
+- Runtime resources are retained in a bounded Cache Storage identity set; model
+  bytes, contexts and grants are separately bounded. Storage pressure degrades to
+  online analysis rather than silently claiming offline readiness.
+
+Limitations against a determined user controlling the browser, extensions, storage
+and system clock: offline expiry cannot be made tamper-proof; a disconnected
+browser cannot discover a new remote revocation, and cached engine/model bytes
+cannot be un-distributed. The signature proves that the deployment issued the
+grant, not that a disconnected browser is up to date. Current permissions are
+re-established on the next successful online revalidation. These limitations are
+not a claim that client-side analysis is authoritative gameplay evidence.
+
+A complete browser restart without network access may enter a narrowly scoped
+recovery surface. It restores only the newest previously authorized account and
+prepared replay context; it is not an authenticated session, exposes no unrelated
+account data, permits no account switching and performs no gameplay mutation.
+Reconnection returns to normal authentication and revalidation.
+
 ## Explicit exceptions and tests
 
 The security matrix covers every registered API route. Intentional exceptions are

@@ -20,10 +20,15 @@ import {
   __testing,
   disposeLocalAnalysis,
   runLocalAnalysis,
+  invalidateAnalysisAuthorization,
   setAnalysisAccount,
   setAnalysisPolicy,
   type LocalAnalysisInput,
 } from './integration';
+import { clearOfflineDenial, offlineRecoveryDenied } from './sessionInvalidation';
+import { __resetRetirements, addRetirement, retirementKey } from '../analysisRetirements';
+import * as worker from './serviceWorker';
+import { AnalysisPersistence } from './persistence';
 
 const state = {
   ruleset: 'brandubh',
@@ -232,6 +237,7 @@ function api(overrides: Record<string, unknown> = {}) {
   return {
     availability: vi.fn(async () => ({ enabled: true })),
     initialize: vi.fn(async () => ({ state: 'ready' })),
+    promoteOfflineReadiness: vi.fn(async () => true),
     listModels: vi.fn(async () => [model]),
     downloadModel: vi.fn(async () => ({
       sha256: model.onnxSha256,
@@ -400,11 +406,16 @@ beforeEach(async () => {
   createBrowserAnalysis.mockReset();
   __testing.resetCaches();
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith('hnefatafl-analysis-denial-v1:')) localStorage.removeItem(key);
+  }
   vi.stubGlobal('fetch', contextFetch());
   await setAnalysisAccount('account-1');
 });
 
 afterEach(async () => {
+  __resetRetirements();
   await disposeLocalAnalysis();
   delete (navigator as { gpu?: unknown }).gpu;
   vi.unstubAllGlobals();
@@ -412,6 +423,177 @@ afterEach(async () => {
 });
 
 describe('transparent local analysis integration', () => {
+  function setupRecovery() {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    const build = worker.ANALYSIS_BUILD_ID;
+    const controller = { scriptURL: 'http://localhost/analysis-sw.js?build=' + build };
+    const serviceWorker = { controller };
+    vi.stubGlobal('navigator', { onLine: true, serviceWorker, locks: navigator.locks });
+    const prepare = vi.spyOn(worker, 'prepareAnalysisShell').mockResolvedValue(true);
+    vi.spyOn(worker, 'activeAnalysisStorageGeneration').mockResolvedValue(0);
+    vi.spyOn(worker, 'analysisControllerStorageGeneration').mockReturnValue(0);
+    vi.spyOn(worker, 'analysisControllerBuild').mockReturnValue(build);
+    const protect = vi.spyOn(worker, 'setMandatoryRecoveryAssets').mockResolvedValue(true);
+    const save = vi
+      .spyOn(AnalysisPersistence.prototype, 'saveRuntimeReadiness')
+      .mockResolvedValue(true);
+    const urls = ['/assets/first.js', '/assets/second.css', '/assets/third.js'];
+    const entries = new Set(urls.slice(1));
+    const match = vi.fn(async (path: string, options: { cacheName: string }) =>
+      options.cacheName === worker.analysisShellCacheName(build) && entries.has(path)
+        ? new Response('asset')
+        : undefined,
+    );
+    vi.stubGlobal('caches', { match });
+    const downloads: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/analysis-recovery.json') return Response.json({ buildId: build, urls });
+        if (urls.includes(url)) {
+          downloads.push(url);
+          entries.add(url);
+          return new Response('asset');
+        }
+        return contextFetch()(url);
+      }),
+    );
+    return { runtime, prepare, protect, save, downloads, urls, build, serviceWorker, entries };
+  }
+
+  it('continues local analysis without retrying an unavailable shell or claiming readiness', async () => {
+    const { prepare, protect, runtime, save } = setupRecovery();
+    prepare.mockResolvedValue(false);
+    await runLocalAnalysis(input());
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(runtime.runSearch).toHaveBeenCalledOnce();
+    expect(protect).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('downloads only missing recovery assets and confirms the full inventory before publication', async () => {
+    const { protect, save, downloads, urls, build } = setupRecovery();
+    await runLocalAnalysis(input());
+    expect(downloads).toEqual([urls[0]]);
+    expect(protect).toHaveBeenCalledExactlyOnceWith(build, urls);
+    expect(save).toHaveBeenCalledExactlyOnceWith('', 'recovery', urls.length, true, urls, build, 0);
+  });
+
+  it('lets the next replay position repair a cancelled recovery attempt immediately', async () => {
+    const { protect, save, runtime } = setupRecovery();
+    const controller = new AbortController();
+    protect.mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(runLocalAnalysis(input({ signal: controller.signal }))).rejects.toMatchObject({
+      category: 'cancelled',
+    });
+    expect(save).not.toHaveBeenCalled();
+    await runLocalAnalysis(input());
+    expect(protect).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledOnce();
+    expect(runtime.runSearch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['eviction', 'replacement', 'rejection'])(
+    'does not publish recovery readiness after %s during acknowledgment',
+    async (fault) => {
+      const { protect, save, entries, urls, runtime, serviceWorker } = setupRecovery();
+      protect.mockImplementationOnce(async () => {
+        if (fault === 'eviction') entries.delete(urls[1]);
+        if (fault === 'replacement') serviceWorker.controller = { ...serviceWorker.controller };
+        return fault !== 'rejection';
+      });
+      await runLocalAnalysis(input());
+      expect(protect).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+      expect(runtime.runSearch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not swallow an explicit grant denial as optional offline readiness', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(0);
+    vi.spyOn(AnalysisPersistence.prototype, 'loadContext').mockResolvedValue({ epoch: 0 } as never);
+    vi.spyOn(AnalysisPersistence.prototype, 'saveGrantKeys').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'saveGrant').mockResolvedValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('offline-grant')) {
+          return new Response(JSON.stringify({ detail: 'denied', code: 'analysis_unauthorized' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return contextFetch()(url);
+      }),
+    );
+    const failure = await runLocalAnalysis(input()).catch((error) => error);
+    expect(failure.category).toBe('unauthorized');
+    expect(failure.fallbackEligible).toBe(false);
+    expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
+  it('does not issue a fresh grant when the canonical context is not committed for the epoch', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    vi.spyOn(AnalysisPersistence.prototype, 'available').mockResolvedValue(true);
+    vi.spyOn(AnalysisPersistence.prototype, 'accountEpoch').mockResolvedValue(3);
+    vi.spyOn(AnalysisPersistence.prototype, 'loadContext').mockResolvedValue(null);
+    const grant = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (String(url).includes('offline-grant')) {
+          grant();
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return contextFetch()(url);
+      }),
+    );
+    const outcome = await runLocalAnalysis(input());
+    expect(outcome.report.status).toBe('complete');
+    expect(grant).not.toHaveBeenCalled();
+    expect(runtime.runSearch).toHaveBeenCalled();
+  });
+
+  it('does not start equivalent local work while an equivalent receipt may still be active', async () => {
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    const current = game();
+    await addRetirement(
+      retirementKey('account-1', '/games', current.id, current.version, current.cursor, 2),
+      {
+        receipt: 'pending-receipt',
+        epoch: 'epoch-1',
+        createdAt: Date.now(),
+        sequence: 3,
+        account: 'account-1',
+        gameId: current.id,
+        basePath: '/games',
+        version: current.version,
+        cursor: current.cursor,
+        revision: 2,
+        positionKey: 'a'.repeat(64),
+        ply: current.cursor,
+        turn: current.turn,
+      },
+      { requireDurable: true },
+    );
+    const failure = await runLocalAnalysis(input()).catch((error) => error);
+    expect(failure.category).toBe('retirement-pending');
+    expect(failure.fallbackEligible).toBe(false);
+    expect(runtime.runSearch).not.toHaveBeenCalled();
+  });
+
   it('executes Jarl locally and adapts the advisory result without a model', async () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
@@ -436,44 +618,50 @@ describe('transparent local analysis integration', () => {
     expect(runtime.downloadModel).not.toHaveBeenCalled();
   });
 
-  it('executes neural MCTS with the published model bound through the registry', async () => {
-    vi.stubGlobal(
-      'fetch',
-      contextFetch([], {
-        algorithm: 'neural',
-        model_id: 'model-registered',
-        search_wrapper: 'mcts',
-        iterations: 32,
-        time_limit: 1,
-        temperature: 0,
-      }),
-    );
-    const runtime = api({ runSearch: vi.fn(async (request: any) => neuralResult(request)) });
-    createBrowserAnalysis.mockResolvedValue(runtime);
-    const outcome = await runLocalAnalysis(
-      input({
-        settings: settings({
-          algorithm: 'neural',
+  it.each(['neural', 'mcts'])(
+    'executes model-backed %s with the published model bound through the registry',
+    async (algorithm) => {
+      vi.stubGlobal(
+        'fetch',
+        contextFetch([], {
+          algorithm,
           model_id: 'model-registered',
+          ...(algorithm === 'mcts' ? { heuristic: 'shield_maiden' } : { search_wrapper: 'mcts' }),
           iterations: 32,
           time_limit: 1,
+          temperature: 0,
+          exploration: 1.4,
+          rollout_depth: 8,
+          evaluation: 'neural',
         }),
-      }),
-    );
-    expect(runtime.listModels).toHaveBeenCalled();
-    expect(runtime.downloadModel).toHaveBeenCalledWith(model, expect.any(Object));
-    const request = (runtime.runSearch.mock.calls[0] as any[])[0];
-    expect(request.algorithm).toBe('neural_mcts');
-    expect(request.model.onnxSha256).toBe(model.onnxSha256);
-    expect(request.provider).toBe('wasm');
-    expect(outcome.report.evaluations[0]).toMatchObject({
-      source: 'neural_search',
-      simulations: 32,
-      value: -0.2,
-      win_probability: 0.6,
-    });
-    expect(outcome.model?.sha256).toBe(model.onnxSha256);
-  });
+      );
+      const runtime = api({ runSearch: vi.fn(async (request: any) => neuralResult(request)) });
+      createBrowserAnalysis.mockResolvedValue(runtime);
+      const outcome = await runLocalAnalysis(
+        input({
+          settings: settings({
+            algorithm,
+            model_id: 'model-registered',
+            iterations: 32,
+            time_limit: 1,
+          }),
+        }),
+      );
+      expect(runtime.listModels).toHaveBeenCalled();
+      expect(runtime.downloadModel).toHaveBeenCalledWith(model, expect.any(Object));
+      const request = (runtime.runSearch.mock.calls[0] as any[])[0];
+      expect(request.algorithm).toBe('neural_mcts');
+      expect(request.model.onnxSha256).toBe(model.onnxSha256);
+      expect(request.provider).toBe('wasm');
+      expect(outcome.report.evaluations[0]).toMatchObject({
+        source: 'neural_search',
+        simulations: 32,
+        value: -0.2,
+        win_probability: 0.6,
+      });
+      expect(outcome.model?.sha256).toBe(model.onnxSha256);
+    },
+  );
 
   it('reuses a healthy neural session without another model transfer', async () => {
     vi.stubGlobal(
@@ -500,16 +688,79 @@ describe('transparent local analysis integration', () => {
     expect(runtime.downloadModel).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { algorithm: 'baseline' },
+    { algorithm: 'shield_maiden', heuristic_version: 1 },
+    {
+      algorithm: 'mcts',
+      iterations: 5000,
+      rollout_depth: 8,
+      heuristic: 'shield_maiden',
+      temperature: 0,
+      exploration: 1.4,
+    },
+    {
+      algorithm: 'mcts',
+      iterations: 24,
+      rollout_depth: 0,
+      heuristic: 'shield_bearer',
+      temperature: 0.6,
+      exploration: 0,
+    },
+  ])(
+    'runs the requested $algorithm advisor with canonical settings and validates the move and estimate',
+    async (config) => {
+      vi.stubGlobal('fetch', contextFetch([], config));
+      const runtime = api({
+        runSearch: vi.fn(async (request) => {
+          const result = jarlResult(request);
+          const effective = { algorithm: request.algorithm, ...request.settings };
+          return {
+            ...result,
+            algorithm: request.algorithm,
+            settings: effective,
+            positionIdentity: digest({ state: request.state, settings: effective, protocol: 1 }),
+            analysis: {
+              ...result.analysis,
+              source: request.algorithm === 'mcts' ? 'mcts_rollout' : 'heuristic',
+            },
+          };
+        }),
+      });
+      createBrowserAnalysis.mockResolvedValue(runtime);
+      const outcome = await runLocalAnalysis(input({ settings: settings(config) }));
+      const { algorithm, ...parameters } = config;
+      expect(runtime.runSearch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          algorithm,
+          settings: {
+            ...parameters,
+            ...(algorithm === 'mcts' ? { temperature: 0 } : {}),
+            time_limit: 1,
+            seed: 51,
+          },
+        }),
+        expect.anything(),
+      );
+      expect(runtime.downloadModel).not.toHaveBeenCalled();
+      expect(outcome.report.evaluations[0]).toMatchObject({
+        source: algorithm === 'mcts' ? 'mcts_rollout' : 'heuristic',
+        best_move: { source: 24, target: 17 },
+        win_probability: 0.3,
+      });
+    },
+  );
+
   it('classifies unsupported agents and budgets without substituting a weaker agent', async () => {
-    vi.stubGlobal('fetch', contextFetch([], { algorithm: 'baseline' }));
+    vi.stubGlobal('fetch', contextFetch([], { algorithm: 'unknown' }));
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
-    const baseline = await runLocalAnalysis(
-      input({ settings: settings({ algorithm: 'baseline' }) }),
+    const unknown = await runLocalAnalysis(
+      input({ settings: settings({ algorithm: 'unknown' }) }),
     ).catch((error) => error);
-    expect(baseline).toBeInstanceOf(LocalAnalysisError);
-    expect(baseline.category).toBe('unsupported-agent');
-    expect(baseline.fallbackEligible).toBe(true);
+    expect(unknown).toBeInstanceOf(LocalAnalysisError);
+    expect(unknown.category).toBe('unsupported-agent');
+    expect(unknown.fallbackEligible).toBe(true);
     __testing.resetCaches();
     vi.stubGlobal('fetch', contextFetch([], { algorithm: 'alpha_beta', depth: 6, time_limit: 1 }));
     const budget = await runLocalAnalysis(
@@ -625,6 +876,14 @@ describe('transparent local analysis integration', () => {
     const stopped = await runLocalAnalysis(input({ signal: abort.signal })).catch((error) => error);
     expect(stopped.category).toBe('cancelled');
     expect(stopped.fallbackEligible).toBe(false);
+  });
+
+  it('does not recreate denial evidence when consuming a remote invalidation', () => {
+    invalidateAnalysisAuthorization('account-1', 'remote', 4);
+    expect(offlineRecoveryDenied('account-1')).toBe(false);
+    invalidateAnalysisAuthorization('account-1', 'local', undefined, 'scope-a');
+    expect(offlineRecoveryDenied('account-1')).toBe(false);
+    expect(offlineRecoveryDenied('account-1', 'scope-a')).toBe(true);
   });
 
   it('runs warm offline Jarl and neural searches from prepared contexts', async () => {
@@ -756,6 +1015,24 @@ describe('transparent local analysis integration', () => {
     expect(outcome.report.hint).not.toBeNull();
   });
 
+  it('withholds a move and estimate if offline permission expires during search', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const runtime = api();
+    createBrowserAnalysis.mockResolvedValue(runtime);
+    await runLocalAnalysis(input());
+    clock.mockReturnValue(1_899_999);
+    runtime.runSearch.mockImplementationOnce(async (request) => {
+      clock.mockReturnValue(1_900_000);
+      return jarlResult(request);
+    });
+    await expect(runLocalAnalysis(input({ offline: true }))).rejects.toMatchObject({
+      category: 'unauthorized',
+      code: 'offline-authorization-expired',
+      fallbackEligible: false,
+    });
+    expect(runtime.runSearch).toHaveBeenCalledTimes(2);
+  });
+
   it('does not renew offline authorization after successful offline searches', async () => {
     const clock = { value: 1_000_000 };
     vi.spyOn(Date, 'now').mockImplementation(() => clock.value);
@@ -825,7 +1102,7 @@ describe('transparent local analysis integration', () => {
     expect(failure.category).toBe('cancelled');
   });
 
-  it('keeps concurrent context consumers independent when one caller cancels', async () => {
+  it('rejects a second same-tab operation while exact ownership is held, then recovers', async () => {
     let resolveFetch!: (value: Response) => void;
     const fetchMock = vi.fn(
       () =>
@@ -837,17 +1114,19 @@ describe('transparent local analysis integration', () => {
     const runtime = api();
     createBrowserAnalysis.mockResolvedValue(runtime);
     const firstController = new AbortController();
-    const secondController = new AbortController();
     const first = runLocalAnalysis(input({ signal: firstController.signal }));
-    const second = runLocalAnalysis(input({ signal: secondController.signal }));
+    const second = runLocalAnalysis(input());
+    await expect(second).rejects.toMatchObject({ category: 'busy' });
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     firstController.abort();
     await expect(first).rejects.toMatchObject({ category: 'cancelled' });
+    const third = runLocalAnalysis(input());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     resolveFetch({
       ok: true,
       json: async () => contextPayload(0, { algorithm: 'alpha_beta', depth: 3, time_limit: 1 }),
     } as Response);
-    await expect(second).resolves.toMatchObject({ report: { status: 'complete' } });
+    await expect(third).resolves.toMatchObject({ report: { status: 'complete' } });
   });
 
   it('cancels a neural catalogue lookup without installing an obsolete runtime', async () => {
@@ -1453,6 +1732,8 @@ describe('transparent local analysis integration', () => {
       input({ game: { ...base, cursor: 1 }, cursor: 1, offline: true }),
     );
     expect(offline.report.cursor).toBe(1);
+    expect(offline.report.hint?.move).toEqual({ source: 24, target: 17 });
+    expect(offline.report.evaluations[0].win_probability).toBe(0.3);
     expect(offline.offline).toBe(true);
     expect((globalThis.fetch as any).mock.calls.length).toBe(calls);
     expect(runtime.runSearch).toHaveBeenCalledTimes(2);
@@ -1832,5 +2113,31 @@ describe('transparent local analysis integration', () => {
     const failure = await pending.catch((error) => error);
     expect(failure.category).toBe('cancelled');
     expect(__testing.leaseStats().model).toHaveLength(0);
+  });
+});
+
+describe('browser analysis integration — account transition fail-closed evidence', () => {
+  it('commits fail-closed evidence for the previous account on replacement', async () => {
+    await setAnalysisAccount('transition-account-a');
+    await setAnalysisAccount('transition-account-b');
+    expect(offlineRecoveryDenied('transition-account-a')).toBe(true);
+    expect(offlineRecoveryDenied('transition-account-b')).toBe(false);
+    clearOfflineDenial('transition-account-a');
+    await setAnalysisAccount(null);
+  });
+
+  it('commits fail-closed evidence when the runtime is disposed through logout', async () => {
+    await setAnalysisAccount('transition-account-dispose');
+    await disposeLocalAnalysis();
+    expect(offlineRecoveryDenied('transition-account-dispose')).toBe(true);
+    clearOfflineDenial('transition-account-dispose');
+  });
+
+  it('does not recreate denial evidence for a committed remote invalidation', async () => {
+    await setAnalysisAccount('transition-account-remote');
+    invalidateAnalysisAuthorization('transition-account-remote', 'remote', 9);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offlineRecoveryDenied('transition-account-remote')).toBe(false);
+    await setAnalysisAccount(null);
   });
 });

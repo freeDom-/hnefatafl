@@ -62,16 +62,9 @@
   margin: 12px 0 0;
 }
 .analysis-hint {
-  display: flex;
-  gap: var(--gap-inline);
-  align-items: center;
   font-size: 0.75rem;
   padding-top: var(--pad-panel-sm);
   border-top: 1px solid var(--line);
-}
-.analysis-hint > span {
-  font-size: 1.375rem;
-  color: var(--green);
 }
 .analysis-status {
   font-size: 0.75rem;
@@ -194,4 +187,48 @@
   border-bottom: 0;
   border-radius: 0;
   box-shadow: none;
+}
+
+/* Narrow restarted-browser recovery surface. It reuses the analysis panel and
+ * board styling/tokens; it is not a general application page. */
+.analysis-recovery {
+  display: grid;
+  gap: var(--gap-stack);
+  align-content: start;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--pad-panel);
+  text-align: left;
+}
+.analysis-recovery h1 {
+  margin: 0;
+}
+.analysis-recovery p {
+  margin: 0;
+  line-height: 1.5;
+}
+.analysis-recovery-board {
+  width: min(72vmin, 520px);
+  max-width: 100%;
+  margin: 0 auto;
+}
+.analysis-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-inline);
+}
+.analysis-note {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.analysis-recovery .agent-analysis {
+  padding: 0;
+}
+@media (max-width: 720px) {
+  .analysis-recovery {
+    padding: var(--pad-panel-sm);
+  }
+  .analysis-recovery-board {
+    width: min(86vmin, 420px);
+  }
 }

@@ -112,7 +112,7 @@ def main() -> None:
                     "completed_trials": complete,
                     "full_history_read_seconds": read_seconds,
                     # An upper bound: every read would cost at most this study's final read.
-            "previous_bookkeeping_seconds_upper_bound": read_seconds * size,
+                    "previous_bookkeeping_seconds_upper_bound": read_seconds * size,
                     "current_bookkeeping_seconds": read_seconds * 2 + update_seconds * size,
                     **rows_read(size),
                 }

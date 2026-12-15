@@ -258,6 +258,29 @@ def _collect(tmp_path, workload_pid, telemetry, progress, **overrides):
     return result, _finish_collect(output)
 
 
+@pytest.mark.parametrize(
+    "telemetry,progress,expected",
+    [
+        ((3, 4), (4, 4), (4, 4)),  # producer published both files between reads
+        ((4, 4), (3, 4), (4, 4)),  # progress publication completed during the sample
+        ((4, 4), (3, 3), (4, 3)),  # stable disagreement must remain visible
+    ],
+)
+def test_live_sample_preserves_exact_progress_check(telemetry, progress, expected, monkeypatch):
+    from unittest.mock import Mock, call
+
+    monkeypatch.syspath_prepend(str(SPIKE))
+    import memory_profile_collect as mpc
+
+    stream = Mock()
+    stream.latest.side_effect = [({"completed_requests": count}, None) for count in telemetry]
+    monkeypatch.setattr(mpc, "_read_progress", Mock(side_effect=progress))
+    record, reason, observed = mpc._live_sample(stream, 123, Path("progress"))
+    assert stream.latest.call_args_list == [call(123), call(123)]
+    assert reason is None
+    assert (record["completed_requests"], observed) == expected
+
+
 def test_live_memory_collection_separates_warmup_and_acceptance(tmp_path):
     import sys as _sys
 

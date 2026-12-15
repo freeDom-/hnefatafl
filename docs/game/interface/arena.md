@@ -39,12 +39,37 @@ Moves / Analytics / My games; mobile switches the panel below the board.
 
 **Controls and restrictions:** mouse, touch and keyboard (arrows, Enter/Space,
 Escape). History is read-only; completed games cannot restart; live online games do
-not offer analysis. Local 1v1 alternates two labelled seats and uses the same board:
+not offer analysis. Local 1v1 alternates two labelled seats without a move advisor. See the
 [local 1v1 view](../../assets/game/kings-table-local.jpg). Other themes:
 [Iron Ash](../../assets/game/themes/iron-ash-battlefield.jpg) ·
 [Saga Hall](../../assets/game/themes/saga-hall-battlefield.jpg) ·
 [Classic Table](../../assets/game/themes/classic-table-battlefield.jpg). See
 [gameplay](../gameplay.md).
+
+## Offline analysis recovery
+
+Choose **Shield bearer**, **Shield maiden**, **Jarl**, **Seer** or a **Custom
+move advisor** in **Analytics** while connected. **Neural network** requires a
+compatible model published for browser use. Run an evaluation before disconnecting
+so the browser can prepare the selected advisor.
+
+Open the prepared game or its saved Hall of records review link on the same device
+to restore the read-only replay while disconnected. Use **Previous position** and **Next position** to
+browse the replay, **Analyze this position** to evaluate it, and **Cancel
+analysis** to stop the current evaluation. The advisor marks the suggested move
+on the board and shows the estimated score for the side to move. Changing
+positions clears the arrow and estimate.
+
+The recovery page shows when authorization expires. When access ends, reconnect
+and reload to open the game again. If a required resource was
+removed or preparation was interrupted, use **Analytics** online to prepare the
+game before disconnecting again.
+
+![Classic Table offline recovery on desktop](../../assets/game/themes/offline-recovery-classic-desktop.jpg)
+
+[The King’s Table on a phone in German](../../assets/game/themes/offline-recovery-kings-mobile-de.jpg) ·
+[Iron Ash in phone landscape](../../assets/game/themes/offline-recovery-iron-landscape.jpg) ·
+[Saga Hall at large scale on 4K in German](../../assets/game/themes/offline-recovery-saga-4k-de.jpg).
 
 ## Online Play
 

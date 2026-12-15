@@ -74,6 +74,13 @@ const LEGACY_PRE_ADMISSION_CODES = new Set([
   'analysis_rate_capacity',
 ]);
 
+/**
+ * Failures reported after work was admitted. They never prove that no
+ * computation started and therefore never authorise replacement work or restore
+ * an explicit retry intent. A synchronous wait timeout may still be running.
+ */
+const POST_ADMISSION_CODES = new Set(['analysis_wait_timeout', 'analysis_interrupted']);
+
 function confirmedPreAdmissionRejection(error: unknown): boolean {
   const status = (error as { status?: number })?.status;
   const code = (error as { code?: string })?.code;
@@ -352,13 +359,15 @@ export function useGameAnalysis(
       if (!owned()) return;
       await integration.setAnalysisAccount(requestedAccount);
       if (!owned()) return;
-      await integration.setAnalysisPolicy(policy, requestedAccount);
+      // Empty views and pending preferences have a placeholder server policy.
+      // Applying it would retire the worker and erase valid offline grants.
+      if (settingsConfirmed) await integration.setAnalysisPolicy(policy, requestedAccount);
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localMode, accountId, policyKey]);
+  }, [localMode, accountId, policyKey, settingsConfirmed]);
 
   // Reconcile abandoned retirements in the background without visiting their
   // games. The server binds every lookup to this account and never reveals
@@ -408,7 +417,13 @@ export function useGameAnalysis(
       !session.aborted &&
       !controller.signal.aborted &&
       settingsSequence.current === sequence;
-    const baseReport = (request?.key === key ? request.report : undefined) ?? stored ?? undefined;
+    // A previous local result cannot supply advice during reauthorization.
+    // Preserve server partial reports for retry and independently saved estimates.
+    const previous =
+      request?.key === key && !(request.local && !request.fallback && request.status === 'done')
+        ? request.report
+        : undefined;
+    const baseReport = previous ?? stored ?? undefined;
     const stateFor = (
       status: AnalysisRequestState['status'],
       patch: Partial<AnalysisRequestState> = {},
@@ -516,7 +531,13 @@ export function useGameAnalysis(
           return;
         }
         const status = (error as { status?: number })?.status;
-        const temporary = status === 503 || status === 429;
+        // A waiting timeout (504) means admitted work may still be running; keep
+        // bounded observation but never treat it as fresh admission evidence.
+        const temporary =
+          status === 503 ||
+          status === 504 ||
+          status === 429 ||
+          POST_ADMISSION_CODES.has(code ?? '');
         const retry = temporary && failures < 8 && Date.now() + 1000 < retryDeadline;
         if (!retry) {
           setRequest((previous) => ({

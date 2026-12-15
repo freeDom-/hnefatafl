@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "date": "2026-12-01",
+  "scope": "Phase 6 Z01-Z06 final corrections",
+  "tested_revision": "963e1a87089e324510e868c0ccb03c06b29adea1",
+  "working_tree": "clean; production build produced from this committed revision",
+  "build_fingerprint": "7c2271e934646fc501299dee92318c94df4c1698ad7129350ab4c9a18d8ec084",
+  "build": {
+    "javascript_raw": 599961,
+    "javascript_gzip": 191083,
+    "css_raw": 115563,
+    "css_gzip": 24116
+  },
+  "runtime": {
+    "runtime_id": "6a47df4522aa6003",
+    "bytes": 48106704,
+    "structural_model": "4x0 policy-value smoke checkpoint, 32-iteration neural MCTS",
+    "model_note": "Structural smoke model only; no competitive strength claim"
+  },
+  "environment": {
+    "browser": "Playwright Chromium, persistent profile",
+    "backend": "FastAPI/uvicorn, isolated /tmp fixture, browser_preferred",
+    "fixture_command": "scripts/prepare_browser_analysis_fixture.py"
+  },
+  "probes": [
+    {
+      "name": "Brandubh cold offline Jarl and restart",
+      "checks": 27,
+      "passed": 27,
+      "evidence": "browser-analysis-phase6-z-brandubh-2026-12-01.json"
+    },
+    {
+      "name": "Tablut cold offline Jarl and restart",
+      "checks": 27,
+      "passed": 27,
+      "evidence": "browser-analysis-phase6-z-tablut-2026-12-01.json"
+    },
+    {
+      "name": "Copenhagen cold offline Jarl and restart",
+      "checks": 27,
+      "passed": 27,
+      "evidence": "browser-analysis-phase6-z-copenhagen-2026-12-01.json"
+    },
+    {
+      "name": "Cold offline neural MCTS",
+      "checks": 28,
+      "passed": 28,
+      "evidence": "browser-analysis-phase6-z-neural-2026-12-01.json"
+    },
+    {
+      "name": "Origin unreachable while navigator.onLine is true",
+      "checks": 27,
+      "passed": 27,
+      "evidence": "browser-analysis-phase6-z-origin-2026-12-01.json"
+    },
+    {
+      "name": "Startup 401 followed by offline restart",
+      "checks": 12,
+      "passed": 12,
+      "evidence": "browser-analysis-phase6-z-denied-2026-12-01.json"
+    },
+    {
+      "name": "Outstanding receipt blocks local analysis after restart",
+      "checks": 12,
+      "passed": 12,
+      "evidence": "browser-analysis-phase6-z-receipt-2026-12-01.json"
+    }
+  ],
+  "measurements": {
+    "online_preparation_ms": [
+      4005,
+      4985,
+      7005
+    ],
+    "cold_restart_analysis_ms": [
+      2830,
+      2816,
+      5344
+    ],
+    "classical_runtime_cache_bytes": 14149439,
+    "neural_runtime_cache_bytes": 48106704,
+    "recovery_inventory_urls": 55,
+    "optional_server_computation": 0
+  },
+  "covered_checks": [
+    "signed grant and canonical context persistence",
+    "service-worker control and pinned runtime delivery",
+    "complete browser-process restart and historical cursor",
+    "reconnection restores ordinary authentication",
+    "zero optional server computation during successful local analysis",
+    "self-consistent cache substitution and wrong pin fail closed",
+    "missing and corrupted runtime resources are reported, not executed",
+    "cancellation and restart",
+    "cross-tab revocation",
+    "different route, public route and different account isolation"
+  ],
+  "remaining_limitations": [
+    "Two-build service-worker upgrade/rollback with older active tabs was not rerun in this correction.",
+    "Real quota exhaustion, browser-managed eviction and concurrent admission production probes were not completed.",
+    "Live revocation/expiry during preparation and sustained-memory lifecycle transitions were not rerun.",
+    "UI theme/localization/scale screenshots were not regenerated; existing checks and CI passed.",
+    "Physical-device, competitive-model, WebGPU, thermal and Copenhagen depth-5 gates remain external Phase 7/8 acceptance."
+  ],
+  "probe_build": {
+    "revision": "963e1a87089e324510e868c0ccb03c06b29adea1",
+    "dirty": false,
+    "fingerprint": "7c2271e934646fc501299dee92318c94df4c1698ad7129350ab4c9a18d8ec084"
+  }
+}

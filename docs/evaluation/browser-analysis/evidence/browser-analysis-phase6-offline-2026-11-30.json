@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "kind": "phase6-production-browser-offline-and-restart",
+  "recorded_at": "2026-11-30T11:20:00Z",
+  "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+  "base_main": "5925f0b93a39bb8e31cf4d2c876e5283d09cf2ab",
+  "dirty_working_tree": false,
+  "build": {
+    "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+    "javascript_raw_bytes": 599957,
+    "javascript_gzip_bytes": 191031,
+    "css_raw_bytes": 115551,
+    "css_gzip_bytes": 24114,
+    "javascript_raw_budget": 600000,
+    "javascript_gzip_budget": 200000,
+    "note": "unchanged budgets; 43 raw and 8969 gzip bytes remain"
+  },
+  "environment": {
+    "host": "shared 4-core Proxmox LXC, 8 GiB RAM; probe executed in a systemd scope with high CPU/IO weight to obtain a fair share under unrelated load",
+    "node": "22.23.4",
+    "python": "3.13.5 (application venv 3.12.7)",
+    "chromium": "156.0.8078.4 (Playwright 1248 headless), persistent profile per run",
+    "backend": "FastAPI/uvicorn on 127.0.0.1:8811, HNEFATAFL_ANALYSIS_MODE=browser_only, HNEFATAFL_BROWSER_ANALYSIS_ENABLED=1; latest main 95c972e merged after the probes with an unchanged frontend fingerprint",
+    "data_root": "/tmp/p6-verify-data (isolated)",
+    "timeouts_unchanged": true
+  },
+  "staged_assets": {
+    "runtime_id": "6a47df4522aa6003",
+    "runtime_total_bytes": 48106704,
+    "runtime_command": ".venv/bin/python -m hnefatafl.browser_runtime --data-dir /tmp/p6-verify-data build --fetch --activate",
+    "model": {
+      "kind": "structural smoke model (channels=4, blocks=0); not competitive",
+      "publication_id": "f8f0345749723a28f5a2b6f5",
+      "onnx_sha256": "79b3fbaa358b1839d8a21be47242c4057ce284cb6c1deaf1a69b4b71b71fbd27",
+      "artifact_bytes": 47155,
+      "registered_model_id": "3ed2e59f6977cb5fb32afae5",
+      "source_weights_sha256": "028517cc28bbb6f8715fef7751c70a4dd4ea0164ef9b835aa8389b0ea17bcb48"
+    }
+  },
+  "procedure": [
+    "login with real session/CSRF and create an eligible human-vs-AI replay; make one move",
+    "save Jarl (or neural) analytics settings and open the game page",
+    "open Analytics in the production UI; local analysis prepares the context, verifies runtime assets, registers/controls the service worker, persists context + keys + ECDSA grant and warms the recovery asset graph",
+    "assert persistent grant/context/pinned-key records and service-worker control",
+    "close the entire browser process; relaunch the same persistent profile with the network disabled",
+    "navigate to the same replay; assert the recovery surface",
+    "step to a different authorized historical cursor and run Jarl or neural MCTS offline; assert a result and zero successful /api/ responses",
+    "cancel and restart the offline analysis; delete a required runtime asset and assert an explicit missing-resource failure",
+    "reconnect, reload normal authentication, compare server metrics before/after offline work, and return offline for a second restart"
+  ],
+  "runs": {
+    "brandubh": {
+      "measurements": {
+        "onlinePreparationMs": 3505,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2175,
+        "storageQuotaBytes": 10752573689,
+        "storageUsageBytes": 15155449,
+        "coldRestartAnalysisMs": 2837
+      },
+      "checks": 18,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
+      },
+      "online_requests": 133,
+      "offline_requests": 118,
+      "offline_api_responses": [
+        "http://127.0.0.1:8811/api/auth/me",
+        "http://127.0.0.1:8811/api/personal/achievements",
+        "http://127.0.0.1:8811/api/rulesets",
+        "http://127.0.0.1:8811/api/ai/profiles",
+        "http://127.0.0.1:8811/api/models",
+        "http://127.0.0.1:8811/api/games/33536317d10a4603ba297f9f1ea863d1"
+      ]
+    },
+    "tablut": {
+      "measurements": {
+        "onlinePreparationMs": 5575,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2647,
+        "storageQuotaBytes": 10752574063,
+        "storageUsageBytes": 15155823,
+        "coldRestartAnalysisMs": 4352
+      },
+      "checks": 18,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
+      },
+      "online_requests": 132,
+      "offline_requests": 118,
+      "offline_api_responses": [
+        "http://127.0.0.1:8811/api/auth/me",
+        "http://127.0.0.1:8811/api/personal/achievements",
+        "http://127.0.0.1:8811/api/rulesets",
+        "http://127.0.0.1:8811/api/ai/profiles",
+        "http://127.0.0.1:8811/api/models",
+        "http://127.0.0.1:8811/api/games/33dcbb5258b143a787345a3971a39f6f"
+      ]
+    },
+    "copenhagen": {
+      "measurements": {
+        "onlinePreparationMs": 8553,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 3263,
+        "storageQuotaBytes": 10752574566,
+        "storageUsageBytes": 15156326,
+        "coldRestartAnalysisMs": 4351
+      },
+      "checks": 18,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
+      },
+      "online_requests": 132,
+      "offline_requests": 130,
+      "offline_api_responses": [
+        "http://127.0.0.1:8811/api/auth/me",
+        "http://127.0.0.1:8811/api/personal/achievements",
+        "http://127.0.0.1:8811/api/rulesets",
+        "http://127.0.0.1:8811/api/ai/profiles",
+        "http://127.0.0.1:8811/api/models",
+        "http://127.0.0.1:8811/api/games/d1595f53b9a740519c45756a2d50f4d8"
+      ]
+    },
+    "neural": {
+      "measurements": {
+        "onlinePreparationMs": 6994,
+        "runtimeCacheBytes": 48106704,
+        "contextBytes": 2305,
+        "storageQuotaBytes": 10786780790,
+        "storageUsageBytes": 49362550,
+        "coldRestartAnalysisMs": 4838
+      },
+      "checks": 19,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "71e908bf54b833a224562b6ce4fbbde261cefd5d68ff203c9ee05d3235eb9566",
+        "builtAt": "2026-11-30T12:02:50.244Z"
+      },
+      "online_requests": 177,
+      "offline_requests": 176,
+      "offline_api_responses": [
+        "http://127.0.0.1:8811/api/auth/me",
+        "http://127.0.0.1:8811/api/personal/achievements",
+        "http://127.0.0.1:8811/api/rulesets",
+        "http://127.0.0.1:8811/api/ai/profiles",
+        "http://127.0.0.1:8811/api/models",
+        "http://127.0.0.1:8811/api/games/736291a5167e49e08af77bae25e1f31f"
+      ]
+    },
+    "cross_tab_logout": {
+      "measurements": {
+        "onlinePreparationMs": 3984,
+        "runtimeCacheBytes": 14149439,
+        "contextBytes": 2169,
+        "storageQuotaBytes": 10752568045,
+        "storageUsageBytes": 15149805
+      },
+      "checks": 11,
+      "failed_checks": [],
+      "browser": "156.0.8078.4",
+      "build": {
+        "schema": 1,
+        "revision": "a46ab841fe91d3e3071a1f5559b350b502ad076c",
+        "dirty": false,
+        "git": true,
+        "fingerprint": "0de43a8f26eb7713a97ae539d0b810005501cecf7a6a17b6329d8acc19eee6a5",
+        "builtAt": "2026-11-30T10:57:56.461Z"
+      },
+      "note": "run on a46ab84; the cross-tab invalidation code is unchanged"
+    }
+  },
+  "guarantees_shown": [
+    "real frontend-to-backend grant issuance with session+CSRF and persisted ECDSA grant",
+    "cold offline Jarl after complete browser-process restart on Brandubh, Tablut and Copenhagen",
+    "cold offline neural MCTS after complete browser-process restart with the exact authorized smoke model",
+    "different-cursor restoration from one persisted canonical context",
+    "no successful API response during offline recovery/analysis",
+    "zero optional server computation added by the offline analysis phase",
+    "cancellation/restart and explicit missing-runtime-resource failure",
+    "genuine online revalidation after reconnection",
+    "cross-tab explicit invalidation removes the persisted grant and prevents offline restoration"
+  ],
+  "remaining_gates": [
+    "storage pressure/quota exhaustion and browser eviction in a production browser",
+    "concurrent tabs and delayed grant/context races in a production browser",
+    "service-worker update and rollback with older tabs",
+    "real expired/revoked grant from a live server denial (unit fixtures cover modified/expired/forged grants)",
+    "sustained-memory profiling of the new lifecycle transitions",
+    "competitive checkpoints, physical devices, verified GPU execution and distribution licensing"
+  ],
+  "probe_revision": "051e97c29f611cddf17585ec21d75f4c182a6024",
+  "pr_head_after_main_merge": "462d8e394450119a412e80597c05d27dc6c39b48",
+  "note": "Probes ran on 051e97c. An earlier neural online-UI preparation attempt timed out while waiting for the analysis panel under host load; an immediate identical retry passed with no code change. No timeout or budget was changed."
+}

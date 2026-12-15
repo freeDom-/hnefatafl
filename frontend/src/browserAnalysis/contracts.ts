@@ -18,8 +18,8 @@ export const ARCHITECTURE = 'tafl-policy-value-v1';
 export const ONNX_RUNTIME_WEB_VERSION = '1.22.0';
 export const PYODIDE_VERSION = '0.27.7';
 export const MAX_RUNTIME_FILES = 4096;
-/** Classical Jarl execution and neural MCTS are distinct algorithms. */
-export type AnalysisAlgorithm = 'jarl' | 'neural_mcts';
+/** Model-free searches and neural MCTS use separate workers and budgets. */
+export type AnalysisAlgorithm = 'jarl' | 'baseline' | 'shield_maiden' | 'mcts' | 'neural_mcts';
 export const JARL_ALGORITHM: AnalysisAlgorithm = 'jarl';
 export const NEURAL_ALGORITHM: AnalysisAlgorithm = 'neural_mcts';
 
@@ -35,6 +35,7 @@ export const LIMITS = {
   downloadRetries: 1,
   maxSearches: 1,
   maxSimulations: 4096,
+  maxClassicalIterations: 5000,
   maxTimeLimitSeconds: 10,
   /** Classical bridge/client ceiling; neural MCTS has its own cooperative limit. */
   maxClassicalBudgetSeconds: 5,
@@ -234,7 +235,7 @@ export type ObservedPlacement =
 
 export interface SearchRequest {
   state: Record<string, unknown>;
-  /** Explicit algorithm selection: Jarl alpha-beta or neural MCTS. */
+  /** Explicit algorithm selection, with no default advisor. */
   algorithm: AnalysisAlgorithm;
   /** Optional model-free compatible settings; effective settings are returned. */
   settings?: Record<string, unknown>;
@@ -284,6 +285,8 @@ export interface RuntimeDisposalOutcome {
   transfers: number;
   queued: number;
   cacheVerifications: number;
+  /** Runtime Cache Storage verifications, evictions and writes still settling. */
+  cacheOperations?: number;
 }
 
 export interface ModelDownloadResult {

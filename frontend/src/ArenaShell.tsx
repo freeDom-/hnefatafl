@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Account } from './Auth';
 import ArenaSidebar from './ArenaSidebar';
-import ArenaTopBar from './ArenaTopBar';
+import './arenaTopBar.css';
+
+const ArenaTopBar = lazy(() => import('./ArenaTopBar'));
 import LicenseNotice from './LicenseNotice';
 import SiteHeader from './SiteHeader';
 import { useI18n } from './i18n';
@@ -123,7 +125,14 @@ function AppShell({
       {desktopSidebar ? (
         <>
           <ArenaSidebar account={account} logout={logout} current={current} workspace={workspace} />
-          <ArenaTopBar account={account} logout={logout} current={current} workspace={workspace} />
+          <Suspense fallback={<header className="arena-topbar" aria-hidden="true" />}>
+            <ArenaTopBar
+              account={account}
+              logout={logout}
+              current={current}
+              workspace={workspace}
+            />
+          </Suspense>
         </>
       ) : (
         <SiteHeader account={account} logout={logout} current={current} workspace={workspace} />

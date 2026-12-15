@@ -59,6 +59,9 @@ package keeps its own license files in the environment.
 | `uvicorn` | 0.54.0 | BSD-3-Clause |
 | `pydantic` | 2.14.1 | MIT |
 | `python-multipart` | 0.0.32 | Apache-2.0 |
+| `cryptography` | 46.0.7 | Apache-2.0 OR BSD-3-Clause |
+| `cffi` (transitive) | 2.1.1 | MIT |
+| `pycparser` (transitive) | 3.12 | BSD-3-Clause |
 | `torch` (optional `train`/`openvino` extra) | 2.14.1 (+cpu build) | Apache-2.0 with bundled third-party notices |
 | `numpy` (optional `train`/`openvino` extra) | 2.4.6 or 2.5.4 by extra | BSD-3-Clause and bundled permissive notices |
 | `optuna` (optional `train` extra) | 4.9.0 | MIT |

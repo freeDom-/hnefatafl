@@ -7,11 +7,15 @@
   display: flex;
   align-items: center;
   gap: var(--gap-stack);
+  height: 60px;
   min-height: 60px;
   padding: var(--gap-inline) var(--gutter-x);
   border-bottom: 1px solid var(--arena-line, var(--line));
   background-color: var(--arena-panel, var(--ui-header, #fbfaf5));
   color: var(--arena-ink, var(--text, #26352e));
+}
+:root[data-density='large'] .arena-topbar {
+  height: var(--header-h);
 }
 .arena-topbar::before {
   content: '';

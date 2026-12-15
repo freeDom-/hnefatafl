@@ -30,7 +30,7 @@ MAX_ANALYSIS_TIME = 5.0
 
 ANALYSIS_RANGES = {
     "depth": (1, 5),
-    "iterations": (1, 4096),
+    "iterations": (1, 5000),
     "rollout_depth": (0, 50),
     "seed": (0, 2**32 - 1),
     "exploration": (0, 10),
@@ -48,6 +48,7 @@ ANALYSIS_FIELDS = frozenset(
         "exploration",
         "temperature",
         "heuristic",
+        "heuristic_version",
         "search",
     }
 )
@@ -68,9 +69,15 @@ def analysis_config(raw: object) -> dict:
         raise ValueError("Unsupported local analysis settings; no model loading")
     if "algorithm" not in raw:
         raise ValueError("An explicit analysis algorithm is required")
-    config = {"algorithm": "alpha_beta", "time_limit": 0.1, "seed": 7, **raw}
-    if config["algorithm"] not in {"alpha_beta", "mcts"}:
-        raise ValueError("Only explicit alpha_beta or classical mcts analysis is supported")
+    config = {"time_limit": 0.1, "seed": 7, **raw}
+    if config["algorithm"] not in {"alpha_beta", "mcts", "baseline", "shield_maiden"}:
+        raise ValueError("Only explicit classical analysis is supported")
+    if "heuristic_version" in config:
+        from hnefatafl.shield_maiden import VERSION
+
+        version = config["heuristic_version"]
+        if config["algorithm"] != "shield_maiden" or type(version) is not int or version != VERSION:
+            raise ValueError("Unsupported heuristic version")
     if config.get("temperature") not in (None, 0):
         raise ValueError("Deterministic analysis requires temperature 0")
     if "heuristic" in config and config["heuristic"] not in ("shield_bearer", "shield_maiden"):

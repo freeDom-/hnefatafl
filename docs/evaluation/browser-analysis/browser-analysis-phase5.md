@@ -1008,3 +1008,22 @@ Rollback:
 Phase 5 implementation completion is not production readiness. No merge, release,
 deployment, public model publication or browser-only default is claimed or
 performed by this report.
+
+## Post-merge Phase 6 follow-ups
+
+Phase 6 (in progress) corrects the non-blocking S01 finding from this phase's ninth
+review: a synchronous wait that times out after admission now returns
+`analysis_wait_timeout` (HTTP 504, `admitted: true`) rather than the confirmed
+pre-admission `analysis_admission_unavailable` code; service interruption after
+admission uses `analysis_interrupted`. Clients keep bounded observation but never
+restore an explicit replacement-retry intent from either post-admission failure.
+The Phase 5 receipt lifecycle, exactly-once submission, R01/R02 retry behavior and
+legacy server-only fallback contracts are unchanged.
+
+P06 retirement ownership now also survives a browser restart through bounded,
+account-scoped receipt/identity metadata. Reconciliation still requires
+authoritative receipt status, epoch or sequence evidence; elapsed time, browser
+termination or a missing local record is never treated as retirement. The
+cross-account capacity recovery procedure remains documented and unchanged.
+No new Phase 6 performance or cold-offline browser measurements are claimed here;
+they remain open Phase 6 evidence gates.
