@@ -734,6 +734,10 @@ try {
       (state) => scope(state)?.waiting?.script.includes(b.inventory.buildId),
       "actual B waiting worker",
     );
+    // Installation and the visible analysis request progress independently.
+    // Observe the pending UI before collecting the slower storage snapshots.
+    const pending = /Preparing analysis|Evaluating|Starting the analysis engine/;
+    await waiting.getByRole("status").filter({ hasText: pending }).first().waitFor();
     evidence.waiting = await snapshot(waiting);
     evidence.old = await snapshot(old);
     check(
@@ -754,11 +758,20 @@ try {
     );
     check(
       "the B document announces the pending preparation while the old worker retains control",
-      evidence.waiting.status.some((status) =>
-        /Preparing analysis|Evaluating|Starting the analysis engine/.test(
-          status,
-        ),
-      ),
+      evidence.waiting.status.some((status) => pending.test(status)),
+    );
+    await waiting
+      .getByText("Analysis completed on this device.", { exact: true })
+      .first()
+      .waitFor();
+    evidence.localWhileWaiting = await snapshot(waiting);
+    const completed = evidence.localWhileWaiting;
+    check(
+      "B completes local analysis while its update waits without claiming offline readiness",
+      controllerBuild(completed.workers) === a.inventory.buildId &&
+        scope(completed.workers)?.waiting?.script.includes(b.inventory.buildId) &&
+        completed.actualLocalComputations > 0 &&
+        !recoveryReady(completed.storage, b),
     );
     evidence.onlineMoveDuringUpdate = (await game({ play: true })).moveEvidence;
     check(
